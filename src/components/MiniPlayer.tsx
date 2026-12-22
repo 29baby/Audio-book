@@ -1,4 +1,4 @@
-import { BookmarkPlus, Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
+import { BookmarkPlus, Loader2, Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
 import type { Audiobook } from '../types/audiobook';
 import { formatDuration } from '../utils/textAndTime';
 import { CoverArt } from './CoverArt';
@@ -7,6 +7,7 @@ interface MiniPlayerProps {
   book: Audiobook;
   chapterTitle: string;
   isPlaying: boolean;
+  isBuffering?: boolean;
   currentTime: number;
   duration: number;
   playbackRate: number;
@@ -22,6 +23,7 @@ export function MiniPlayer({
   book,
   chapterTitle,
   isPlaying,
+  isBuffering = false,
   currentTime,
   duration,
   playbackRate,
@@ -84,10 +86,14 @@ export function MiniPlayer({
           <button
             type="button"
             onClick={onTogglePlay}
-            aria-label={isPlaying ? 'Pause audiobook' : 'Play audiobook'}
+            aria-label={
+              isBuffering ? 'Loading audio — tap to pause' : isPlaying ? 'Pause audiobook' : 'Play audiobook'
+            }
             className="folio-btn flex h-10 w-10 items-center justify-center rounded-lg border-transparent bg-[#254636] text-[#f6f4ef] hover:bg-[#1b3529] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
           >
-            {isPlaying ? (
+            {isBuffering ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : isPlaying ? (
               <Pause className="h-4 w-4 fill-current" />
             ) : (
               <Play className="h-4 w-4 fill-current ml-0.5" />

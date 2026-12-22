@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   Clock,
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -33,6 +34,7 @@ interface NowPlayingViewProps {
   currentTime: number;
   chapterDuration: number;
   isPlaying: boolean;
+  isBuffering?: boolean;
   isLoadingAudio: boolean;
   audioError: string | null;
   speechNotice: string | null;
@@ -87,6 +89,7 @@ export function NowPlayingView({
   currentTime,
   chapterDuration,
   isPlaying,
+  isBuffering = false,
   isLoadingAudio,
   audioError,
   speechNotice,
@@ -322,10 +325,14 @@ export function NowPlayingView({
               type="button"
               disabled={isLoadingAudio}
               onClick={onTogglePlay}
-              aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-label={
+                isBuffering ? 'Loading audio — tap to pause' : isPlaying ? 'Pause' : 'Play'
+              }
               className="folio-btn flex h-14 w-14 items-center justify-center rounded-2xl border-transparent bg-[#254636] text-[#f6f4ef] hover:bg-[#1b3529] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
             >
-              {isPlaying ? (
+              {isBuffering ? (
+                <Loader2 className="h-6 w-6 animate-spin" />
+              ) : isPlaying ? (
                 <Pause className="h-6 w-6 fill-current" />
               ) : (
                 <Play className="h-6 w-6 fill-current ml-0.5" />

@@ -907,7 +907,59 @@ const FREE_PROFILE_TO_EDGE = new Map<string, string>(
 );
 const FREE_ALLOWED_EDGE_IDS = new Set<string>(FREE_NEURAL_VOICES.map((v) => v.voiceId));
 const MAX_FREE_AUDIO_BYTES = 5 * 1024 * 1024;
-const FREE_TTS_TIMEOUT_MS = 18_000;
+const FREE_TTS_TIMEOUT_MS = 12_000;
+const FREE_TTS_CACHE_MAX_BYTES = 24 * 1024 * 1024; // ~24 MB LRU audio cache
+const FREE_TTS_MAX_CONCURRENT = 3;
+
+const freeTtsCache = new Map<string, Buffer>();
+let freeTtsCacheBytes = 0;
+const freeTtsInFlight = new Map<string, Promise<Buffer>>();
+let freeTtsActiveCount = 0;
+const freeTtsWaiters: (() => void)[] = [];
+
+function getCachedFreeTts(key: string): Buffer | null {
+  const hit = freeTtsCache.get(key);
+  if (!hit) return null;
+  // Refresh LRU recency
+  freeTtsCache.delete(key);
+  freeTtsCache.set(key, hit);
+  return hit;
+}
+
+function setCachedFreeTts(key: string, buf: Buffer): void {
+  if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) return;
+  const existing = freeTtsCache.get(key);
+  if (existing) {
+    freeTtsCacheBytes -= existing.byteLength;
+    freeTtsCache.delete(key);
+  }
+  while (freeTtsCacheBytes + buf.byteLength > FREE_TTS_CACHE_MAX_BYTES && freeTtsCache.size > 0) {
+    const oldestKey = freeTtsCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = freeTtsCache.get(oldestKey);
+    freeTtsCache.delete(oldestKey);
+    if (oldest) freeTtsCacheBytes -= oldest.byteLength;
+  }
+  freeTtsCache.set(key, buf);
+  freeTtsCacheBytes += buf.byteLength;
+}
+
+async function acquireFreeTtsSlot(): Promise<void> {
+  if (freeTtsActiveCount < FREE_TTS_MAX_CONCURRENT) {
+    freeTtsActiveCount += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    freeTtsWaiters.push(resolve);
+  });
+  freeTtsActiveCount += 1;
+}
+
+function releaseFreeTtsSlot(): void {
+  freeTtsActiveCount = Math.max(0, freeTtsActiveCount - 1);
+  const next = freeTtsWaiters.shift();
+  if (next) next();
+}
 
 function escapeSsmlText(input: string): string {
   // Strip illegal XML control characters before escaping SSML entities.
@@ -935,11 +987,20 @@ async function synthesizeFreeNeuralMp3(
   edgeVoiceId: string,
   pitchPct: number
 ): Promise<Buffer> {
-  const safeText = escapeSsmlText(text);
   const clampedPitch = Math.max(-18, Math.min(18, Math.round(pitchPct)));
+  const cacheKey = `${edgeVoiceId}|${clampedPitch}|${text}`;
+
+  const cached = getCachedFreeTts(cacheKey);
+  if (cached) return cached;
+
+  const inFlight = freeTtsInFlight.get(cacheKey);
+  if (inFlight) return inFlight;
+
+  const safeText = escapeSsmlText(text);
   const pitchAttr = `${clampedPitch >= 0 ? '+' : ''}${clampedPitch}%`;
 
   const attempt = async (): Promise<Buffer> => {
+    await acquireFreeTtsSlot();
     const tts = new MsEdgeTTS();
     try {
       await tts.setMetadata(edgeVoiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
@@ -1004,15 +1065,27 @@ async function synthesizeFreeNeuralMp3(
       } catch {
         // Ignore
       }
+      releaseFreeTtsSlot();
     }
   };
 
-  try {
-    return await attempt();
-  } catch {
-    // One brief retry guards against occasional WebSocket resets.
-    return await attempt();
-  }
+  const work = (async () => {
+    try {
+      const buf = await attempt();
+      setCachedFreeTts(cacheKey, buf);
+      return buf;
+    } catch {
+      await new Promise((r) => setTimeout(r, 200));
+      const buf = await attempt();
+      setCachedFreeTts(cacheKey, buf);
+      return buf;
+    }
+  })().finally(() => {
+    freeTtsInFlight.delete(cacheKey);
+  });
+
+  freeTtsInFlight.set(cacheKey, work);
+  return work;
 }
 
 function clampNumber(val: unknown, min: number, max: number, fallback: number): number {

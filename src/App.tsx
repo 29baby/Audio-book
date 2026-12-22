@@ -70,9 +70,26 @@ export default function App() {
     }, 2200);
   }, []);
 
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+
   useEffect(() => {
-    saveStoredState(state);
+    const id = window.setTimeout(() => {
+      saveStoredState(latestStateRef.current);
+    }, 450);
+    return () => window.clearTimeout(id);
   }, [state]);
+
+  useEffect(() => {
+    const flush = () => saveStoredState(latestStateRef.current);
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', flush);
+      flush();
+    };
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -699,6 +716,7 @@ export default function App() {
             currentTime={engine.currentTime}
             chapterDuration={engine.chapterDuration}
             isPlaying={engine.isPlaying}
+            isBuffering={engine.isBuffering}
             isLoadingAudio={engine.isLoadingAudio}
             audioError={engine.audioError}
             speechNotice={engine.speechNotice}
@@ -809,6 +827,7 @@ export default function App() {
           book={activeBook}
           chapterTitle={currentChapterTitle}
           isPlaying={engine.isPlaying}
+          isBuffering={engine.isBuffering}
           currentTime={engine.currentTime}
           duration={engine.chapterDuration}
           playbackRate={state.preferences.playbackRate}

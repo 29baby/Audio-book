@@ -166,7 +166,12 @@ export function isCompleteSentenceEnd(text: string): boolean {
   return /[.!?…]["'”’)\]]*$/.test(text.trim());
 }
 
+const chapterSentenceCache = new WeakMap<Chapter, SentenceSpan[]>();
+
 export function buildChapterSentences(chapter: Chapter): SentenceSpan[] {
+  const cached = chapterSentenceCache.get(chapter);
+  if (cached) return cached;
+
   const spans: SentenceSpan[] = [];
   let cursor = 0;
   let sentenceIdx = 0;
@@ -189,6 +194,7 @@ export function buildChapterSentences(chapter: Chapter): SentenceSpan[] {
     });
   });
 
+  chapterSentenceCache.set(chapter, spans);
   return spans;
 }
 
