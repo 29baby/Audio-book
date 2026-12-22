@@ -185,50 +185,125 @@ export function VoiceAudioStudioView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const previewBrowserVoice = (profile: VoiceProfile, useCurrentTuning = false) => {
+  const previewBrowserVoice = async (profile: VoiceProfile, useCurrentTuning = false) => {
     setPreviewError(null);
-    if (previewingId === profile.id) {
+    if (previewingId === profile.id || previewLoadingId === profile.id) {
       stopPreview();
       return;
     }
     if (isBookPlaying) onPauseBook();
     stopPreview();
 
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const text = (sampleText.trim() || `Hello, I am ${profile.name}.`).slice(0, 400);
+    const targetPitch = useCurrentTuning ? preferences.voicePitch : profile.defaultPitch;
+    const targetRate = useCurrentTuning ? preferences.playbackRate : profile.defaultRate;
 
-    const text = sampleText.trim() || `Hello, I am ${profile.name}.`;
-    const utterance = new SpeechSynthesisUtterance(text);
-    const chosen = matchBestVoice(
-      rawVoices.length > 0 ? rawVoices : window.speechSynthesis.getVoices(),
-      profile,
-      useCurrentTuning ? preferences.voiceURI : ''
-    );
-    if (chosen) {
-      utterance.voice = chosen;
-      utterance.lang = chosen.lang;
-    }
-    utterance.pitch = useCurrentTuning ? preferences.voicePitch : profile.defaultPitch;
-    utterance.rate = useCurrentTuning ? preferences.playbackRate : profile.defaultRate;
-    utterance.volume = preferences.audioVolume;
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setPreviewLoadingId(profile.id);
 
-    if (useCurrentTuning && preferences.ambientSound !== 'off') {
-      ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
-    }
+    try {
+      const res = await fetch('/api/free-tts/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text,
+          voiceId: profile.id,
+          pitch: targetPitch,
+        }),
+      });
+      if (!res.ok) {
+        let msg = 'Could not generate free voice preview audio.';
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data?.error) msg = data.error;
+        } catch {
+          // Ignore
+        }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      previewBlobUrlRef.current = url;
 
-    utterance.onend = () => {
+      const audio = previewAudioRef.current;
+      if (!audio) {
+        setPreviewLoadingId(null);
+        if (previewBlobUrlRef.current) {
+          URL.revokeObjectURL(previewBlobUrlRef.current);
+          previewBlobUrlRef.current = null;
+        }
+        setPreviewError('Audio player is not ready. Please try again.');
+        return;
+      }
+      audio.src = url;
+      audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
+      audio.playbackRate = Math.max(0.5, Math.min(2.2, targetRate));
+
+      if (useCurrentTuning && preferences.ambientSound !== 'off') {
+        ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
+      }
+
+      audio.onended = () => {
+        setPreviewingId(null);
+        if (previewBlobUrlRef.current) {
+          URL.revokeObjectURL(previewBlobUrlRef.current);
+          previewBlobUrlRef.current = null;
+        }
+        if (!isBookPlaying) ambientEngine.stop();
+      };
+      audio.onerror = () => {
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stop();
+        setPreviewError('Unable to play the generated preview audio.');
+      };
+
+      setPreviewLoadingId(null);
+      setPreviewingId(profile.id);
+      await audio.play();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setPreviewLoadingId(null);
+
+      // Offline fallback to device speechSynthesis so previews still work without internet
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const utterance = new SpeechSynthesisUtterance(text);
+        const chosen = matchBestVoice(
+          rawVoices.length > 0 ? rawVoices : window.speechSynthesis.getVoices(),
+          profile,
+          useCurrentTuning ? preferences.voiceURI : ''
+        );
+        if (chosen) {
+          utterance.voice = chosen;
+          utterance.lang = chosen.lang;
+        }
+        utterance.pitch = targetPitch;
+        utterance.rate = targetRate;
+        utterance.volume = preferences.audioVolume;
+        utterance.onend = () => {
+          setPreviewingId(null);
+          previewUtteranceRef.current = null;
+          if (!isBookPlaying) ambientEngine.stop();
+        };
+        utterance.onerror = () => {
+          setPreviewingId(null);
+          previewUtteranceRef.current = null;
+          if (!isBookPlaying) ambientEngine.stop();
+        };
+        previewUtteranceRef.current = utterance;
+        setPreviewingId(profile.id);
+        setPreviewError('Offline fallback: playing your device voice for this preview.');
+        window.speechSynthesis.speak(utterance);
+        return;
+      }
+
       setPreviewingId(null);
-      previewUtteranceRef.current = null;
       if (!isBookPlaying) ambientEngine.stop();
-    };
-    utterance.onerror = () => {
-      setPreviewingId(null);
-      previewUtteranceRef.current = null;
-      if (!isBookPlaying) ambientEngine.stop();
-    };
-
-    previewUtteranceRef.current = utterance;
-    setPreviewingId(profile.id);
-    window.speechSynthesis.speak(utterance);
+      setPreviewError(
+        err instanceof Error ? err.message : 'Unable to generate voice preview.'
+      );
+    }
   };
 
   const previewElevenLabsVoice = async (
@@ -522,11 +597,11 @@ export function VoiceAudioStudioView({
     if (isDeepgramMode && activeDeepgramVoice) {
       previewDeepgramVoice(activeDeepgramVoice, true);
     } else if (isDeepgramMode && !activeDeepgramVoice) {
-      setPreviewError('Select a Deepgram voice first, or switch to Browser Voices.');
+      setPreviewError('Select a Deepgram voice first, or switch to Free Voices.');
     } else if (isElevenLabsMode && activeElevenLabsVoice) {
       previewElevenLabsVoice(activeElevenLabsVoice, true);
     } else if (isElevenLabsMode && !activeElevenLabsVoice) {
-      setPreviewError('Select an ElevenLabs voice first, or switch to Browser Voices.');
+      setPreviewError('Select an ElevenLabs voice first, or switch to Free Voices.');
     } else {
       previewBrowserVoice(activeProfile, true);
     }
@@ -544,7 +619,7 @@ export function VoiceAudioStudioView({
           (previewingId === `custom-${activeElevenLabsVoice.voice_id}` ||
             previewLoadingId === `custom-${activeElevenLabsVoice.voice_id}`)
       )
-    : previewingId === activeProfile.id;
+    : previewingId === activeProfile.id || previewLoadingId === activeProfile.id;
 
   const updateEq = (patch: Partial<AudioEqSettings>) => {
     onUpdatePrefs({
@@ -563,7 +638,7 @@ export function VoiceAudioStudioView({
             Voice &amp; Audio Studio
           </h1>
           <p className="mt-2 max-w-2xl text-sm sm:text-base font-medium text-[#5e655f] dark:text-[#a4aba5]">
-            Choose Deepgram Aura, ElevenLabs, or unlimited free browser voices, tune pacing and pauses so speech sounds human, and shape warmth with the built-in equalizer.
+            Choose unlimited Free Neural Voices, Deepgram Aura, or ElevenLabs — all stream real MP3 audio for uninterrupted lock-screen and background listening.
           </p>
         </div>
 
@@ -703,10 +778,10 @@ export function VoiceAudioStudioView({
             </div>
             <div className="min-w-0">
               <p className="font-display text-lg font-semibold text-[#1f2421] dark:text-[#eae7e0] truncate">
-                Browser Voices
+                Free Voices
               </p>
               <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
-                Free, unlimited &amp; works offline
+                No API key · Lock-screen ready
               </p>
             </div>
           </div>
@@ -809,7 +884,7 @@ export function VoiceAudioStudioView({
                 </div>
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider text-[#254636] dark:text-[#b8cfc0]">
-                    Active Narrator · Browser Voice
+                    Active Narrator · Free Neural Voice
                   </p>
                   <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
                     {activeProfile.name} ·{' '}
@@ -819,8 +894,8 @@ export function VoiceAudioStudioView({
                   </h2>
                   <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
                     {matchedActiveVoice
-                      ? `Paired with device voice: ${matchedActiveVoice.name} (${matchedActiveVoice.lang})`
-                      : 'Will use your browser’s default English voice'}
+                      ? `Neural MP3 · Lock-screen ready (offline fallback: ${matchedActiveVoice.name})`
+                      : 'Neural MP3 · Lock-screen & background ready · No API key needed'}
                   </p>
                 </div>
               </>
@@ -842,9 +917,7 @@ export function VoiceAudioStudioView({
               <>
                 <span>Pitch {preferences.voicePitch.toFixed(2)}</span>
                 <span>·</span>
-                <span>
-                  Pauses {preferences.sentencePauseMs}ms / {preferences.paragraphPauseMs}ms
-                </span>
+                <span>Free MP3 · Background ready</span>
               </>
             )}
           </div>
@@ -958,7 +1031,7 @@ export function VoiceAudioStudioView({
                   onClick={() => handleEngineSwitch('browser')}
                   className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-4 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                 >
-                  Use Browser Voices Instead
+                  Use Free Voices Instead
                 </button>
               </div>
             </div>
@@ -1178,7 +1251,7 @@ export function VoiceAudioStudioView({
                   onClick={() => handleEngineSwitch('browser')}
                   className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-4 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                 >
-                  Use Browser Voices Instead
+                  Use Free Voices Instead
                 </button>
               </div>
             </div>
@@ -1210,7 +1283,7 @@ export function VoiceAudioStudioView({
                   onClick={() => handleEngineSwitch('browser')}
                   className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-4 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                 >
-                  Switch to Browser Voices
+                  Switch to Free Voices
                 </button>
               </div>
             </div>
@@ -1332,10 +1405,10 @@ export function VoiceAudioStudioView({
             )}
         </section>
       ) : (
-        <section aria-label="Browser voice library" className="space-y-5">
+        <section aria-label="Free neural voice library" className="space-y-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
-              1. Choose a Browser Voice
+              1. Choose a Free Neural Voice
             </h2>
 
             {/* Gender + Accent Filters */}
@@ -1387,11 +1460,16 @@ export function VoiceAudioStudioView({
             </div>
           </div>
 
+          <div className="folio-card-sm rounded-xl border-[#c7d6ca] bg-[#e8eee9] px-4 py-3 text-xs leading-relaxed text-[#254636] dark:border-[#354b3d] dark:bg-[#1f2b24] dark:text-[#b8cfc0]">
+            <span className="font-semibold">Completely free &amp; background ready:</span>{' '}
+            These voices generate real MP3 audio with no API key required, so playback continues when you lock your phone screen or switch apps. Your device voice is kept strictly as an offline fallback.
+          </div>
+
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {filteredProfiles.map((profile) => {
               const isSelected = preferences.voiceProfileId === profile.id;
               const isPreviewing = previewingId === profile.id;
-              const matched = matchBestVoice(rawVoices, profile);
+              const isLoadingPreview = previewLoadingId === profile.id;
 
               return (
                 <div
@@ -1435,11 +1513,9 @@ export function VoiceAudioStudioView({
                       {profile.description}
                     </p>
 
-                    {matched && (
-                      <p className="mt-2.5 truncate text-[11px] font-medium text-[#767c76] dark:text-[#8d968f]">
-                        Device match: {matched.name}
-                      </p>
-                    )}
+                    <p className="mt-2.5 truncate text-[11px] font-medium text-[#767c76] dark:text-[#8d968f]">
+                      Free Neural MP3 · Lock-screen ready
+                    </p>
                   </div>
 
                   <div className="mt-5 flex items-center gap-2.5">
@@ -1460,7 +1536,9 @@ export function VoiceAudioStudioView({
                       aria-label={isPreviewing ? `Stop ${profile.name} preview` : `Preview ${profile.name}`}
                       className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-3.5 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                     >
-                      {isPreviewing ? (
+                      {isLoadingPreview ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : isPreviewing ? (
                         <>
                           <Square className="h-3.5 w-3.5 fill-current" />
                           Stop
@@ -1478,32 +1556,30 @@ export function VoiceAudioStudioView({
             })}
           </div>
 
-          {/* Optional direct OS voice override */}
           {rawVoices.length > 0 && (
-            <div className="folio-card-sm rounded-xl bg-white p-5 dark:bg-[#1c201d]">
-              <label className="block">
-                <span className="text-sm font-semibold text-[#1f2421] dark:text-[#eae7e0]">
-                  Manual Browser Voice Override (Optional)
-                </span>
-                <p className="mt-0.5 text-xs text-[#767c76] dark:text-[#8d968f]">
-                  Choose any specific voice installed on your phone or computer — Natural, Neural, Enhanced, and Siri voices sound the most human.
-                </p>
-                <select
-                  value={preferences.voiceURI}
-                  onChange={(e) => onUpdatePrefs({ voiceURI: e.target.value })}
-                  className="mt-3 w-full rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-3.5 py-2.5 text-sm font-medium text-[#1f2421] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
-                >
-                  <option value="">
-                    Auto-match best voice for {activeProfile.name} ({activeProfile.gender}, {activeProfile.accent})
+            <details className="folio-card-sm rounded-xl bg-white p-5 dark:bg-[#1c201d]">
+              <summary className="cursor-pointer text-sm font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+                Offline Device Voice Fallback (Optional)
+              </summary>
+              <p className="mt-1.5 text-xs text-[#767c76] dark:text-[#8d968f]">
+                Only used when you have no internet connection to reach Free Neural Voices.
+              </p>
+              <select
+                value={preferences.voiceURI}
+                onChange={(e) => onUpdatePrefs({ voiceURI: e.target.value })}
+                aria-label="Offline fallback device voice"
+                className="mt-3 w-full rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-3.5 py-2.5 text-sm font-medium text-[#1f2421] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
+              >
+                <option value="">
+                  Auto-match best offline voice for {activeProfile.name} ({activeProfile.gender}, {activeProfile.accent})
+                </option>
+                {rawVoices.map((v, idx) => (
+                  <option key={`${v.voiceURI}-${v.lang}-${idx}`} value={v.voiceURI}>
+                    {v.name} — {v.lang}
                   </option>
-                  {rawVoices.map((v, idx) => (
-                    <option key={`${v.voiceURI}-${v.lang}-${idx}`} value={v.voiceURI}>
-                      {v.name} — {v.lang}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+                ))}
+              </select>
+            </details>
           )}
         </section>
       )}

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import express, { type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 
@@ -888,6 +889,132 @@ function getDeepgramKey(): string {
   return (process.env.DEEPGRAM_API_KEY || '').trim();
 }
 
+const FREE_NEURAL_VOICES = [
+  { profileId: 'clara-us', voiceId: 'en-US-AvaNeural', name: 'Clara', gender: 'female', accent: 'American' },
+  { profileId: 'eleanor-gb', voiceId: 'en-GB-SoniaNeural', name: 'Eleanor', gender: 'female', accent: 'British' },
+  { profileId: 'meera-in', voiceId: 'en-IN-NeerjaExpressiveNeural', name: 'Meera', gender: 'female', accent: 'Indian' },
+  { profileId: 'sienna-au', voiceId: 'en-AU-NatashaNeural', name: 'Sienna', gender: 'female', accent: 'Australian' },
+  { profileId: 'aoife-ie', voiceId: 'en-GB-HollieNeural', name: 'Aoife', gender: 'female', accent: 'Irish' },
+  { profileId: 'marcus-us', voiceId: 'en-US-AndrewNeural', name: 'Marcus', gender: 'male', accent: 'American' },
+  { profileId: 'arthur-gb', voiceId: 'en-GB-RyanNeural', name: 'Arthur', gender: 'male', accent: 'British' },
+  { profileId: 'rohan-in', voiceId: 'en-IN-PrabhatNeural', name: 'Rohan', gender: 'male', accent: 'Indian' },
+  { profileId: 'callum-sc', voiceId: 'en-IE-ConnorNeural', name: 'Callum', gender: 'male', accent: 'Scottish' },
+  { profileId: 'liam-au', voiceId: 'en-NZ-MitchellNeural', name: 'Liam', gender: 'male', accent: 'Australian' },
+] as const;
+
+const FREE_PROFILE_TO_EDGE = new Map<string, string>(
+  FREE_NEURAL_VOICES.map((v) => [v.profileId, v.voiceId])
+);
+const FREE_ALLOWED_EDGE_IDS = new Set<string>(FREE_NEURAL_VOICES.map((v) => v.voiceId));
+const MAX_FREE_AUDIO_BYTES = 5 * 1024 * 1024;
+const FREE_TTS_TIMEOUT_MS = 18_000;
+
+function escapeSsmlText(input: string): string {
+  // Strip illegal XML control characters before escaping SSML entities.
+  // eslint-disable-next-line no-control-regex
+  const cleaned = input.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ');
+  return cleaned
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function resolveFreeNeuralVoiceId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return FREE_NEURAL_VOICES[0].voiceId;
+  const mapped = FREE_PROFILE_TO_EDGE.get(trimmed);
+  if (mapped) return mapped;
+  if (FREE_ALLOWED_EDGE_IDS.has(trimmed)) return trimmed;
+  return null;
+}
+
+async function synthesizeFreeNeuralMp3(
+  text: string,
+  edgeVoiceId: string,
+  pitchPct: number
+): Promise<Buffer> {
+  const safeText = escapeSsmlText(text);
+  const clampedPitch = Math.max(-18, Math.min(18, Math.round(pitchPct)));
+  const pitchAttr = `${clampedPitch >= 0 ? '+' : ''}${clampedPitch}%`;
+
+  const attempt = async (): Promise<Buffer> => {
+    const tts = new MsEdgeTTS();
+    try {
+      await tts.setMetadata(edgeVoiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const { audioStream } = tts.toStream(safeText, {
+        rate: 1.0,
+        pitch: pitchAttr,
+      });
+
+      return await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let settled = false;
+
+        const finish = (err: Error | null, buf?: Buffer) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve(buf ?? Buffer.alloc(0));
+        };
+
+        const timer = setTimeout(() => {
+          try {
+            audioStream.destroy();
+          } catch {
+            // Ignore
+          }
+          finish(new Error('Free voice narration timed out.'));
+        }, FREE_TTS_TIMEOUT_MS);
+
+        audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.byteLength;
+          if (total > MAX_FREE_AUDIO_BYTES) {
+            try {
+              audioStream.destroy();
+            } catch {
+              // Ignore
+            }
+            finish(new Error('Generated audio exceeded maximum size limit.'));
+            return;
+          }
+          chunks.push(buf);
+        });
+
+        audioStream.on('end', () => {
+          const combined = Buffer.concat(chunks);
+          if (combined.byteLength === 0) {
+            finish(new Error('No audio data received from free voice engine.'));
+          } else {
+            finish(null, combined);
+          }
+        });
+
+        audioStream.on('error', (err: Error) => {
+          finish(err || new Error('Free voice stream error.'));
+        });
+      });
+    } finally {
+      try {
+        tts.close();
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  try {
+    return await attempt();
+  } catch {
+    // One brief retry guards against occasional WebSocket resets.
+    return await attempt();
+  }
+}
+
 function clampNumber(val: unknown, min: number, max: number, fallback: number): number {
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -1083,14 +1210,14 @@ async function startServer() {
 
         if (lowerCode.includes('quota_exceeded') || lowerMsg.includes('quota')) {
           errDetail =
-            'Your ElevenLabs character quota has been reached for this period. Top up your plan or switch to Browser Voices (free & unlimited).';
+            'Your ElevenLabs character quota has been reached for this period. Top up your plan or switch to Free Voices (unlimited & background ready).';
         } else if (
           lowerCode.includes('detected_unusual_activity') ||
           lowerMsg.includes('unusual activity') ||
           lowerMsg.includes('free tier usage disabled')
         ) {
           errDetail =
-            'ElevenLabs temporarily paused free-tier narration from this shared cloud server IP. Upgrade to a paid ElevenLabs plan or switch to Browser Voices to keep listening right away.';
+            'ElevenLabs temporarily paused free-tier narration from this shared cloud server IP. Upgrade to a paid ElevenLabs plan or switch to Free Voices to keep listening right away.';
         } else if (
           lowerCode.includes('missing_permissions') ||
           lowerMsg.includes('missing the permission')
@@ -1104,7 +1231,7 @@ async function startServer() {
         } else if (upstream.status === 429) {
           errDetail =
             upstreamMsg ||
-            'ElevenLabs rate limit or character quota reached. Try again shortly or switch to Browser Voices.';
+            'ElevenLabs rate limit or character quota reached. Try again shortly or switch to Free Voices.';
         } else if (upstreamMsg) {
           errDetail = upstreamMsg;
         }
@@ -1221,13 +1348,13 @@ async function startServer() {
           lowerMsg.includes('balance')
         ) {
           errDetail =
-            'Your Deepgram account balance or free credit has been reached. Top up in Deepgram Console or switch to Browser Voices.';
+            'Your Deepgram account balance or free credit has been reached. Top up in Deepgram Console or switch to Free Voices.';
         } else if (upstream.status === 403 || lowerMsg.includes('permission')) {
           errDetail =
             'Your Deepgram API key lacks permission for Text-to-Speech. Create a key with Speak access in Deepgram Console.';
         } else if (upstream.status === 429) {
           errDetail =
-            'Deepgram rate limit reached. Try again shortly or switch to Browser Voices.';
+            'Deepgram rate limit reached. Try again shortly or switch to Free Voices.';
         } else if (upstreamMsg) {
           errDetail = upstreamMsg;
         }
@@ -1251,6 +1378,53 @@ async function startServer() {
       res.status(502).json({ error: message });
     } finally {
       clearTimeout(timeout);
+    }
+  });
+
+  // Free neural TTS availability check (zero API key required, lock-screen MP3 output)
+  app.get('/api/free-tts/status', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json({
+      configured: true,
+      engine: 'edge-neural',
+      voices: FREE_NEURAL_VOICES,
+    });
+  });
+
+  // Free neural MP3 synthesis so free voices play on the persistent <audio> element in the background
+  app.post('/api/free-tts/tts', async (req: Request, res: Response) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const rawVoiceId = typeof req.body?.voiceId === 'string' ? req.body.voiceId : '';
+    const edgeVoiceId = resolveFreeNeuralVoiceId(rawVoiceId);
+
+    if (!text) {
+      res.status(400).json({ error: 'Text is required for narration.' });
+      return;
+    }
+    if (text.length > MAX_TTS_CHARS) {
+      res.status(400).json({ error: `Text chunk exceeds ${MAX_TTS_CHARS} character limit.` });
+      return;
+    }
+    if (!edgeVoiceId) {
+      res.status(400).json({ error: 'Invalid voice ID.' });
+      return;
+    }
+
+    const pitchMultiplier = clampNumber(req.body?.pitch, 0.7, 1.35, 1.0);
+    // Map Folio's 0.7–1.35 pitch slider to a subtle natural SSML percentage (-18% to +18%)
+    const pitchPct = Math.round(((pitchMultiplier - 1.0) / 0.35) * 18);
+
+    try {
+      const audioBuf = await synthesizeFreeNeuralMp3(text, edgeVoiceId, pitchPct);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(audioBuf);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not generate free voice audio right now.';
+      res.status(502).json({ error: message });
     }
   });
 

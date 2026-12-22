@@ -385,7 +385,7 @@ export function ProfileView({
             >
               <option value="deepgram">Deepgram Aura</option>
               <option value="elevenlabs">ElevenLabs</option>
-              <option value="browser">Browser Voices</option>
+              <option value="browser">Free Voices (Background Ready)</option>
             </select>
           </label>
 

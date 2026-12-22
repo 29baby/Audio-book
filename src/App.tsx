@@ -485,8 +485,8 @@ export default function App() {
         patch.elevenLabsStability !== undefined ||
         patch.elevenLabsSimilarity !== undefined ||
         patch.elevenLabsStyle !== undefined ||
-        patch.deepgramVoiceId !== undefined ||
-        (patch.playbackRate !== undefined && nextEngine === 'browser');
+        patch.deepgramVoiceId !== undefined;
+      void nextEngine;
 
       if (voiceChanged) {
         engine.restartVoiceNow({
@@ -651,10 +651,12 @@ export default function App() {
         ref={engine.audioRef}
         preload="auto"
         playsInline
+        aria-hidden="true"
         onLoadedMetadata={engine.onAudioLoadedMetadata}
         onTimeUpdate={engine.onAudioTimeUpdate}
         onEnded={engine.onAudioEnded}
-        className="hidden"
+        onError={engine.onAudioError}
+        className="sr-only"
       />
 
       <Header
