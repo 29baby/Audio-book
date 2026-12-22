@@ -520,7 +520,8 @@ export default function App() {
     <div className="flex min-h-screen flex-col bg-[#faf9f5] text-[#141518] dark:bg-[#0f1116] dark:text-[#f3f2ed]">
       <audio
         ref={engine.audioRef}
-        preload="metadata"
+        preload="auto"
+        playsInline
         onLoadedMetadata={engine.onAudioLoadedMetadata}
         onTimeUpdate={engine.onAudioTimeUpdate}
         onEnded={engine.onAudioEnded}

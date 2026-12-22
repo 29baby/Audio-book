@@ -132,13 +132,16 @@ export function VoiceAudioStudioView({
       previewAbortRef.current = null;
     }
     if (previewAudioRef.current) {
+      const el = previewAudioRef.current;
       try {
-        previewAudioRef.current.pause();
-        previewAudioRef.current.src = '';
+        el.onended = null;
+        el.onerror = null;
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
       } catch {
         // Ignore
       }
-      previewAudioRef.current = null;
     }
     if (previewBlobUrlRef.current) {
       try {
@@ -228,24 +231,26 @@ export function VoiceAudioStudioView({
 
     // Free instant preview via ElevenLabs preview_url when not testing custom script
     if (!useCustomScript && voice.preview_url && voice.preview_url.startsWith('https://')) {
-      const audio = new Audio(voice.preview_url);
+      const audio = previewAudioRef.current;
+      if (!audio) {
+        setPreviewError('Audio player is not ready. Please try again.');
+        return;
+      }
       audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
-      previewAudioRef.current = audio;
+      audio.playbackRate = 1;
+      audio.src = voice.preview_url;
       setPreviewingId(key);
       audio.onended = () => {
         setPreviewingId(null);
-        previewAudioRef.current = null;
       };
       audio.onerror = () => {
         setPreviewingId(null);
-        previewAudioRef.current = null;
         setPreviewError('Could not load the sample preview clip for this voice.');
       };
       try {
         await audio.play();
       } catch {
         setPreviewingId(null);
-        previewAudioRef.current = null;
         setPreviewError('Playback was blocked. Click Hear again to play the sample.');
       }
       return;
@@ -287,13 +292,22 @@ export function VoiceAudioStudioView({
       const url = URL.createObjectURL(blob);
       previewBlobUrlRef.current = url;
 
-      const audio = new Audio(url);
+      const audio = previewAudioRef.current;
+      if (!audio) {
+        setPreviewLoadingId(null);
+        if (previewBlobUrlRef.current) {
+          URL.revokeObjectURL(previewBlobUrlRef.current);
+          previewBlobUrlRef.current = null;
+        }
+        setPreviewError('Audio player is not ready. Please try again.');
+        return;
+      }
+      audio.src = url;
       audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
       audio.playbackRate = Math.max(
         0.5,
         Math.min(2.2, preferences.playbackRate / apiSpeed)
       );
-      previewAudioRef.current = audio;
 
       if (useCustomScript && preferences.ambientSound !== 'off') {
         ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
@@ -301,7 +315,6 @@ export function VoiceAudioStudioView({
 
       audio.onended = () => {
         setPreviewingId(null);
-        previewAudioRef.current = null;
         if (previewBlobUrlRef.current) {
           URL.revokeObjectURL(previewBlobUrlRef.current);
           previewBlobUrlRef.current = null;
@@ -310,7 +323,6 @@ export function VoiceAudioStudioView({
       };
       audio.onerror = () => {
         setPreviewingId(null);
-        previewAudioRef.current = null;
         if (!isBookPlaying) ambientEngine.stop();
         setPreviewError('Unable to play the generated preview audio.');
       };
@@ -400,6 +412,7 @@ export function VoiceAudioStudioView({
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-7 sm:px-8 sm:py-10 space-y-8">
+      <audio ref={previewAudioRef} preload="auto" playsInline className="hidden" />
       {/* Section Heading */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b-2 border-[#141518] pb-6 dark:border-[#e7e5df]">
         <div>
@@ -470,7 +483,7 @@ export function VoiceAudioStudioView({
                 ElevenLabs Voices
               </p>
               <p className="text-xs font-semibold text-stone-600 dark:text-stone-300">
-                Ultra-natural human narration · Live EQ supported
+                Ultra-natural human narration · Lock-screen playback ready
               </p>
             </div>
           </div>
@@ -1199,7 +1212,7 @@ export function VoiceAudioStudioView({
           </div>
 
           <p className="text-xs font-medium text-stone-600 dark:text-stone-400">
-            Equalizer &amp; voice boost process ElevenLabs narration and imported MP3, M4B, WAV, and OGG audio files in real time.
+            Tone presets are saved with your profile. Book narration plays directly through native HTML5 audio so locked-screen and background playback stay uninterrupted on mobile.
           </p>
 
           {/* EQ Presets */}
