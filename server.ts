@@ -895,7 +895,7 @@ const FREE_NEURAL_VOICES = [
   { profileId: 'meera-in', voiceId: 'en-IN-NeerjaExpressiveNeural', name: 'Meera', gender: 'female', accent: 'Indian' },
   { profileId: 'sienna-au', voiceId: 'en-AU-NatashaNeural', name: 'Sienna', gender: 'female', accent: 'Australian' },
   { profileId: 'aoife-ie', voiceId: 'en-GB-HollieNeural', name: 'Aoife', gender: 'female', accent: 'Irish' },
-  { profileId: 'marcus-us', voiceId: 'en-US-AndrewNeural', name: 'Marcus', gender: 'male', accent: 'American' },
+  { profileId: 'marcus-us', voiceId: 'en-US-ChristopherNeural', name: 'Marcus', gender: 'male', accent: 'American' },
   { profileId: 'arthur-gb', voiceId: 'en-GB-RyanNeural', name: 'Arthur', gender: 'male', accent: 'British' },
   { profileId: 'rohan-in', voiceId: 'en-IN-PrabhatNeural', name: 'Rohan', gender: 'male', accent: 'Indian' },
   { profileId: 'callum-sc', voiceId: 'en-IE-ConnorNeural', name: 'Callum', gender: 'male', accent: 'Scottish' },
@@ -916,6 +916,88 @@ let freeTtsCacheBytes = 0;
 const freeTtsInFlight = new Map<string, Promise<Buffer>>();
 let freeTtsActiveCount = 0;
 const freeTtsWaiters: (() => void)[] = [];
+
+interface PooledEdgeClient {
+  voiceId: string;
+  tts: MsEdgeTTS;
+  ready: Promise<void>;
+  chain: Promise<void>;
+  lastUsed: number;
+  broken: boolean;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const FREE_TTS_POOL_MAX = 3;
+const FREE_TTS_IDLE_CLOSE_MS = 90_000;
+const freeTtsPool = new Map<string, PooledEdgeClient>();
+
+function disposeEdgeClient(client: PooledEdgeClient): void {
+  client.broken = true;
+  if (client.idleTimer) {
+    clearTimeout(client.idleTimer);
+    client.idleTimer = null;
+  }
+  if (freeTtsPool.get(client.voiceId) === client) {
+    freeTtsPool.delete(client.voiceId);
+  }
+  try {
+    client.tts.close();
+  } catch {
+    // Ignore close errors
+  }
+}
+
+function touchEdgeClientIdleTimer(client: PooledEdgeClient): void {
+  client.lastUsed = Date.now();
+  if (client.idleTimer) clearTimeout(client.idleTimer);
+  client.idleTimer = setTimeout(() => {
+    if (!client.broken) {
+      disposeEdgeClient(client);
+    }
+  }, FREE_TTS_IDLE_CLOSE_MS);
+  client.idleTimer.unref?.();
+}
+
+function getOrCreateEdgeClient(edgeVoiceId: string): PooledEdgeClient {
+  const existing = freeTtsPool.get(edgeVoiceId);
+  if (existing && !existing.broken) {
+    touchEdgeClientIdleTimer(existing);
+    return existing;
+  }
+
+  // Evict least-recently-used socket if pool is full
+  while (freeTtsPool.size >= FREE_TTS_POOL_MAX) {
+    let oldest: PooledEdgeClient | null = null;
+    for (const c of freeTtsPool.values()) {
+      if (!oldest || c.lastUsed < oldest.lastUsed) oldest = c;
+    }
+    if (!oldest) break;
+    disposeEdgeClient(oldest);
+  }
+
+  const tts = new MsEdgeTTS();
+  const client: PooledEdgeClient = {
+    voiceId: edgeVoiceId,
+    tts,
+    ready: tts.setMetadata(edgeVoiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
+    chain: Promise.resolve(),
+    lastUsed: Date.now(),
+    broken: false,
+    idleTimer: null,
+  };
+  client.ready.catch(() => {
+    disposeEdgeClient(client);
+  });
+  touchEdgeClientIdleTimer(client);
+  freeTtsPool.set(edgeVoiceId, client);
+  return client;
+}
+
+function buildEdgeProsodyOptions(clampedPitch: number): { pitch: string } | undefined {
+  // Omitting <prosody> on natural pitch avoids Microsoft's slower SSML path (3x faster TTFB).
+  if (Math.abs(clampedPitch) <= 2) return undefined;
+  return { pitch: `${clampedPitch > 0 ? '+' : ''}${clampedPitch}%` };
+}
 
 function getCachedFreeTts(key: string): Buffer | null {
   const hit = freeTtsCache.get(key);
@@ -982,13 +1064,249 @@ function resolveFreeNeuralVoiceId(raw: string): string | null {
   return null;
 }
 
+async function streamFreeNeuralWithPool(
+  edgeVoiceId: string,
+  safeText: string,
+  clampedPitch: number,
+  onChunk: (buf: Buffer) => void,
+  isAborted: () => boolean
+): Promise<Buffer> {
+  const runOnce = (forceFresh: boolean): Promise<Buffer> => {
+    if (forceFresh) {
+      const stale = freeTtsPool.get(edgeVoiceId);
+      if (stale) disposeEdgeClient(stale);
+    }
+    const client = getOrCreateEdgeClient(edgeVoiceId);
+    let resolveJob!: (buf: Buffer) => void;
+    let rejectJob!: (err: Error) => void;
+    const jobPromise = new Promise<Buffer>((res, rej) => {
+      resolveJob = res;
+      rejectJob = rej;
+    });
+
+    // Serialize synthesis on the same WebSocket so concurrent calls never collide.
+    client.chain = client.chain
+      .catch(() => {})
+      .then(async () => {
+        if (isAborted()) {
+          rejectJob(new Error('Client aborted request.'));
+          return;
+        }
+        await acquireFreeTtsSlot();
+        try {
+          if (client.broken) {
+            throw new Error('Pooled voice socket closed.');
+          }
+          await client.ready;
+          if (isAborted()) {
+            throw new Error('Client aborted request.');
+          }
+          touchEdgeClientIdleTimer(client);
+
+          const prosody = buildEdgeProsodyOptions(clampedPitch);
+          const { audioStream } = client.tts.toStream(safeText, prosody);
+
+          const buf = await new Promise<Buffer>((resolve, reject) => {
+            const chunks: Buffer[] = [];
+            let total = 0;
+            let settled = false;
+
+            const finish = (err: Error | null, combined?: Buffer) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (abortCheckTimer) clearInterval(abortCheckTimer);
+              if (err) reject(err);
+              else resolve(combined ?? Buffer.alloc(0));
+            };
+
+            const destroyStream = () => {
+              try {
+                audioStream.destroy();
+              } catch {
+                // Ignore
+              }
+            };
+
+            const timer = setTimeout(() => {
+              destroyStream();
+              disposeEdgeClient(client);
+              finish(new Error('Free voice narration timed out.'));
+            }, FREE_TTS_TIMEOUT_MS);
+
+            const abortCheckTimer = setInterval(() => {
+              if (isAborted()) {
+                destroyStream();
+                // Closing socket cancels server-side synthesis cleanly on disconnect.
+                disposeEdgeClient(client);
+                finish(new Error('Client aborted request.'));
+              }
+            }, 150);
+
+            audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+              if (isAborted()) {
+                destroyStream();
+                disposeEdgeClient(client);
+                finish(new Error('Client aborted request.'));
+                return;
+              }
+              const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              total += part.byteLength;
+              if (total > MAX_FREE_AUDIO_BYTES) {
+                destroyStream();
+                disposeEdgeClient(client);
+                finish(new Error('Generated audio exceeded maximum size limit.'));
+                return;
+              }
+              chunks.push(part);
+              onChunk(part);
+            });
+
+            audioStream.on('end', () => {
+              const combined = Buffer.concat(chunks);
+              if (combined.byteLength === 0) {
+                disposeEdgeClient(client);
+                finish(new Error('No audio data received from free voice engine.'));
+              } else {
+                touchEdgeClientIdleTimer(client);
+                finish(null, combined);
+              }
+            });
+
+            audioStream.on('error', (err: Error) => {
+              disposeEdgeClient(client);
+              finish(err || new Error('Free voice stream error.'));
+            });
+          });
+
+          resolveJob(buf);
+        } catch (err) {
+          if (!client.broken) {
+            disposeEdgeClient(client);
+          }
+          rejectJob(err instanceof Error ? err : new Error('Free voice stream error.'));
+        } finally {
+          releaseFreeTtsSlot();
+        }
+      });
+
+    return jobPromise;
+  };
+
+  let sentAny = false;
+  const wrappedOnChunk = (buf: Buffer) => {
+    sentAny = true;
+    onChunk(buf);
+  };
+
+  try {
+    return await runOnce(false);
+  } catch (err) {
+    if (isAborted() || sentAny) {
+      throw err;
+    }
+    // Retry once on a brand-new WebSocket if the warm socket closed before sending audio.
+    const retryBuf = await new Promise<Buffer>((resolve, reject) => {
+      setTimeout(() => {
+        if (isAborted()) {
+          reject(new Error('Client aborted request.'));
+          return;
+        }
+        const stale = freeTtsPool.get(edgeVoiceId);
+        if (stale) disposeEdgeClient(stale);
+        const client = getOrCreateEdgeClient(edgeVoiceId);
+        client.chain = client.chain
+          .catch(() => {})
+          .then(async () => {
+            await acquireFreeTtsSlot();
+            try {
+              await client.ready;
+              if (isAborted()) throw new Error('Client aborted request.');
+              const prosody = buildEdgeProsodyOptions(clampedPitch);
+              const { audioStream } = client.tts.toStream(safeText, prosody);
+              const combined = await new Promise<Buffer>((resStream, rejStream) => {
+                const chunks: Buffer[] = [];
+                let total = 0;
+                let settled = false;
+                const finish = (streamErr: Error | null, out?: Buffer) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  if (streamErr) rejStream(streamErr);
+                  else resStream(out ?? Buffer.alloc(0));
+                };
+                const timer = setTimeout(() => {
+                  try {
+                    audioStream.destroy();
+                  } catch {
+                    // Ignore
+                  }
+                  disposeEdgeClient(client);
+                  finish(new Error('Free voice narration timed out.'));
+                }, FREE_TTS_TIMEOUT_MS);
+                audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+                  if (isAborted()) {
+                    try {
+                      audioStream.destroy();
+                    } catch {
+                      // Ignore
+                    }
+                    disposeEdgeClient(client);
+                    finish(new Error('Client aborted request.'));
+                    return;
+                  }
+                  const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                  total += part.byteLength;
+                  if (total > MAX_FREE_AUDIO_BYTES) {
+                    try {
+                      audioStream.destroy();
+                    } catch {
+                      // Ignore
+                    }
+                    disposeEdgeClient(client);
+                    finish(new Error('Generated audio exceeded maximum size limit.'));
+                    return;
+                  }
+                  chunks.push(part);
+                  wrappedOnChunk(part);
+                });
+                audioStream.on('end', () => {
+                  const full = Buffer.concat(chunks);
+                  if (full.byteLength === 0) {
+                    disposeEdgeClient(client);
+                    finish(new Error('No audio data received from free voice engine.'));
+                  } else {
+                    touchEdgeClientIdleTimer(client);
+                    finish(null, full);
+                  }
+                });
+                audioStream.on('error', (streamErr: Error) => {
+                  disposeEdgeClient(client);
+                  finish(streamErr || new Error('Free voice stream error.'));
+                });
+              });
+              resolve(combined);
+            } catch (retryErr) {
+              disposeEdgeClient(client);
+              reject(retryErr instanceof Error ? retryErr : new Error('Free voice stream error.'));
+            } finally {
+              releaseFreeTtsSlot();
+            }
+          });
+      }, 120);
+    });
+    return retryBuf;
+  }
+}
+
 async function synthesizeFreeNeuralMp3(
   text: string,
   edgeVoiceId: string,
   pitchPct: number
 ): Promise<Buffer> {
   const clampedPitch = Math.max(-18, Math.min(18, Math.round(pitchPct)));
-  const cacheKey = `${edgeVoiceId}|${clampedPitch}|${text}`;
+  const effectivePitch = Math.abs(clampedPitch) <= 2 ? 0 : clampedPitch;
+  const cacheKey = `${edgeVoiceId}|${effectivePitch}|${text}`;
 
   const cached = getCachedFreeTts(cacheKey);
   if (cached) return cached;
@@ -997,92 +1315,21 @@ async function synthesizeFreeNeuralMp3(
   if (inFlight) return inFlight;
 
   const safeText = escapeSsmlText(text);
-  const pitchAttr = `${clampedPitch >= 0 ? '+' : ''}${clampedPitch}%`;
 
-  const attempt = async (): Promise<Buffer> => {
-    await acquireFreeTtsSlot();
-    const tts = new MsEdgeTTS();
-    try {
-      await tts.setMetadata(edgeVoiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-      const { audioStream } = tts.toStream(safeText, {
-        rate: 1.0,
-        pitch: pitchAttr,
-      });
-
-      return await new Promise<Buffer>((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        let total = 0;
-        let settled = false;
-
-        const finish = (err: Error | null, buf?: Buffer) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (err) reject(err);
-          else resolve(buf ?? Buffer.alloc(0));
-        };
-
-        const timer = setTimeout(() => {
-          try {
-            audioStream.destroy();
-          } catch {
-            // Ignore
-          }
-          finish(new Error('Free voice narration timed out.'));
-        }, FREE_TTS_TIMEOUT_MS);
-
-        audioStream.on('data', (chunk: Buffer | Uint8Array) => {
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          total += buf.byteLength;
-          if (total > MAX_FREE_AUDIO_BYTES) {
-            try {
-              audioStream.destroy();
-            } catch {
-              // Ignore
-            }
-            finish(new Error('Generated audio exceeded maximum size limit.'));
-            return;
-          }
-          chunks.push(buf);
-        });
-
-        audioStream.on('end', () => {
-          const combined = Buffer.concat(chunks);
-          if (combined.byteLength === 0) {
-            finish(new Error('No audio data received from free voice engine.'));
-          } else {
-            finish(null, combined);
-          }
-        });
-
-        audioStream.on('error', (err: Error) => {
-          finish(err || new Error('Free voice stream error.'));
-        });
-      });
-    } finally {
-      try {
-        tts.close();
-      } catch {
-        // Ignore
-      }
-      releaseFreeTtsSlot();
-    }
-  };
-
-  const work = (async () => {
-    try {
-      const buf = await attempt();
+  const work = streamFreeNeuralWithPool(
+    edgeVoiceId,
+    safeText,
+    effectivePitch,
+    () => {},
+    () => false
+  )
+    .then((buf) => {
       setCachedFreeTts(cacheKey, buf);
       return buf;
-    } catch {
-      await new Promise((r) => setTimeout(r, 200));
-      const buf = await attempt();
-      setCachedFreeTts(cacheKey, buf);
-      return buf;
-    }
-  })().finally(() => {
-    freeTtsInFlight.delete(cacheKey);
-  });
+    })
+    .finally(() => {
+      freeTtsInFlight.delete(cacheKey);
+    });
 
   freeTtsInFlight.set(cacheKey, work);
   return work;
@@ -1497,6 +1744,121 @@ async function startServer() {
         err instanceof Error && err.message
           ? err.message
           : 'Could not generate free voice audio right now.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Low-latency chunked MP3 stream for direct <audio src="..."> playback inside user tap gesture
+  app.get('/api/free-tts/stream', async (req: Request, res: Response) => {
+    const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
+    const rawVoiceId = typeof req.query?.voiceId === 'string' ? req.query.voiceId : '';
+    const edgeVoiceId = resolveFreeNeuralVoiceId(rawVoiceId);
+
+    if (!text) {
+      res.status(400).json({ error: 'Text is required for narration.' });
+      return;
+    }
+    if (text.length > MAX_TTS_CHARS) {
+      res.status(400).json({ error: `Text chunk exceeds ${MAX_TTS_CHARS} character limit.` });
+      return;
+    }
+    if (!edgeVoiceId) {
+      res.status(400).json({ error: 'Invalid voice ID.' });
+      return;
+    }
+
+    const pitchMultiplier = clampNumber(req.query?.pitch, 0.7, 1.35, 1.0);
+    const pitchPct = Math.round(((pitchMultiplier - 1.0) / 0.35) * 18);
+    const effectivePitch = Math.abs(pitchPct) <= 2 ? 0 : pitchPct;
+    const cacheKey = `${edgeVoiceId}|${effectivePitch}|${text}`;
+
+    const sendBufferWithRange = (buf: Buffer) => {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=600');
+      const range = req.headers.range;
+      if (range) {
+        const match = range.match(/bytes=(\d*)-(\d*)/);
+        if (match) {
+          const total = buf.byteLength;
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? Math.min(total - 1, parseInt(match[2], 10)) : total - 1;
+          if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < total) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+            res.setHeader('Content-Length', String(end - start + 1));
+            res.end(buf.subarray(start, end + 1));
+            return;
+          }
+        }
+      }
+      res.setHeader('Content-Length', String(buf.byteLength));
+      res.end(buf);
+    };
+
+    const cached = getCachedFreeTts(cacheKey);
+    if (cached) {
+      sendBufferWithRange(cached);
+      return;
+    }
+
+    // If a prefetch request is already synthesizing this exact chunk, await it instead of doubling work
+    const inFlight = freeTtsInFlight.get(cacheKey);
+    if (inFlight) {
+      try {
+        const buf = await inFlight;
+        sendBufferWithRange(buf);
+        return;
+      } catch {
+        // Fall through to fresh stream attempt
+      }
+    }
+
+    let aborted = false;
+    let headersSent = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        aborted = true;
+      }
+    });
+
+    const safeText = escapeSsmlText(text);
+    try {
+      const fullBuf = await streamFreeNeuralWithPool(
+        edgeVoiceId,
+        safeText,
+        effectivePitch,
+        (chunk) => {
+          if (aborted || res.writableEnded) return;
+          if (!headersSent) {
+            headersSent = true;
+            res.status(200);
+            res.setHeader('Content-Type', 'audio/mpeg');
+            res.setHeader('Cache-Control', 'no-transform, public, max-age=600');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+          }
+          res.write(chunk);
+        },
+        () => aborted
+      );
+
+      if (!aborted) {
+        setCachedFreeTts(cacheKey, fullBuf);
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+    } catch (err) {
+      if (aborted) return;
+      if (headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not stream free voice audio right now.';
       res.status(502).json({ error: message });
     }
   });

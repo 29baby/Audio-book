@@ -671,6 +671,8 @@ export default function App() {
         aria-hidden="true"
         onLoadedMetadata={engine.onAudioLoadedMetadata}
         onTimeUpdate={engine.onAudioTimeUpdate}
+        onPlaying={engine.onAudioPlaying}
+        onWaiting={engine.onAudioWaiting}
         onEnded={engine.onAudioEnded}
         onError={engine.onAudioError}
         className="sr-only"

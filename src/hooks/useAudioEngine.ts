@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getVoiceProfileById, matchBestVoice } from '../data/voices';
 import { ambientEngine } from '../services/ambientAudio';
 import { loadAudioBlob, loadBookChapters } from '../services/storage';
 import { pickAbstractCoverForBook } from '../utils/coverArt';
@@ -18,7 +17,6 @@ import {
   buildChapterSentences,
   buildElevenLabsBatch,
   ELEVENLABS_BATCH_MAX_CHARS,
-  isCompleteSentenceEnd,
   type ElevenLabsBatch,
 } from '../utils/textAndTime';
 
@@ -29,11 +27,14 @@ export interface VoiceOption {
 }
 
 const ELEVENLABS_CACHE_LIMIT = 48;
-const FREE_VOICE_BATCH_MAX_CHARS = 420;
-// Tiny 1-sample silent PCM WAV data URL used to synchronously unlock the persistent
-// HTML5 <audio> element inside a user tap gesture on iOS/Android before async cloud TTS arrives.
-const SILENT_WAV_DATA_URL =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+const FREE_FIRST_BATCH_MAX_CHARS = 210;
+const FREE_VOICE_BATCH_MAX_CHARS = 380;
+
+function stopGlobalVoicePreview() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('folio:stop-preview'));
+  }
+}
 
 interface UseAudioEngineOptions {
   activeBook: Audiobook | null;
@@ -171,7 +172,7 @@ export function useAudioEngine({
   const speechSessionRef = useRef(0);
   const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
-  const audioModeRef = useRef<'file' | 'cloud' | 'unlock'>('file');
+  const audioModeRef = useRef<'file' | 'cloud'>('file');
   const elevenLabsCacheRef = useRef<Map<string, string>>(new Map());
   const elevenLabsInFlightRef = useRef<
     Map<string, Promise<{ url: string; apiSpeed: number }>>
@@ -182,10 +183,10 @@ export function useAudioEngine({
   const activeBatchRef = useRef<ElevenLabsBatch | null>(null);
   const lastPositionStateSyncRef = useRef(0);
   const midClipPrefetchKeyRef = useRef('');
-  const freeFallbackActiveRef = useRef(false);
+  const freeWarmPrefetchRef = useRef<Set<string>>(new Set());
   const freeConsecutiveFailsRef = useRef(0);
   const audioRetryKeyRef = useRef('');
-  const preserveNoticeOnceRef = useRef(false);
+  const isRestartingVoiceRef = useRef(false);
 
   const isPlayingRef = useRef(false);
   const chapterIndexRef = useRef(0);
@@ -299,15 +300,6 @@ export function useAudioEngine({
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isPlayingRef.current) {
         acquireWakeLock();
-        if (
-          activeBookRef.current?.sourceType === 'tts' &&
-          voiceEngineRef.current === 'browser' &&
-          freeFallbackActiveRef.current
-        ) {
-          setSpeechNotice(
-            'Free neural audio was temporarily unreachable, so your device voice was reading while the screen stayed open. Tap Play again to reconnect for background playback.'
-          );
-        }
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -380,6 +372,21 @@ export function useAudioEngine({
     });
     cache.clear();
     elevenLabsInFlightRef.current.clear();
+    freeWarmPrefetchRef.current.clear();
+  }, []);
+
+  const buildFreeStreamUrl = useCallback((text: string, cacheBuster?: number) => {
+    const voiceId = voiceProfileIdRef.current.trim() || 'clara-us';
+    const pitch = Number(
+      Math.max(0.7, Math.min(1.35, voicePitchRef.current)).toFixed(2)
+    );
+    const params = new URLSearchParams({
+      voiceId,
+      pitch: String(pitch),
+      text,
+    });
+    if (cacheBuster) params.set('r', String(cacheBuster));
+    return `/api/free-tts/stream?${params.toString()}`;
   }, []);
 
   const buildElevenLabsCacheParams = useCallback((text: string) => {
@@ -572,7 +579,7 @@ export function useAudioEngine({
   const prefetchUpcomingBatches = useCallback(
     (chIdx: number, startSentIdx: number) => {
       const engine = voiceEngineRef.current;
-      const isFreeReady = engine === 'browser' && !freeFallbackActiveRef.current;
+      const isFreeReady = engine === 'browser';
       const isElevenLabsReady =
         engine === 'elevenlabs' && Boolean(elevenLabsVoiceIdRef.current.trim());
       const isDeepgramReady =
@@ -625,14 +632,35 @@ export function useAudioEngine({
             break;
           }
           try {
-            await fetchElevenLabsClip(text);
+            if (engineSnapshot === 'browser') {
+              const { cacheKey, voiceId, pitch } = buildElevenLabsCacheParams(text);
+              if (freeWarmPrefetchRef.current.has(cacheKey)) continue;
+              freeWarmPrefetchRef.current.add(cacheKey);
+              if (freeWarmPrefetchRef.current.size > 120) {
+                const first = freeWarmPrefetchRef.current.values().next().value;
+                if (first !== undefined) freeWarmPrefetchRef.current.delete(first);
+              }
+              const res = await fetch('/api/free-tts/tts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text, voiceId, pitch }),
+              });
+              if (!res.ok) {
+                freeWarmPrefetchRef.current.delete(cacheKey);
+                break;
+              }
+              // Drain body so server finishes and caches the MP3 cleanly
+              await res.arrayBuffer();
+            } else {
+              await fetchElevenLabsClip(text);
+            }
           } catch {
             break;
           }
         }
       })();
     },
-    [fetchElevenLabsClip]
+    [buildElevenLabsCacheParams, fetchElevenLabsClip]
   );
 
   const cancelSpeech = useCallback((pauseNativeAudio = true) => {
@@ -642,11 +670,7 @@ export function useAudioEngine({
     activeUtteranceRef.current = null;
     activeBatchRef.current = null;
     elevenLabsAdvanceRef.current = null;
-    if (
-      pauseNativeAudio &&
-      (audioModeRef.current === 'cloud' || audioModeRef.current === 'unlock') &&
-      audioRef.current
-    ) {
+    if (pauseNativeAudio && audioModeRef.current === 'cloud' && audioRef.current) {
       try {
         audioRef.current.pause();
       } catch {
@@ -726,6 +750,9 @@ export function useAudioEngine({
         return;
       }
 
+      // Always stop any Voice Studio preview before starting or advancing book narration
+      stopGlobalVoicePreview();
+
       // Never call audioRef.pause() during automatic chunk-to-chunk advancement:
       // pausing inside onended can drop iOS/Android's background audio session.
       cancelSpeech(!fromAutoAdvance);
@@ -738,8 +765,7 @@ export function useAudioEngine({
 
       const clampedIdx = Math.max(0, Math.min(spans.length - 1, targetSentIdx));
       const span = spans[clampedIdx];
-      const isFreeActive =
-        voiceEngineRef.current === 'browser' && !freeFallbackActiveRef.current;
+      const isFreeActive = voiceEngineRef.current === 'browser';
       const isDeepgramActive =
         voiceEngineRef.current === 'deepgram' &&
         Boolean(deepgramVoiceIdRef.current.trim());
@@ -754,7 +780,9 @@ export function useAudioEngine({
         : 'ElevenLabs';
 
       const batchMaxChars = isFreeActive
-        ? FREE_VOICE_BATCH_MAX_CHARS
+        ? fromAutoAdvance
+          ? FREE_VOICE_BATCH_MAX_CHARS
+          : FREE_FIRST_BATCH_MAX_CHARS
         : ELEVENLABS_BATCH_MAX_CHARS;
       const batch = useCloudTts ? buildElevenLabsBatch(spans, clampedIdx, batchMaxChars) : null;
       const nextSpanIdx = batch ? batch.endIdx + 1 : clampedIdx + 1;
@@ -768,18 +796,6 @@ export function useAudioEngine({
       sentenceIndexRef.current = clampedIdx;
       persistProgress(book, targetChIdx, clampedIdx, span.estimatedStartSec, false);
 
-      const startedAt = performance.now();
-      // For Browser Voices, animate timer smoothly (cloud TTS uses real <audio> timeupdate)
-      if (!useCloudTts) {
-        sentenceTimerRef.current = window.setInterval(() => {
-          if (sessionId !== speechSessionRef.current) return;
-          const elapsed =
-            ((performance.now() - startedAt) / 1000) * playbackRateRef.current;
-          const clamped = Math.min(span.estimatedDurationSec, elapsed);
-          setCurrentTime(span.estimatedStartSec + clamped);
-        }, 250);
-      }
-
       let didAdvance = false;
       const advanceNext = () => {
         if (didAdvance || sessionId !== speechSessionRef.current || !isPlayingRef.current) {
@@ -791,35 +807,12 @@ export function useAudioEngine({
         activeBatchRef.current = null;
 
         if (nextSpan) {
-          const isNewParagraph = nextSpan.paragraphIndex !== lastSpanInChunk.paragraphIndex;
-
           if (useCloudTts) {
-            // Zero-timeout handoff for background mobile lock-screen continuity:
-            // Cloud TTS already embeds natural breathing silence in each clip, and iOS/Android
-            // throttle setTimeout while locked, so immediately advance on the persistent <audio> element.
+            // Immediate handoff inside onended preserves iOS/Android background audio session.
             if (sessionId === speechSessionRef.current && isPlayingRef.current) {
               speakFrom(targetChIdx, nextSpanIdx, true);
             }
             return;
-          }
-
-          // Browser Voices: never pause mid-sentence when split for Chromium's 210-char limit
-          const midSentenceCut = !isNewParagraph && !isCompleteSentenceEnd(lastSpanInChunk.text);
-          const pauseDelay = midSentenceCut
-            ? 0
-            : isNewParagraph
-            ? Math.max(40, paragraphPauseRef.current)
-            : Math.max(20, sentencePauseRef.current);
-
-          if (pauseDelay <= 0) {
-            if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-              speakFrom(targetChIdx, nextSpanIdx);
-            }
-          } else {
-            fallbackReadRef.current = window.setTimeout(() => {
-              if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-              speakFrom(targetChIdx, nextSpanIdx);
-            }, pauseDelay);
           }
           return;
         }
@@ -843,19 +836,8 @@ export function useAudioEngine({
         }
 
         if (targetChIdx + 1 < chapters.length) {
-          if (useCloudTts) {
-            // Immediate cross-chapter handoff so background lock-screen audio never drops
-            if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-              speakFrom(targetChIdx + 1, 0, true);
-            }
-          } else {
-            fallbackReadRef.current = window.setTimeout(
-              () => {
-                if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-                speakFrom(targetChIdx + 1, 0);
-              },
-              Math.max(550, paragraphPauseRef.current)
-            );
+          if (sessionId === speechSessionRef.current && isPlayingRef.current) {
+            speakFrom(targetChIdx + 1, 0, true);
           }
         } else {
           setIsPlaying(false);
@@ -872,9 +854,6 @@ export function useAudioEngine({
         }
       };
 
-      const expectedMs =
-        (span.estimatedDurationSec / Math.max(0.5, playbackRateRef.current)) * 1000;
-
       if (useCloudTts && batch) {
         setSpeechNotice(null);
         audioModeRef.current = 'cloud';
@@ -885,8 +864,9 @@ export function useAudioEngine({
 
         ensureNativeAudioReady();
 
-        const playClipOnPersistentElement = (
-          clip: { url: string; apiSpeed: number },
+        const playSrcOnPersistentElement = (
+          srcUrl: string,
+          apiSpeed: number,
           playRetryCount = 0
         ) => {
           if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
@@ -895,51 +875,62 @@ export function useAudioEngine({
 
           const targetRate = Math.max(
             0.5,
-            Math.min(2.2, playbackRateRef.current / Math.max(0.5, clip.apiSpeed))
+            Math.min(2.2, playbackRateRef.current / Math.max(0.5, apiSpeed))
           );
-          activeClipApiSpeedRef.current = clip.apiSpeed;
+          activeClipApiSpeedRef.current = apiSpeed;
           audioModeRef.current = 'cloud';
           el.defaultPlaybackRate = targetRate;
-          if (el.src !== clip.url) {
-            el.src = clip.url;
+          if (el.src !== srcUrl) {
+            el.src = srcUrl;
           }
           el.volume = Math.max(0, Math.min(1, audioVolumeRef.current));
           if (Math.abs(el.playbackRate - targetRate) > 0.01) {
             el.playbackRate = targetRate;
           }
 
-          setIsBuffering(false);
-          freeConsecutiveFailsRef.current = 0;
-
           const playPromise = el.play();
-          if (playPromise && typeof playPromise.catch === 'function') {
-            playPromise.catch((playErr: unknown) => {
-              if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-              // AbortError happens normally when a newer src replaces a pending play()
-              if (playErr instanceof DOMException && playErr.name === 'AbortError') {
-                return;
-              }
-              const isNotAllowed =
-                playErr instanceof DOMException && playErr.name === 'NotAllowedError';
-              if (isNotAllowed) {
-                setSpeechNotice('Playback was blocked by your browser. Tap Play to continue.');
+          if (playPromise && typeof playPromise.then === 'function') {
+            playPromise
+              .then(() => {
+                if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
+                setIsBuffering(false);
+                freeConsecutiveFailsRef.current = 0;
+              })
+              .catch((playErr: unknown) => {
+                if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
+                // AbortError happens normally when a newer src replaces a pending play()
+                if (playErr instanceof DOMException && playErr.name === 'AbortError') {
+                  return;
+                }
+                const isNotAllowed =
+                  playErr instanceof DOMException && playErr.name === 'NotAllowedError';
+                if (isNotAllowed) {
+                  setIsBuffering(false);
+                  setSpeechNotice('Playback was blocked by your browser. Tap Play to continue.');
+                  stopAll();
+                  return;
+                }
+                if (playRetryCount < 1) {
+                  fallbackReadRef.current = window.setTimeout(() => {
+                    if (sessionId === speechSessionRef.current && isPlayingRef.current) {
+                      playSrcOnPersistentElement(
+                        isFreeActive ? buildFreeStreamUrl(batch.text, Date.now()) : srcUrl,
+                        apiSpeed,
+                        playRetryCount + 1
+                      );
+                    }
+                  }, 250);
+                  return;
+                }
+                setIsBuffering(false);
+                setSpeechNotice(`Unable to play ${cloudLabel} audio right now. Tap Play to retry.`);
                 stopAll();
-                return;
-              }
-              if (playRetryCount < 1) {
-                fallbackReadRef.current = window.setTimeout(() => {
-                  if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-                    playClipOnPersistentElement(clip, playRetryCount + 1);
-                  }
-                }, 180);
-                return;
-              }
-              setSpeechNotice(`Unable to play ${cloudLabel} audio clip. Tap Play to retry.`);
-              stopAll();
-            });
+              });
+          } else {
+            setIsBuffering(false);
           }
 
-          // Immediately pre-fetch the next 2 upcoming batches sequentially (including next chapter)
+          // Immediately warm the next 2 upcoming batches sequentially
           if (nextSpan) {
             prefetchUpcomingBatches(targetChIdx, nextSpanIdx);
           } else if (targetChIdx + 1 < chapters.length) {
@@ -947,33 +938,24 @@ export function useAudioEngine({
           }
         };
 
-        // CRITICAL for iOS/Android background lock-screen playback:
-        // If the next chunk is already prefetched, start it SYNCHRONOUSLY inside onended
-        // without yielding to a microtask or setTimeout while the OS audio session is hot!
-        const syncCached = getCachedElevenLabsClip(batch.text);
-        if (syncCached) {
-          playClipOnPersistentElement(syncCached);
+        // Free Voices: stream directly on the persistent <audio> element synchronously
+        // inside the user's tap gesture (zero silent WAV hack, zero fetch().blob() delay,
+        // plays on the very first MP3 frame and stays alive on the lock screen!).
+        if (isFreeActive) {
+          setIsBuffering(true);
+          const streamUrl = buildFreeStreamUrl(batch.text);
+          playSrcOnPersistentElement(streamUrl, 1);
           return;
         }
 
-        // Show subtle buffering spinner while fetching (Play button stays clickable to cancel/pause)
-        setIsBuffering(true);
-
-        // On a fresh play tap, synchronously play a tiny silent WAV primer to unlock iOS/Android's
-        // background audio session before the async fetch resolves.
-        const el = audioRef.current;
-        if (el && !fromAutoAdvance && el.paused) {
-          try {
-            audioModeRef.current = 'unlock';
-            el.src = SILENT_WAV_DATA_URL;
-            const unlockPromise = el.play();
-            if (unlockPromise && typeof unlockPromise.catch === 'function') {
-              unlockPromise.catch(() => {});
-            }
-          } catch {
-            // Ignore unlock errors
-          }
+        // Deepgram / ElevenLabs: if already prefetched, play synchronously inside onended
+        const syncCached = getCachedElevenLabsClip(batch.text);
+        if (syncCached) {
+          playSrcOnPersistentElement(syncCached.url, syncCached.apiSpeed);
+          return;
         }
+
+        setIsBuffering(true);
 
         const attemptFetchWithRetry = async () => {
           try {
@@ -986,11 +968,10 @@ export function useAudioEngine({
               firstErr && typeof firstErr === 'object' && 'status' in firstErr
                 ? Number((firstErr as { status?: number }).status)
                 : undefined;
-            // Do not retry auth/quota/config errors
             if (status === 400 || status === 401 || status === 402 || status === 403 || status === 503) {
               throw firstErr;
             }
-            await new Promise((r) => setTimeout(r, 350));
+            await new Promise((r) => setTimeout(r, 300));
             if (sessionId !== speechSessionRef.current || !isPlayingRef.current) {
               throw firstErr;
             }
@@ -1001,34 +982,12 @@ export function useAudioEngine({
         attemptFetchWithRetry()
           .then((clip) => {
             if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-            playClipOnPersistentElement(clip);
+            playSrcOnPersistentElement(clip.url, clip.apiSpeed);
           })
           .catch((err: unknown) => {
             if (err instanceof DOMException && err.name === 'AbortError') return;
             if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
             setIsBuffering(false);
-
-            // Graceful fallback for Free Voices only after 2 consecutive failed chunks
-            if (isFreeActive) {
-              freeConsecutiveFailsRef.current += 1;
-              if (freeConsecutiveFailsRef.current < 2) {
-                setSpeechNotice('Reconnecting free neural voice…');
-                fallbackReadRef.current = window.setTimeout(() => {
-                  if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-                    speakFrom(targetChIdx, clampedIdx, fromAutoAdvance);
-                  }
-                }, 450);
-                return;
-              }
-              freeFallbackActiveRef.current = true;
-              preserveNoticeOnceRef.current = true;
-              ambientEngine.startKeepAlive();
-              setSpeechNotice(
-                'Free neural audio is temporarily unreachable — reading with your device voice for now. Tap Play again later to reconnect.'
-              );
-              speakFrom(targetChIdx, clampedIdx, false);
-              return;
-            }
 
             const status =
               err && typeof err === 'object' && 'status' in err
@@ -1056,99 +1015,13 @@ export function useAudioEngine({
         return;
       }
 
-      audioModeRef.current = 'file';
+      // No cloud/free voice configured — show notice instead of overlapping speechSynthesis
       setIsBuffering(false);
-      const canSpeak =
-        typeof window !== 'undefined' &&
-        'speechSynthesis' in window &&
-        typeof window.SpeechSynthesisUtterance !== 'undefined';
-
-      if (!canSpeak) {
-        setSpeechNotice(
-          'Your browser does not support spoken narration. Advancing along the read-along transcript.'
-        );
-        fallbackReadRef.current = window.setTimeout(advanceNext, expectedMs);
-        return;
-      }
-
-      if (preserveNoticeOnceRef.current) {
-        preserveNoticeOnceRef.current = false;
-      } else {
-        setSpeechNotice(null);
-      }
-      try {
-        if (window.speechSynthesis.paused) {
-          window.speechSynthesis.resume();
-        }
-
-        const utterance = new SpeechSynthesisUtterance(span.text);
-        utterance.rate = Math.max(0.5, Math.min(2.2, playbackRateRef.current));
-        utterance.pitch = Math.max(0.65, Math.min(1.4, voicePitchRef.current));
-        utterance.volume = Math.max(0, Math.min(1, audioVolumeRef.current));
-
-        const available = window.speechSynthesis.getVoices();
-        const profile = getVoiceProfileById(voiceProfileIdRef.current);
-        const chosen = matchBestVoice(available, profile, voiceURIRef.current);
-        if (chosen) {
-          utterance.voice = chosen;
-          utterance.lang = chosen.lang;
-        }
-
-        utterance.onend = () => advanceNext();
-
-        utterance.onerror = (event) => {
-          if (event.error === 'interrupted' || event.error === 'canceled') return;
-          if (sessionId !== speechSessionRef.current) return;
-          if (event.error === 'synthesis-failed' || event.error === 'audio-busy') {
-            setSpeechNotice('Reconnecting narrator voice...');
-            fallbackReadRef.current = window.setTimeout(() => {
-              if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-                advanceNext();
-              }
-            }, 450);
-            return;
-          }
-          setSpeechNotice(
-            'Audio narration voice is unavailable on this device. Stepping through the transcript automatically.'
-          );
-          fallbackReadRef.current = window.setTimeout(advanceNext, expectedMs);
-        };
-
-        activeUtteranceRef.current = utterance;
-        window.speechSynthesis.speak(utterance);
-
-        // Keep-alive heartbeat prevents Chromium's ~15s silent pause bug
-        keepAliveTimerRef.current = window.setInterval(() => {
-          if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-          try {
-            if (window.speechSynthesis.speaking) {
-              if (window.speechSynthesis.paused) {
-                window.speechSynthesis.resume();
-              } else if (performance.now() - startedAt > 9500) {
-                window.speechSynthesis.pause();
-                window.speechSynthesis.resume();
-              }
-            }
-          } catch {
-            // Ignore
-          }
-        }, 9000);
-
-        const maxWaitMs = Math.max(9000, expectedMs * 2.1 + 5500);
-        watchdogTimerRef.current = window.setTimeout(() => {
-          if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-          try {
-            window.speechSynthesis.cancel();
-          } catch {
-            // Ignore
-          }
-          advanceNext();
-        }, maxWaitMs);
-      } catch {
-        fallbackReadRef.current = window.setTimeout(advanceNext, expectedMs);
-      }
+      setSpeechNotice('Select a voice in Voice & Audio Studio and tap Play to listen.');
+      stopAll();
     },
     [
+      buildFreeStreamUrl,
       cancelSpeech,
       clearTimers,
       ensureNativeAudioReady,
@@ -1167,7 +1040,8 @@ export function useAudioEngine({
     if (loadedBookIdRef.current === newId) return;
 
     stopAll();
-    freeFallbackActiveRef.current = false;
+    freeConsecutiveFailsRef.current = 0;
+    audioRetryKeyRef.current = '';
     setAudioError(null);
     setSpeechNotice(null);
     setHydratedChapters(null);
@@ -1253,7 +1127,7 @@ export function useAudioEngine({
           if (pendingPlayTtsRef.current) {
             const target = pendingPlayTtsRef.current;
             pendingPlayTtsRef.current = null;
-            freeFallbackActiveRef.current = false;
+            freeConsecutiveFailsRef.current = 0;
             setIsPlaying(true);
             isPlayingRef.current = true;
             ambientEngine.stopKeepAlive();
@@ -1275,7 +1149,7 @@ export function useAudioEngine({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBook?.id]);
 
-  // Live update audio rate & pitch
+  // Live update audio playbackRate cleanly (never double-call speakFrom during restartVoiceNow)
   useEffect(() => {
     if (audioRef.current) {
       if (audioModeRef.current === 'cloud') {
@@ -1287,12 +1161,8 @@ export function useAudioEngine({
         audioRef.current.playbackRate = playbackRate;
       }
     }
-    if (
-      activeBookRef.current?.sourceType === 'tts' &&
-      isPlayingRef.current &&
-      audioModeRef.current !== 'cloud'
-    ) {
-      speakFrom(chapterIndexRef.current, sentenceIndexRef.current);
+    if (isRestartingVoiceRef.current) {
+      isRestartingVoiceRef.current = false;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playbackRate, voicePitch]);
@@ -1379,26 +1249,15 @@ export function useAudioEngine({
   const play = useCallback(async () => {
     const book = activeBookRef.current;
     if (!book) return;
-    freeFallbackActiveRef.current = false;
+    stopGlobalVoicePreview();
+    freeConsecutiveFailsRef.current = 0;
+    audioRetryKeyRef.current = '';
     setIsPlaying(true);
     isPlayingRef.current = true;
     acquireWakeLock();
-
-    const usesNativeAudio =
-      book.sourceType === 'audio' ||
-      voiceEngineRef.current === 'browser' ||
-      (voiceEngineRef.current === 'elevenlabs' &&
-        Boolean(elevenLabsVoiceIdRef.current.trim())) ||
-      (voiceEngineRef.current === 'deepgram' &&
-        Boolean(deepgramVoiceIdRef.current.trim()));
-
-    if (usesNativeAudio) {
-      // Never spin up a silent Web Audio oscillator when playing native HTML5 <audio>
-      ambientEngine.stopKeepAlive();
-      ensureNativeAudioReady();
-    } else {
-      ambientEngine.startKeepAlive();
-    }
+    // Never run a silent Web Audio oscillator alongside native HTML5 <audio>
+    ambientEngine.stopKeepAlive();
+    ensureNativeAudioReady();
 
     if (book.sourceType === 'audio') {
       if (audioRef.current && objectUrlRef.current) {
@@ -1484,7 +1343,9 @@ export function useAudioEngine({
       persistProgress(book, chIdx, clamped, startSec, false);
 
       if (autoStart) {
-        freeFallbackActiveRef.current = false;
+        stopGlobalVoicePreview();
+        freeConsecutiveFailsRef.current = 0;
+        audioRetryKeyRef.current = '';
         setIsPlaying(true);
         isPlayingRef.current = true;
         ambientEngine.stopKeepAlive();
@@ -1598,7 +1459,7 @@ export function useAudioEngine({
   }, []);
 
   const onAudioLoadedMetadata = useCallback(() => {
-    if (audioModeRef.current === 'cloud' || audioModeRef.current === 'unlock') return;
+    if (audioModeRef.current === 'cloud') return;
     const el = audioRef.current;
     const book = activeBookRef.current;
     if (!el || !book) return;
@@ -1641,16 +1502,19 @@ export function useAudioEngine({
     if (!el || !book) return;
 
     const nowMs = Date.now();
-    if (audioModeRef.current === 'unlock') return;
     if (audioModeRef.current === 'cloud') {
       const batch = activeBatchRef.current;
-      if (batch && Number.isFinite(el.duration) && el.duration > 0) {
-        const fraction = Math.max(0, Math.min(1, el.currentTime / el.duration));
+      if (batch) {
+        const effectiveDur =
+          Number.isFinite(el.duration) && el.duration > 0
+            ? el.duration
+            : Math.max(0.5, batch.estimatedDurationSec / Math.max(0.5, activeClipApiSpeedRef.current));
+        const fraction = Math.max(0, Math.min(1, el.currentTime / effectiveDur));
         const estTime = batch.estimatedStartSec + fraction * batch.estimatedDurationSec;
         setCurrentTime(estTime);
 
-        // Belt-and-suspenders background prefetch once clip passes 35% progress
-        if (fraction >= 0.35 && midClipPrefetchKeyRef.current !== batch.text) {
+        // Belt-and-suspenders background prefetch once clip passes 25% progress
+        if (fraction >= 0.25 && midClipPrefetchKeyRef.current !== batch.text) {
           midClipPrefetchKeyRef.current = batch.text;
           prefetchUpcomingBatches(chapterIndexRef.current, batch.endIdx + 1);
         }
@@ -1704,8 +1568,18 @@ export function useAudioEngine({
     }
   }, [chapterDuration, persistProgress, prefetchUpcomingBatches, syncMediaSessionPosition]);
 
+  const onAudioPlaying = useCallback(() => {
+    setIsBuffering(false);
+    freeConsecutiveFailsRef.current = 0;
+  }, []);
+
+  const onAudioWaiting = useCallback(() => {
+    if (isPlayingRef.current && audioModeRef.current === 'cloud') {
+      setIsBuffering(true);
+    }
+  }, []);
+
   const onAudioEnded = useCallback(() => {
-    if (audioModeRef.current === 'unlock') return;
     if (audioModeRef.current === 'cloud') {
       elevenLabsAdvanceRef.current?.();
       return;
@@ -1721,7 +1595,6 @@ export function useAudioEngine({
   }, [audioDuration, persistProgress, releaseWakeLock]);
 
   const onAudioError = useCallback(() => {
-    if (audioModeRef.current === 'unlock') return;
     if (!isPlayingRef.current) return;
     const el = audioRef.current;
     // Ignore aborted loads caused by rapid seeks or src swaps
@@ -1733,6 +1606,24 @@ export function useAudioEngine({
       const retryToken = `${cacheKey}:${chapterIndexRef.current}:${sentenceIndexRef.current}`;
       if (audioRetryKeyRef.current !== retryToken) {
         audioRetryKeyRef.current = retryToken;
+        if (voiceEngineRef.current === 'browser') {
+          const retryUrl = buildFreeStreamUrl(batch.text, Date.now());
+          const sessionAtError = speechSessionRef.current;
+          setIsBuffering(true);
+          fallbackReadRef.current = window.setTimeout(() => {
+            if (sessionAtError !== speechSessionRef.current || !isPlayingRef.current) return;
+            const target = audioRef.current;
+            if (!target) return;
+            target.src = retryUrl;
+            target.play().catch(() => {
+              if (sessionAtError !== speechSessionRef.current || !isPlayingRef.current) return;
+              setIsBuffering(false);
+              setSpeechNotice('Could not reach Free Voices right now. Tap Play to try again.');
+              stopAll();
+            });
+          }, 280);
+          return;
+        }
         // Drop the stale blob URL and transparently re-fetch this chunk once
         const staleUrl = elevenLabsCacheRef.current.get(cacheKey);
         elevenLabsCacheRef.current.delete(cacheKey);
@@ -1751,7 +1642,7 @@ export function useAudioEngine({
     setIsBuffering(false);
     setSpeechNotice('Audio playback was interrupted. Tap Play to resume.');
     stopAll();
-  }, [buildElevenLabsCacheParams, speakFrom, stopAll]);
+  }, [buildElevenLabsCacheParams, buildFreeStreamUrl, speakFrom, stopAll]);
 
   // Keep Media Session metadata, playbackState, and lock-screen controls in sync
   useEffect(() => {
@@ -1897,9 +1788,9 @@ export function useAudioEngine({
       if (overrides?.deepgramVoiceId !== undefined) {
         deepgramVoiceIdRef.current = overrides.deepgramVoiceId;
       }
-      freeFallbackActiveRef.current = false;
       freeConsecutiveFailsRef.current = 0;
       audioRetryKeyRef.current = '';
+      isRestartingVoiceRef.current = true;
       if (activeBookRef.current?.sourceType === 'tts' && isPlayingRef.current) {
         speakFrom(chapterIndexRef.current, sentenceIndexRef.current);
       }
@@ -1936,6 +1827,8 @@ export function useAudioEngine({
     restartVoiceNow,
     onAudioLoadedMetadata,
     onAudioTimeUpdate,
+    onAudioPlaying,
+    onAudioWaiting,
     onAudioEnded,
     onAudioError,
   };

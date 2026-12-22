@@ -134,11 +134,13 @@ export function VoiceAudioStudioView({
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewBlobUrlRef = useRef<string | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
+  const previewTokenRef = useRef(0);
 
   const isElevenLabsMode = preferences.voiceEngine === 'elevenlabs';
   const isDeepgramMode = preferences.voiceEngine === 'deepgram';
 
   const stopPreview = () => {
+    previewTokenRef.current += 1;
     setPreviewingId(null);
     setPreviewLoadingId(null);
     previewUtteranceRef.current = null;
@@ -151,6 +153,7 @@ export function VoiceAudioStudioView({
       try {
         el.onended = null;
         el.onerror = null;
+        el.onplaying = null;
         el.pause();
         el.removeAttribute('src');
         el.load();
@@ -179,7 +182,12 @@ export function VoiceAudioStudioView({
   };
 
   useEffect(() => {
+    const onStopGlobal = () => {
+      stopPreview();
+    };
+    window.addEventListener('folio:stop-preview', onStopGlobal);
     return () => {
+      window.removeEventListener('folio:stop-preview', onStopGlobal);
       stopPreview();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -191,118 +199,67 @@ export function VoiceAudioStudioView({
       stopPreview();
       return;
     }
-    if (isBookPlaying) onPauseBook();
+    // Always pause the main player unconditionally so React state lag never causes overlap
+    onPauseBook();
     stopPreview();
+    const myToken = previewTokenRef.current;
 
-    const text = (sampleText.trim() || `Hello, I am ${profile.name}.`).slice(0, 400);
+    const text = (sampleText.trim() || `Hello, I am ${profile.name}.`).slice(0, 320);
     const targetPitch = useCurrentTuning ? preferences.voicePitch : profile.defaultPitch;
     const targetRate = useCurrentTuning ? preferences.playbackRate : profile.defaultRate;
 
-    const controller = new AbortController();
-    previewAbortRef.current = controller;
+    const audio = previewAudioRef.current;
+    if (!audio) {
+      setPreviewError('Audio player is not ready. Please try again.');
+      return;
+    }
+
+    const params = new URLSearchParams({
+      voiceId: profile.id,
+      pitch: String(Number(Math.max(0.7, Math.min(1.35, targetPitch)).toFixed(2))),
+      text,
+    });
+    const streamUrl = `/api/free-tts/stream?${params.toString()}`;
+
     setPreviewLoadingId(profile.id);
+    audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
+    audio.playbackRate = Math.max(0.5, Math.min(2.2, targetRate));
+    audio.src = streamUrl;
 
-    try {
-      const res = await fetch('/api/free-tts/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          text,
-          voiceId: profile.id,
-          pitch: targetPitch,
-        }),
-      });
-      if (!res.ok) {
-        let msg = 'Could not generate free voice preview audio.';
-        try {
-          const data = (await res.json()) as { error?: string };
-          if (data?.error) msg = data.error;
-        } catch {
-          // Ignore
-        }
-        throw new Error(msg);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      previewBlobUrlRef.current = url;
-
-      const audio = previewAudioRef.current;
-      if (!audio) {
-        setPreviewLoadingId(null);
-        if (previewBlobUrlRef.current) {
-          URL.revokeObjectURL(previewBlobUrlRef.current);
-          previewBlobUrlRef.current = null;
-        }
-        setPreviewError('Audio player is not ready. Please try again.');
+    audio.onplaying = () => {
+      if (previewTokenRef.current !== myToken) {
+        audio.pause();
         return;
       }
-      audio.src = url;
-      audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
-      audio.playbackRate = Math.max(0.5, Math.min(2.2, targetRate));
-
+      setPreviewLoadingId(null);
+      setPreviewingId(profile.id);
       if (useCurrentTuning && preferences.ambientSound !== 'off') {
         ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
       }
-
-      audio.onended = () => {
-        setPreviewingId(null);
-        if (previewBlobUrlRef.current) {
-          URL.revokeObjectURL(previewBlobUrlRef.current);
-          previewBlobUrlRef.current = null;
-        }
-        if (!isBookPlaying) ambientEngine.stop();
-      };
-      audio.onerror = () => {
-        setPreviewingId(null);
-        if (!isBookPlaying) ambientEngine.stop();
-        setPreviewError('Unable to play the generated preview audio.');
-      };
-
+    };
+    audio.onended = () => {
+      if (previewTokenRef.current !== myToken) return;
       setPreviewLoadingId(null);
-      setPreviewingId(profile.id);
-      await audio.play();
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setPreviewLoadingId(null);
-
-      // Offline fallback to device speechSynthesis so previews still work without internet
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        const utterance = new SpeechSynthesisUtterance(text);
-        const chosen = matchBestVoice(
-          rawVoices.length > 0 ? rawVoices : window.speechSynthesis.getVoices(),
-          profile,
-          useCurrentTuning ? preferences.voiceURI : ''
-        );
-        if (chosen) {
-          utterance.voice = chosen;
-          utterance.lang = chosen.lang;
-        }
-        utterance.pitch = targetPitch;
-        utterance.rate = targetRate;
-        utterance.volume = preferences.audioVolume;
-        utterance.onend = () => {
-          setPreviewingId(null);
-          previewUtteranceRef.current = null;
-          if (!isBookPlaying) ambientEngine.stop();
-        };
-        utterance.onerror = () => {
-          setPreviewingId(null);
-          previewUtteranceRef.current = null;
-          if (!isBookPlaying) ambientEngine.stop();
-        };
-        previewUtteranceRef.current = utterance;
-        setPreviewingId(profile.id);
-        setPreviewError('Offline fallback: playing your device voice for this preview.');
-        window.speechSynthesis.speak(utterance);
-        return;
-      }
-
       setPreviewingId(null);
       if (!isBookPlaying) ambientEngine.stop();
-      setPreviewError(
-        err instanceof Error ? err.message : 'Unable to generate voice preview.'
-      );
+    };
+    audio.onerror = () => {
+      if (previewTokenRef.current !== myToken) return;
+      setPreviewLoadingId(null);
+      setPreviewingId(null);
+      if (!isBookPlaying) ambientEngine.stop();
+      setPreviewError('Unable to stream free voice preview right now. Please try again.');
+    };
+
+    try {
+      await audio.play();
+    } catch (err) {
+      if (previewTokenRef.current !== myToken) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setPreviewLoadingId(null);
+      setPreviewingId(null);
+      if (!isBookPlaying) ambientEngine.stop();
+      setPreviewError('Unable to play the voice preview. Tap Hear again to retry.');
     }
   };
 
@@ -316,8 +273,9 @@ export function VoiceAudioStudioView({
       stopPreview();
       return;
     }
-    if (isBookPlaying) onPauseBook();
+    onPauseBook();
     stopPreview();
+    const myToken = previewTokenRef.current;
 
     // Free instant preview via ElevenLabs preview_url when not testing custom script
     if (!useCustomScript && voice.preview_url && voice.preview_url.startsWith('https://')) {
@@ -331,15 +289,19 @@ export function VoiceAudioStudioView({
       audio.src = voice.preview_url;
       setPreviewingId(key);
       audio.onended = () => {
+        if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
       };
       audio.onerror = () => {
+        if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
         setPreviewError('Could not load the sample preview clip for this voice.');
       };
       try {
         await audio.play();
-      } catch {
+      } catch (err) {
+        if (previewTokenRef.current !== myToken) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         setPreviewingId(null);
         setPreviewError('Playback was blocked. Click Hear again to play the sample.');
       }
@@ -379,14 +341,16 @@ export function VoiceAudioStudioView({
         throw new Error(msg);
       }
       const blob = await res.blob();
+      if (previewTokenRef.current !== myToken || controller.signal.aborted) return;
+
       const url = URL.createObjectURL(blob);
       previewBlobUrlRef.current = url;
 
       const audio = previewAudioRef.current;
       if (!audio) {
         setPreviewLoadingId(null);
-        if (previewBlobUrlRef.current) {
-          URL.revokeObjectURL(previewBlobUrlRef.current);
+        if (previewBlobUrlRef.current === url) {
+          URL.revokeObjectURL(url);
           previewBlobUrlRef.current = null;
         }
         setPreviewError('Audio player is not ready. Please try again.');
@@ -404,6 +368,7 @@ export function VoiceAudioStudioView({
       }
 
       audio.onended = () => {
+        if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
         if (previewBlobUrlRef.current) {
           URL.revokeObjectURL(previewBlobUrlRef.current);
@@ -412,6 +377,7 @@ export function VoiceAudioStudioView({
         if (!isBookPlaying) ambientEngine.stop();
       };
       audio.onerror = () => {
+        if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
         if (!isBookPlaying) ambientEngine.stop();
         setPreviewError('Unable to play the generated preview audio.');
@@ -421,6 +387,7 @@ export function VoiceAudioStudioView({
       setPreviewingId(key);
       await audio.play();
     } catch (err) {
+      if (previewTokenRef.current !== myToken) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
@@ -441,8 +408,9 @@ export function VoiceAudioStudioView({
       stopPreview();
       return;
     }
-    if (isBookPlaying) onPauseBook();
+    onPauseBook();
     stopPreview();
+    const myToken = previewTokenRef.current;
 
     if (deepgramConfigured === false) {
       setPreviewError(
@@ -477,14 +445,16 @@ export function VoiceAudioStudioView({
         throw new Error(msg);
       }
       const blob = await res.blob();
+      if (previewTokenRef.current !== myToken || controller.signal.aborted) return;
+
       const url = URL.createObjectURL(blob);
       previewBlobUrlRef.current = url;
 
       const audio = previewAudioRef.current;
       if (!audio) {
         setPreviewLoadingId(null);
-        if (previewBlobUrlRef.current) {
-          URL.revokeObjectURL(previewBlobUrlRef.current);
+        if (previewBlobUrlRef.current === url) {
+          URL.revokeObjectURL(url);
           previewBlobUrlRef.current = null;
         }
         setPreviewError('Audio player is not ready. Please try again.');
@@ -499,6 +469,7 @@ export function VoiceAudioStudioView({
       }
 
       audio.onended = () => {
+        if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
         if (previewBlobUrlRef.current) {
           URL.revokeObjectURL(previewBlobUrlRef.current);
@@ -507,6 +478,7 @@ export function VoiceAudioStudioView({
         if (!isBookPlaying) ambientEngine.stop();
       };
       audio.onerror = () => {
+        if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
         if (!isBookPlaying) ambientEngine.stop();
         setPreviewError('Unable to play the generated Deepgram preview audio.');
@@ -516,6 +488,7 @@ export function VoiceAudioStudioView({
       setPreviewingId(key);
       await audio.play();
     } catch (err) {
+      if (previewTokenRef.current !== myToken) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
