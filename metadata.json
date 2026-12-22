@@ -1,0 +1,6 @@
+{
+  "name": "Folio",
+  "description": "An editorial audiobook library and listening studio with live spoken narration, synchronized read-along transcripts, ambient soundscapes, bookmarks, notes, and local audio file import.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

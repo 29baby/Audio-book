@@ -1,0 +1,217 @@
+import { EQ_PRESETS, VOICE_PROFILES } from '../data/voices';
+import type { Chapter, StoredState, UserPreferences } from '../types/audiobook';
+
+const STORAGE_KEY = 'folio_audiobook_state_v2';
+const LEGACY_KEYS = ['folio_audiobook_state_v1'];
+const DB_NAME = 'folio_audio_blobs_v1';
+const DB_VERSION = 2;
+const AUDIO_STORE = 'audio_files';
+const CHAPTER_STORE = 'book_chapters';
+
+export const DEFAULT_PREFERENCES: UserPreferences = {
+  theme: 'light',
+  voiceEngine: 'browser',
+  elevenLabsVoiceId: '',
+  elevenLabsVoiceName: '',
+  elevenLabsModelId: 'eleven_flash_v2_5',
+  elevenLabsStability: 0.5,
+  elevenLabsSimilarity: 0.75,
+  elevenLabsStyle: 0.1,
+  playbackRate: 0.98,
+  voicePitch: VOICE_PROFILES[0].defaultPitch,
+  voiceProfileId: VOICE_PROFILES[0].id,
+  voiceURI: '',
+  sentencePauseMs: VOICE_PROFILES[0].sentencePauseMs,
+  paragraphPauseMs: VOICE_PROFILES[0].paragraphPauseMs,
+  ambientSound: 'off',
+  ambientVolume: 0.2,
+  audioVolume: 0.92,
+  eq: { ...EQ_PRESETS[0].eq },
+  eqPreset: EQ_PRESETS[0].id,
+  transcriptSize: 'md',
+  autoScrollTranscript: true,
+};
+
+export const DEFAULT_STATE: StoredState = {
+  progressByBookId: {},
+  bookmarks: [],
+  importedBooks: [],
+  listeningLog: {},
+  lastActiveBookId: null,
+  preferences: DEFAULT_PREFERENCES,
+};
+
+export function loadStoredState(): StoredState {
+  try {
+    let raw = window.localStorage.getItem(STORAGE_KEY);
+    // Migrate ONLY user-imported books & preferences from v1 (drop old curated books!)
+    if (!raw) {
+      for (const oldKey of LEGACY_KEYS) {
+        const legacy = window.localStorage.getItem(oldKey);
+        if (legacy) {
+          raw = legacy;
+          break;
+        }
+      }
+    }
+    if (!raw) return DEFAULT_STATE;
+
+    const parsed = JSON.parse(raw) as Partial<StoredState>;
+    const importedBooks = Array.isArray(parsed.importedBooks)
+      ? parsed.importedBooks.map((book) => ({
+          ...book,
+          importFormat: book.importFormat ?? (book.sourceType === 'audio' ? 'audio' : 'text'),
+          genre: (['Books', 'Articles', 'Study & Notes', 'Audio Files'].includes(book.genre)
+            ? book.genre
+            : book.sourceType === 'audio'
+            ? 'Audio Files'
+            : 'Books') as StoredState['importedBooks'][number]['genre'],
+        }))
+      : [];
+
+    const validIds = new Set(importedBooks.map((b) => b.id));
+    const filteredProgress: StoredState['progressByBookId'] = {};
+    if (parsed.progressByBookId && typeof parsed.progressByBookId === 'object') {
+      for (const [id, prog] of Object.entries(parsed.progressByBookId)) {
+        if (validIds.has(id)) filteredProgress[id] = prog;
+      }
+    }
+
+    const filteredBookmarks = Array.isArray(parsed.bookmarks)
+      ? parsed.bookmarks.filter((bm) => validIds.has(bm.bookId))
+      : [];
+
+    const lastActive =
+      typeof parsed.lastActiveBookId === 'string' && validIds.has(parsed.lastActiveBookId)
+        ? parsed.lastActiveBookId
+        : importedBooks[0]?.id ?? null;
+
+    return {
+      progressByBookId: filteredProgress,
+      bookmarks: filteredBookmarks,
+      importedBooks,
+      listeningLog:
+        parsed.listeningLog && typeof parsed.listeningLog === 'object'
+          ? parsed.listeningLog
+          : {},
+      lastActiveBookId: lastActive,
+      preferences: {
+        ...DEFAULT_PREFERENCES,
+        ...(parsed.preferences ?? {}),
+        eq: {
+          ...DEFAULT_PREFERENCES.eq,
+          ...(parsed.preferences?.eq ?? {}),
+        },
+      },
+    };
+  } catch {
+    return DEFAULT_STATE;
+  }
+}
+
+export function saveStoredState(state: StoredState): void {
+  try {
+    const slimState: StoredState = {
+      ...state,
+      importedBooks: state.importedBooks.map((book) =>
+        book.chaptersInIndexedDB
+          ? {
+              ...book,
+              chapters: book.chapters.map((ch) => ({
+                ...ch,
+                paragraphs: [],
+              })),
+            }
+          : book
+      ),
+    };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(slimState));
+  } catch {
+    // Ignore quota issues gracefully
+  }
+}
+
+function openAudioDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(AUDIO_STORE)) {
+        db.createObjectStore(AUDIO_STORE);
+      }
+      if (!db.objectStoreNames.contains(CHAPTER_STORE)) {
+        db.createObjectStore(CHAPTER_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveAudioBlob(bookId: string, blob: Blob): Promise<void> {
+  const db = await openAudioDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(AUDIO_STORE, 'readwrite');
+    tx.objectStore(AUDIO_STORE).put(blob, bookId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function loadAudioBlob(bookId: string): Promise<Blob | null> {
+  const db = await openAudioDB();
+  const result = await new Promise<Blob | null>((resolve, reject) => {
+    const tx = db.transaction(AUDIO_STORE, 'readonly');
+    const req = tx.objectStore(AUDIO_STORE).get(bookId);
+    req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return result;
+}
+
+export async function deleteAudioBlob(bookId: string): Promise<void> {
+  const db = await openAudioDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(AUDIO_STORE, 'readwrite');
+    tx.objectStore(AUDIO_STORE).delete(bookId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function saveBookChapters(bookId: string, chapters: Chapter[]): Promise<void> {
+  const db = await openAudioDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(CHAPTER_STORE, 'readwrite');
+    tx.objectStore(CHAPTER_STORE).put(chapters, bookId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function loadBookChapters(bookId: string): Promise<Chapter[] | null> {
+  const db = await openAudioDB();
+  const result = await new Promise<Chapter[] | null>((resolve, reject) => {
+    const tx = db.transaction(CHAPTER_STORE, 'readonly');
+    const req = tx.objectStore(CHAPTER_STORE).get(bookId);
+    req.onsuccess = () => resolve((req.result as Chapter[] | undefined) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return result;
+}
+
+export async function deleteBookChapters(bookId: string): Promise<void> {
+  const db = await openAudioDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(CHAPTER_STORE, 'readwrite');
+    tx.objectStore(CHAPTER_STORE).delete(bookId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}

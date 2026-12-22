@@ -1,0 +1,178 @@
+export type AppView = 'library' | 'player' | 'voices' | 'bookmarks';
+
+export type Genre =
+  | 'All'
+  | 'Books'
+  | 'Articles'
+  | 'Study & Notes'
+  | 'Audio Files';
+
+export type AmbientSound = 'off' | 'rain' | 'fireplace' | 'brown-noise';
+
+export type SleepTimerOption =
+  | 'off'
+  | '5'
+  | '15'
+  | '30'
+  | '45'
+  | '60'
+  | '120'
+  | '240'
+  | '480'
+  | '900'
+  | 'chapter';
+
+export type TranscriptSize = 'sm' | 'md' | 'lg';
+
+export type ImportFormat = 'audio' | 'epub' | 'pdf' | 'text' | 'link';
+
+export type VoiceEngine = 'browser' | 'elevenlabs';
+
+export type ElevenLabsModelId = 'eleven_flash_v2_5' | 'eleven_multilingual_v2';
+
+export interface ElevenLabsVoice {
+  voice_id: string;
+  name: string;
+  category: string;
+  description?: string;
+  labels: Record<string, string>;
+  preview_url: string;
+}
+
+export type VoiceGender = 'female' | 'male';
+
+export type VoiceAccent =
+  | 'American'
+  | 'British'
+  | 'Indian'
+  | 'Australian'
+  | 'Irish'
+  | 'Scottish'
+  | 'South African'
+  | 'Canadian';
+
+export interface VoiceProfile {
+  id: string;
+  name: string;
+  gender: VoiceGender;
+  accent: VoiceAccent;
+  langPrefs: string[];
+  description: string;
+  defaultPitch: number;
+  defaultRate: number;
+  sentencePauseMs: number;
+  paragraphPauseMs: number;
+  avatarBg: string;
+  avatarInk: string;
+}
+
+export interface AudioEqSettings {
+  bassGain: number; // -10 to +10 dB
+  midGain: number; // -10 to +10 dB
+  trebleGain: number; // -10 to +10 dB
+  voiceBoost: boolean; // DynamicsCompressor + clarity lift
+}
+
+export interface Chapter {
+  id: string;
+  number: number;
+  title: string;
+  /** Estimated duration in seconds at 1.0x speed */
+  durationSeconds: number;
+  paragraphs: string[];
+}
+
+export interface Audiobook {
+  id: string;
+  title: string;
+  author: string;
+  year: string;
+  genre: Exclude<Genre, 'All'>;
+  narratorLabel: string;
+  description: string;
+  coverUrl?: string;
+  /** Palette fallback for imported books */
+  coverGradient: [string, string];
+  coverAccent: string;
+  /** 'tts' = narrated text (EPUB, PDF, text, link); 'audio' = local audio file in IndexedDB */
+  sourceType: 'tts' | 'audio';
+  importFormat: ImportFormat;
+  sourceUrl?: string;
+  /** Total duration in seconds at 1.0x speed */
+  totalDurationSeconds: number;
+  chapters: Chapter[];
+  /** True when chapters are persisted inside IndexedDB (for huge 15-hour books) */
+  chaptersInIndexedDB?: boolean;
+  fileName?: string;
+  fileSizeBytes?: number;
+  mimeType?: string;
+  addedAt: number;
+}
+
+export interface BookProgress {
+  bookId: string;
+  chapterIndex: number;
+  sentenceIndex: number;
+  currentTimeSeconds: number;
+  completionRatio: number;
+  lastPlayedAt: number;
+  finished: boolean;
+}
+
+export interface Bookmark {
+  id: string;
+  bookId: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  sentenceIndex?: number;
+  timeSeconds: number;
+  excerpt: string;
+  note: string;
+  createdAt: number;
+}
+
+export interface DailyListeningLog {
+  [isoDate: string]: number;
+}
+
+export interface UserPreferences {
+  theme: 'light' | 'dark';
+  voiceEngine: VoiceEngine;
+  elevenLabsVoiceId: string;
+  elevenLabsVoiceName: string;
+  elevenLabsModelId: ElevenLabsModelId;
+  elevenLabsStability: number;
+  elevenLabsSimilarity: number;
+  elevenLabsStyle: number;
+  playbackRate: number;
+  voicePitch: number;
+  voiceProfileId: string;
+  /** Optional explicit OS/browser voice override */
+  voiceURI: string;
+  sentencePauseMs: number;
+  paragraphPauseMs: number;
+  ambientSound: AmbientSound;
+  ambientVolume: number;
+  audioVolume: number;
+  eq: AudioEqSettings;
+  eqPreset: string;
+  transcriptSize: TranscriptSize;
+  autoScrollTranscript: boolean;
+}
+
+export interface StoredState {
+  progressByBookId: Record<string, BookProgress>;
+  bookmarks: Bookmark[];
+  importedBooks: Audiobook[];
+  listeningLog: DailyListeningLog;
+  lastActiveBookId: string | null;
+  preferences: UserPreferences;
+}
+
+export interface SentenceSpan {
+  index: number;
+  paragraphIndex: number;
+  text: string;
+  estimatedStartSec: number;
+  estimatedDurationSec: number;
+}
