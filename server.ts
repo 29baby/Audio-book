@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import dns from 'node:dns/promises';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -458,9 +459,67 @@ function htmlFragmentToParagraphs(fragmentHtml: string): string[] {
   return out;
 }
 
-function extractFromJsonLd(document: Document): {
+function resolveCoverImageUrl(raw: unknown, baseUrl: string): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return '';
+  if (/\.svg(\?|#|$)/i.test(trimmed)) return '';
+  try {
+    const resolved = new URL(trimmed, baseUrl);
+    if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return '';
+    return resolved.toString().slice(0, 1200);
+  } catch {
+    return '';
+  }
+}
+
+function extractImageUrlFromJsonLdValue(val: unknown, baseUrl: string): string {
+  if (typeof val === 'string') return resolveCoverImageUrl(val, baseUrl);
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const found = extractImageUrlFromJsonLdValue(item, baseUrl);
+      if (found) return found;
+    }
+    return '';
+  }
+  if (val && typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    return (
+      resolveCoverImageUrl(obj.url, baseUrl) ||
+      resolveCoverImageUrl(obj.contentUrl, baseUrl) ||
+      resolveCoverImageUrl(obj.thumbnailUrl, baseUrl)
+    );
+  }
+  return '';
+}
+
+function extractFirstArticleImage(fragmentHtml: string, baseUrl: string): string {
+  try {
+    const { document } = parseHTML(`<!doctype html><html><body>${fragmentHtml}</body></html>`);
+    const imgs = Array.from(document.querySelectorAll('img'));
+    for (const img of imgs) {
+      const w = Number(img.getAttribute('width') || '0');
+      const h = Number(img.getAttribute('height') || '0');
+      if ((w > 0 && w < 120) || (h > 0 && h < 80)) continue;
+      const src =
+        img.getAttribute('data-src') ||
+        img.getAttribute('data-original') ||
+        img.getAttribute('src') ||
+        '';
+      if (/avatar|icon|logo|emoji|pixel|tracking|spacer|badge/i.test(src)) continue;
+      const resolved = resolveCoverImageUrl(src, baseUrl);
+      if (resolved) return resolved;
+    }
+  } catch {
+    // Ignore
+  }
+  return '';
+}
+
+function extractFromJsonLd(document: Document, pageUrl: string): {
   title: string;
   author: string;
+  coverImage: string;
   paragraphs: string[];
 } | null {
   const scripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
@@ -501,12 +560,16 @@ function extractFromJsonLd(document: Document): {
             if (typeof a.name === 'string') author = cleanTextBlock(a.name);
           }
 
+          const coverImage =
+            extractImageUrlFromJsonLdValue(node.image, pageUrl) ||
+            extractImageUrlFromJsonLdValue(node.thumbnailUrl, pageUrl);
+
           const paragraphs = body
             .split(/\r?\n\s*\r?\n|\r?\n/)
             .map(cleanTextBlock)
             .filter((p) => p.length >= 20);
           if (paragraphs.length > 0) {
-            return { title, author, paragraphs };
+            return { title, author, coverImage, paragraphs };
           }
         }
       }
@@ -517,9 +580,10 @@ function extractFromJsonLd(document: Document): {
   return null;
 }
 
-function extractFromFeedXml(xml: string): {
+function extractFromFeedXml(xml: string, feedUrl: string): {
   title: string;
   author: string;
+  coverImage: string;
   paragraphs: string[];
 } | null {
   const { document } = parseHTML(xml);
@@ -541,10 +605,20 @@ function extractFromFeedXml(xml: string): {
     paragraphs.push(...itemParas);
   }
 
+  const feedCoverRaw =
+    document.querySelector('channel > itunes\\:image, feed > itunes\\:image')?.getAttribute('href') ||
+    document.querySelector('channel > image > url')?.textContent?.trim() ||
+    document.querySelector('media\\:thumbnail')?.getAttribute('url') ||
+    document.querySelector('media\\:content[medium="image"]')?.getAttribute('url') ||
+    document.querySelector('enclosure[type^="image/"]')?.getAttribute('url') ||
+    '';
+  const coverImage = resolveCoverImageUrl(feedCoverRaw, feedUrl);
+
   if (paragraphs.length === 0) return null;
   return {
     title: feedTitle || 'RSS Feed',
     author: feedTitle || 'Feed',
+    coverImage,
     paragraphs,
   };
 }
@@ -555,6 +629,7 @@ function extractReadableTextFromHtml(
 ): {
   title: string;
   author: string;
+  coverImage: string;
   paragraphs: string[];
   ampUrl: string;
 } {
@@ -579,6 +654,15 @@ function extractReadableTextFromHtml(
     }
   }
 
+  const metaCoverRaw =
+    metaContent('meta[property="og:image:secure_url"]') ||
+    metaContent('meta[property="og:image"]') ||
+    metaContent('meta[name="twitter:image:src"]') ||
+    metaContent('meta[name="twitter:image"]') ||
+    document.querySelector('link[rel="image_src"]')?.getAttribute('href') ||
+    '';
+  const metaCoverImage = resolveCoverImageUrl(metaCoverRaw, pageUrl);
+
   // Stage 1: Mozilla Readability (Firefox Reader View engine)
   try {
     const cloned = parseHTML(html).document;
@@ -588,9 +672,12 @@ function extractReadableTextFromHtml(
       const paragraphs = htmlFragmentToParagraphs(article.content);
       const wordCount = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
       if (wordCount >= 35) {
+        const coverImage =
+          metaCoverImage || extractFirstArticleImage(article.content, pageUrl);
         return {
           title: cleanTextBlock(article.title || ogTitle || docTitle),
           author: cleanTextBlock(article.byline || metaAuthor || article.siteName || ''),
+          coverImage,
           paragraphs,
           ampUrl,
         };
@@ -601,11 +688,12 @@ function extractReadableTextFromHtml(
   }
 
   // Stage 2: JSON-LD structured articleBody (great for Next.js / modern news sites)
-  const ld = extractFromJsonLd(document);
+  const ld = extractFromJsonLd(document, pageUrl);
   if (ld && ld.paragraphs.length > 0) {
     return {
       title: ld.title || ogTitle || docTitle,
       author: ld.author || metaAuthor,
+      coverImage: metaCoverImage || ld.coverImage,
       paragraphs: ld.paragraphs,
       ampUrl,
     };
@@ -628,6 +716,8 @@ function extractReadableTextFromHtml(
   return {
     title: ogTitle || docTitle || '',
     author: metaAuthor || '',
+    coverImage:
+      metaCoverImage || (container ? extractFirstArticleImage(container.innerHTML, pageUrl) : ''),
     paragraphs: fallbackParagraphs,
     ampUrl,
   };
@@ -659,6 +749,143 @@ const VOICES_CACHE_TTL_MS = 5 * 60 * 1000;
 
 function getElevenLabsKey(): string {
   return (process.env.ELEVENLABS_API_KEY || '').trim();
+}
+
+const DEEPGRAM_VOICES = [
+  {
+    voice_id: 'aura-2-draco-en',
+    name: 'Draco',
+    gender: 'male' as const,
+    accent: 'British',
+    description: 'Warm, approachable, trustworthy baritone.',
+    useCase: 'Storytelling',
+  },
+  {
+    voice_id: 'aura-2-pandora-en',
+    name: 'Pandora',
+    gender: 'female' as const,
+    accent: 'British',
+    description: 'Smooth, calm, melodic, breathy tone.',
+    useCase: 'Narration',
+  },
+  {
+    voice_id: 'aura-2-thalia-en',
+    name: 'Thalia',
+    gender: 'female' as const,
+    accent: 'American',
+    description: 'Clear, confident, energetic, enthusiastic.',
+    useCase: 'General',
+  },
+  {
+    voice_id: 'aura-2-asteria-en',
+    name: 'Asteria',
+    gender: 'female' as const,
+    accent: 'American',
+    description: 'Clear, expressive, natural cadence.',
+    useCase: 'Narration',
+  },
+  {
+    voice_id: 'aura-2-athena-en',
+    name: 'Athena',
+    gender: 'female' as const,
+    accent: 'American',
+    description: 'Calm, poised, articulate delivery.',
+    useCase: 'Essays & Study',
+  },
+  {
+    voice_id: 'aura-2-andromeda-en',
+    name: 'Andromeda',
+    gender: 'female' as const,
+    accent: 'American',
+    description: 'Casual, expressive, comfortable tone.',
+    useCase: 'Articles',
+  },
+  {
+    voice_id: 'aura-2-helena-en',
+    name: 'Helena',
+    gender: 'female' as const,
+    accent: 'American',
+    description: 'Caring, natural, positive, friendly.',
+    useCase: 'General',
+  },
+  {
+    voice_id: 'aura-2-aurora-en',
+    name: 'Aurora',
+    gender: 'female' as const,
+    accent: 'American',
+    description: 'Bright, warm, inviting presence.',
+    useCase: 'Articles',
+  },
+  {
+    voice_id: 'aura-2-apollo-en',
+    name: 'Apollo',
+    gender: 'male' as const,
+    accent: 'American',
+    description: 'Confident, comfortable, casual voice.',
+    useCase: 'Articles',
+  },
+  {
+    voice_id: 'aura-2-arcas-en',
+    name: 'Arcas',
+    gender: 'male' as const,
+    accent: 'American',
+    description: 'Natural, smooth, clear articulation.',
+    useCase: 'Narration',
+  },
+  {
+    voice_id: 'aura-2-aries-en',
+    name: 'Aries',
+    gender: 'male' as const,
+    accent: 'American',
+    description: 'Warm, energetic, caring tone.',
+    useCase: 'General',
+  },
+  {
+    voice_id: 'aura-2-atlas-en',
+    name: 'Atlas',
+    gender: 'male' as const,
+    accent: 'American',
+    description: 'Authoritative, grounded, steady baritone.',
+    useCase: 'Non-fiction',
+  },
+  {
+    voice_id: 'aura-2-hyperion-en',
+    name: 'Hyperion',
+    gender: 'male' as const,
+    accent: 'Australian',
+    description: 'Caring, warm, empathetic cadence.',
+    useCase: 'Storytelling',
+  },
+  {
+    voice_id: 'aura-2-theia-en',
+    name: 'Theia',
+    gender: 'female' as const,
+    accent: 'Australian',
+    description: 'Expressive, polite, sincere, informative.',
+    useCase: 'Essays & Study',
+  },
+  {
+    voice_id: 'aura-angus-en',
+    name: 'Angus',
+    gender: 'male' as const,
+    accent: 'Irish',
+    description: 'Warm, friendly, natural storytelling voice.',
+    useCase: 'Storytelling',
+  },
+  {
+    voice_id: 'aura-2-amalthea-en',
+    name: 'Amalthea',
+    gender: 'female' as const,
+    accent: 'Filipino',
+    description: 'Engaging, natural, cheerful tone.',
+    useCase: 'General',
+  },
+];
+
+const DEEPGRAM_ALLOWED_IDS = new Set(DEEPGRAM_VOICES.map((v) => v.voice_id));
+
+function getDeepgramKey(): string {
+  return (process.env.DEEPGRAM_API_KEY || '').trim();
 }
 
 function clampNumber(val: unknown, min: number, max: number, fallback: number): number {
@@ -835,26 +1062,56 @@ async function startServer() {
 
       if (!upstream.ok) {
         let errDetail = `ElevenLabs narration failed (HTTP ${upstream.status}).`;
-        if (upstream.status === 401) {
-          errDetail = 'Invalid ElevenLabs API key or missing text-to-speech permission.';
-        } else if (upstream.status === 429) {
-          errDetail = 'ElevenLabs rate limit or character quota reached. Try again shortly or switch to Browser Voices.';
-        } else {
-          try {
-            const errJson = (await upstream.json()) as {
-              detail?: { message?: string } | string;
-            };
-            if (typeof errJson.detail === 'string') {
-              errDetail = errJson.detail;
-            } else if (errJson.detail?.message) {
-              errDetail = errJson.detail.message;
-            }
-          } catch {
-            // Keep default message
+        let errCode = '';
+        let upstreamMsg = '';
+        try {
+          const errJson = (await upstream.json()) as {
+            detail?: { status?: string; code?: string; message?: string } | string;
+          };
+          if (typeof errJson.detail === 'string') {
+            upstreamMsg = errJson.detail;
+          } else if (errJson.detail && typeof errJson.detail === 'object') {
+            errCode = String(errJson.detail.status || errJson.detail.code || '');
+            if (errJson.detail.message) upstreamMsg = errJson.detail.message;
           }
+        } catch {
+          // Keep default message
         }
+
+        const lowerCode = errCode.toLowerCase();
+        const lowerMsg = upstreamMsg.toLowerCase();
+
+        if (lowerCode.includes('quota_exceeded') || lowerMsg.includes('quota')) {
+          errDetail =
+            'Your ElevenLabs character quota has been reached for this period. Top up your plan or switch to Browser Voices (free & unlimited).';
+        } else if (
+          lowerCode.includes('detected_unusual_activity') ||
+          lowerMsg.includes('unusual activity') ||
+          lowerMsg.includes('free tier usage disabled')
+        ) {
+          errDetail =
+            'ElevenLabs temporarily paused free-tier narration from this shared cloud server IP. Upgrade to a paid ElevenLabs plan or switch to Browser Voices to keep listening right away.';
+        } else if (
+          lowerCode.includes('missing_permissions') ||
+          lowerMsg.includes('missing the permission')
+        ) {
+          errDetail =
+            'Your ElevenLabs API key is missing the text_to_speech permission. Enable it in ElevenLabs → Developers → API Keys.';
+        } else if (lowerCode.includes('invalid_api_key') || upstream.status === 401) {
+          errDetail =
+            upstreamMsg ||
+            'Invalid ElevenLabs API key or missing text-to-speech permission.';
+        } else if (upstream.status === 429) {
+          errDetail =
+            upstreamMsg ||
+            'ElevenLabs rate limit or character quota reached. Try again shortly or switch to Browser Voices.';
+        } else if (upstreamMsg) {
+          errDetail = upstreamMsg;
+        }
+
         res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
           error: errDetail,
+          code: errCode || undefined,
         });
         return;
       }
@@ -868,6 +1125,129 @@ async function startServer() {
         err instanceof Error && err.name === 'AbortError'
           ? 'ElevenLabs narration timed out.'
           : 'Could not reach ElevenLabs to generate audio.';
+      res.status(502).json({ error: message });
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
+  // Deepgram Aura availability check (never exposes the key)
+  app.get('/api/deepgram/status', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ configured: Boolean(getDeepgramKey()) });
+  });
+
+  // Curated Deepgram Aura-2 / Aura-1 English voice catalog
+  app.get('/api/deepgram/voices', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json({ voices: DEEPGRAM_VOICES });
+  });
+
+  // Synthesize speech chunk via Deepgram Aura REST API
+  app.post('/api/deepgram/tts', async (req: Request, res: Response) => {
+    const apiKey = getDeepgramKey();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'DEEPGRAM_API_KEY is not configured in server secrets.',
+      });
+      return;
+    }
+
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const voiceId =
+      typeof req.body?.voiceId === 'string' && req.body.voiceId.trim()
+        ? req.body.voiceId.trim()
+        : 'aura-2-draco-en';
+
+    if (!text) {
+      res.status(400).json({ error: 'Text is required for narration.' });
+      return;
+    }
+    if (text.length > MAX_TTS_CHARS) {
+      res.status(400).json({ error: `Text chunk exceeds ${MAX_TTS_CHARS} character limit.` });
+      return;
+    }
+    if (!DEEPGRAM_ALLOWED_IDS.has(voiceId)) {
+      res.status(400).json({ error: 'Invalid Deepgram voice ID.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25_000);
+
+    try {
+      const upstream = await fetch(
+        `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(voiceId)}&encoding=mp3`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Token ${apiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({ text }),
+          signal: controller.signal,
+        }
+      );
+
+      if (!upstream.ok) {
+        let errDetail = `Deepgram narration failed (HTTP ${upstream.status}).`;
+        let errCode = '';
+        let upstreamMsg = '';
+        try {
+          const errJson = (await upstream.json()) as {
+            err_code?: string;
+            err_msg?: string;
+            error?: string;
+            message?: string;
+          };
+          errCode = String(errJson.err_code || '');
+          upstreamMsg = String(errJson.err_msg || errJson.message || errJson.error || '');
+        } catch {
+          // Keep default message
+        }
+
+        const lowerCode = errCode.toLowerCase();
+        const lowerMsg = upstreamMsg.toLowerCase();
+
+        if (upstream.status === 401 || lowerCode.includes('invalid_auth')) {
+          errDetail =
+            'Your Deepgram API key appears invalid. Double-check DEEPGRAM_API_KEY in Settings → Secrets.';
+        } else if (
+          upstream.status === 402 ||
+          lowerCode.includes('insufficient_funds') ||
+          lowerMsg.includes('insufficient') ||
+          lowerMsg.includes('credit') ||
+          lowerMsg.includes('balance')
+        ) {
+          errDetail =
+            'Your Deepgram account balance or free credit has been reached. Top up in Deepgram Console or switch to Browser Voices.';
+        } else if (upstream.status === 403 || lowerMsg.includes('permission')) {
+          errDetail =
+            'Your Deepgram API key lacks permission for Text-to-Speech. Create a key with Speak access in Deepgram Console.';
+        } else if (upstream.status === 429) {
+          errDetail =
+            'Deepgram rate limit reached. Try again shortly or switch to Browser Voices.';
+        } else if (upstreamMsg) {
+          errDetail = upstreamMsg;
+        }
+
+        res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
+          error: errDetail,
+          code: errCode || undefined,
+        });
+        return;
+      }
+
+      const audioBuf = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(audioBuf);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Deepgram narration timed out.'
+          : 'Could not reach Deepgram to generate audio.';
       res.status(502).json({ error: message });
     } finally {
       clearTimeout(timeout);
@@ -909,13 +1289,14 @@ async function startServer() {
         /<\?xml|<rss|<feed/i.test(rawText.slice(0, 500));
 
       if (isFeed) {
-        const feed = extractFromFeedXml(rawText);
+        const feed = extractFromFeedXml(rawText, result.finalUrl);
         if (feed) {
           res.json({
             kind: 'text',
             url: result.finalUrl,
             title: feed.title,
             author: feed.author,
+            coverImage: feed.coverImage,
             paragraphs: feed.paragraphs,
           });
           return;
@@ -993,6 +1374,7 @@ async function startServer() {
         url: result.finalUrl,
         title: extracted.title || urlObj.hostname,
         author: extracted.author || urlObj.hostname,
+        coverImage: extracted.coverImage || '',
         paragraphs: extracted.paragraphs,
       });
     } catch (err) {
@@ -1006,9 +1388,85 @@ async function startServer() {
     }
   });
 
+  // SSRF-safe cover image proxy fallback for hotlink-protected OG/article images
+  app.get('/api/cover-proxy', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query?.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).end();
+      return;
+    }
+
+    try {
+      let currentUrl = await assertPublicHttpUrl(rawUrl);
+      for (let hop = 0; hop <= 3; hop++) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10_000);
+        try {
+          const upstream = await fetch(currentUrl.toString(), {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+            },
+          });
+
+          if (upstream.status >= 300 && upstream.status < 400) {
+            const loc = upstream.headers.get('location');
+            if (!loc) break;
+            currentUrl = await assertPublicHttpUrl(new URL(loc, currentUrl).toString());
+            continue;
+          }
+
+          if (!upstream.ok) {
+            res.status(404).end();
+            return;
+          }
+
+          const ct = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          if (!ct.startsWith('image/') || ct === 'image/svg+xml') {
+            res.status(415).end();
+            return;
+          }
+
+          const cl = Number(upstream.headers.get('content-length') || '0');
+          if (cl > 5 * 1024 * 1024) {
+            res.status(413).end();
+            return;
+          }
+
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (buf.byteLength > 5 * 1024 * 1024) {
+            res.status(413).end();
+            return;
+          }
+
+          res.setHeader('Content-Type', ct);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.send(buf);
+          return;
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+      res.status(404).end();
+    } catch {
+      res.status(404).end();
+    }
+  });
+
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1020,7 +1478,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Folio server listening on http://localhost:${PORT}`);
   });
 }

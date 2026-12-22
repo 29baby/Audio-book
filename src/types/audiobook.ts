@@ -1,4 +1,4 @@
-export type AppView = 'library' | 'player' | 'voices' | 'bookmarks';
+export type AppView = 'library' | 'player' | 'voices' | 'bookmarks' | 'profile';
 
 export type Genre =
   | 'All'
@@ -26,7 +26,7 @@ export type TranscriptSize = 'sm' | 'md' | 'lg';
 
 export type ImportFormat = 'audio' | 'epub' | 'pdf' | 'text' | 'link';
 
-export type VoiceEngine = 'browser' | 'elevenlabs';
+export type VoiceEngine = 'browser' | 'elevenlabs' | 'deepgram';
 
 export type ElevenLabsModelId = 'eleven_flash_v2_5' | 'eleven_multilingual_v2';
 
@@ -37,6 +37,15 @@ export interface ElevenLabsVoice {
   description?: string;
   labels: Record<string, string>;
   preview_url: string;
+}
+
+export interface DeepgramVoice {
+  voice_id: string;
+  name: string;
+  gender: 'female' | 'male';
+  accent: string;
+  description: string;
+  useCase: string;
 }
 
 export type VoiceGender = 'female' | 'male';
@@ -91,6 +100,8 @@ export interface Audiobook {
   narratorLabel: string;
   description: string;
   coverUrl?: string;
+  /** Selected pink & dark green abstract cover variation when no original cover exists */
+  abstractCoverId?: string;
   /** Palette fallback for imported books */
   coverGradient: [string, string];
   coverAccent: string;
@@ -144,6 +155,8 @@ export interface UserPreferences {
   elevenLabsStability: number;
   elevenLabsSimilarity: number;
   elevenLabsStyle: number;
+  deepgramVoiceId: string;
+  deepgramVoiceName: string;
   playbackRate: number;
   voicePitch: number;
   voiceProfileId: string;

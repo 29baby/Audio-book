@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getVoiceProfileById, matchBestVoice } from '../data/voices';
 import { ambientEngine } from '../services/ambientAudio';
 import { loadAudioBlob, loadBookChapters } from '../services/storage';
+import { pickAbstractCoverForBook } from '../utils/coverArt';
 import type {
   AmbientSound,
   Audiobook,
@@ -41,6 +42,7 @@ interface UseAudioEngineOptions {
   elevenLabsStability: number;
   elevenLabsSimilarity: number;
   elevenLabsStyle: number;
+  deepgramVoiceId: string;
   sentencePauseMs: number;
   paragraphPauseMs: number;
   eq: AudioEqSettings;
@@ -61,7 +63,14 @@ function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
   if (book.coverUrl && /^https?:|^data:image\//.test(book.coverUrl)) {
     return [{ src: book.coverUrl, sizes: '512x512' }];
   }
-  const cacheKey = `${book.id}:${book.coverGradient[0]}:${book.coverGradient[1]}`;
+  const abstractCover = pickAbstractCoverForBook(book);
+  if (abstractCover?.src && typeof window !== 'undefined') {
+    const absUrl = abstractCover.src.startsWith('http')
+      ? abstractCover.src
+      : `${window.location.origin}${abstractCover.src}`;
+    return [{ src: absUrl, sizes: '512x512', type: 'image/jpeg' }];
+  }
+  const cacheKey = `${book.id}:${abstractCover.gradient[0]}:${abstractCover.gradient[1]}`;
   let dataUrl = artworkCache.get(cacheKey);
   if (!dataUrl && typeof document !== 'undefined') {
     try {
@@ -72,19 +81,19 @@ function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
       const ctx = canvas.getContext('2d');
       if (ctx) {
         const grad = ctx.createLinearGradient(0, 0, size, size);
-        grad.addColorStop(0, book.coverGradient[0] || '#1d4ed8');
-        grad.addColorStop(1, book.coverGradient[1] || '#1e3a8a');
+        grad.addColorStop(0, book.coverGradient[0] || '#254636');
+        grad.addColorStop(1, book.coverGradient[1] || '#14261d');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, size, size);
 
         // Subtle editorial frame
-        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.strokeStyle = 'rgba(246,244,239,0.28)';
         ctx.lineWidth = 10;
         ctx.strokeRect(32, 32, size - 64, size - 64);
 
         // Initial monogram
         const initial = (book.title.trim()[0] || 'F').toUpperCase();
-        ctx.fillStyle = book.coverAccent || '#fbbf24';
+        ctx.fillStyle = book.coverAccent || '#dfcbd0';
         ctx.font = 'bold 210px Georgia, serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -124,6 +133,7 @@ export function useAudioEngine({
   elevenLabsStability,
   elevenLabsSimilarity,
   elevenLabsStyle,
+  deepgramVoiceId,
   sentencePauseMs,
   paragraphPauseMs,
   eq: _eq,
@@ -154,7 +164,7 @@ export function useAudioEngine({
   const speechSessionRef = useRef(0);
   const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
-  const audioModeRef = useRef<'file' | 'elevenlabs'>('file');
+  const audioModeRef = useRef<'file' | 'cloud'>('file');
   const elevenLabsCacheRef = useRef<Map<string, string>>(new Map());
   const elevenLabsInFlightRef = useRef<
     Map<string, Promise<{ url: string; apiSpeed: number }>>
@@ -180,6 +190,7 @@ export function useAudioEngine({
   const elevenLabsStabilityRef = useRef(elevenLabsStability);
   const elevenLabsSimilarityRef = useRef(elevenLabsSimilarity);
   const elevenLabsStyleRef = useRef(elevenLabsStyle);
+  const deepgramVoiceIdRef = useRef(deepgramVoiceId);
   const sentencePauseRef = useRef(sentencePauseMs);
   const paragraphPauseRef = useRef(paragraphPauseMs);
   const audioVolumeRef = useRef(audioVolume);
@@ -208,6 +219,7 @@ export function useAudioEngine({
   elevenLabsStabilityRef.current = elevenLabsStability;
   elevenLabsSimilarityRef.current = elevenLabsSimilarity;
   elevenLabsStyleRef.current = elevenLabsStyle;
+  deepgramVoiceIdRef.current = deepgramVoiceId;
   sentencePauseRef.current = sentencePauseMs;
   paragraphPauseRef.current = paragraphPauseMs;
   audioVolumeRef.current = audioVolume;
@@ -352,6 +364,21 @@ export function useAudioEngine({
   }, []);
 
   const buildElevenLabsCacheParams = useCallback((text: string) => {
+    const engine = voiceEngineRef.current;
+    if (engine === 'deepgram') {
+      const voiceId = deepgramVoiceIdRef.current.trim() || 'aura-2-draco-en';
+      const cacheKey = `dg:${voiceId}|${text}`;
+      return {
+        engine: 'deepgram' as const,
+        voiceId,
+        modelId: 'aura-2' as const,
+        apiSpeed: 1,
+        stability: 0,
+        similarityBoost: 0,
+        style: 0,
+        cacheKey,
+      };
+    }
     const voiceId = elevenLabsVoiceIdRef.current.trim();
     const modelId = elevenLabsModelIdRef.current;
     const apiSpeed = Number(
@@ -360,8 +387,17 @@ export function useAudioEngine({
     const stability = Number(elevenLabsStabilityRef.current.toFixed(2));
     const similarityBoost = Number(elevenLabsSimilarityRef.current.toFixed(2));
     const style = Number(elevenLabsStyleRef.current.toFixed(2));
-    const cacheKey = `${voiceId}|${modelId}|${apiSpeed}|${stability}|${similarityBoost}|${style}|${text}`;
-    return { voiceId, modelId, apiSpeed, stability, similarityBoost, style, cacheKey };
+    const cacheKey = `el:${voiceId}|${modelId}|${apiSpeed}|${stability}|${similarityBoost}|${style}|${text}`;
+    return {
+      engine: 'elevenlabs' as const,
+      voiceId,
+      modelId,
+      apiSpeed,
+      stability,
+      similarityBoost,
+      style,
+      cacheKey,
+    };
   }, []);
 
   const getCachedElevenLabsClip = useCallback(
@@ -383,7 +419,7 @@ export function useAudioEngine({
       text: string,
       signal?: AbortSignal
     ): Promise<{ url: string; apiSpeed: number }> => {
-      const { voiceId, modelId, apiSpeed, stability, similarityBoost, style, cacheKey } =
+      const { engine, voiceId, modelId, apiSpeed, stability, similarityBoost, style, cacheKey } =
         buildElevenLabsCacheParams(text);
 
       const cache = elevenLabsCacheRef.current;
@@ -399,23 +435,32 @@ export function useAudioEngine({
         return existing;
       }
 
-      const promise = fetch('/api/elevenlabs/tts', {
+      const endpoint = engine === 'deepgram' ? '/api/deepgram/tts' : '/api/elevenlabs/tts';
+      const payload =
+        engine === 'deepgram'
+          ? { text, voiceId }
+          : {
+              text,
+              voiceId,
+              modelId,
+              speed: apiSpeed,
+              stability,
+              similarityBoost,
+              style,
+            };
+
+      const promise = fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
-        body: JSON.stringify({
-          text,
-          voiceId,
-          modelId,
-          speed: apiSpeed,
-          stability,
-          similarityBoost,
-          style,
-        }),
+        body: JSON.stringify(payload),
       })
         .then(async (response) => {
           if (!response.ok) {
-            let message = 'Unable to synthesize speech with ElevenLabs.';
+            let message =
+              engine === 'deepgram'
+                ? 'Unable to synthesize speech with Deepgram.'
+                : 'Unable to synthesize speech with ElevenLabs.';
             try {
               const errData = (await response.json()) as { error?: string };
               if (errData?.error) message = errData.error;
@@ -460,10 +505,13 @@ export function useAudioEngine({
   /** Pre-fetches up to 2 upcoming batches (including crossing into the next chapter) so background playback never drops. */
   const prefetchUpcomingBatches = useCallback(
     (chIdx: number, startSentIdx: number) => {
-      if (
-        voiceEngineRef.current !== 'elevenlabs' ||
-        !elevenLabsVoiceIdRef.current.trim()
-      ) {
+      const isElevenLabsReady =
+        voiceEngineRef.current === 'elevenlabs' &&
+        Boolean(elevenLabsVoiceIdRef.current.trim());
+      const isDeepgramReady =
+        voiceEngineRef.current === 'deepgram' &&
+        Boolean(deepgramVoiceIdRef.current.trim());
+      if (!isElevenLabsReady && !isDeepgramReady) {
         return;
       }
       const chapters = effectiveChaptersRef.current;
@@ -506,7 +554,7 @@ export function useAudioEngine({
       elevenLabsAbortRef.current.abort();
       elevenLabsAbortRef.current = null;
     }
-    if (pauseNativeAudio && audioModeRef.current === 'elevenlabs' && audioRef.current) {
+    if (pauseNativeAudio && audioModeRef.current === 'cloud' && audioRef.current) {
       try {
         audioRef.current.pause();
       } catch {
@@ -596,11 +644,16 @@ export function useAudioEngine({
 
       const clampedIdx = Math.max(0, Math.min(spans.length - 1, targetSentIdx));
       const span = spans[clampedIdx];
-      const useElevenLabs =
+      const isDeepgramActive =
+        voiceEngineRef.current === 'deepgram' &&
+        Boolean(deepgramVoiceIdRef.current.trim());
+      const isElevenLabsActive =
         voiceEngineRef.current === 'elevenlabs' &&
         Boolean(elevenLabsVoiceIdRef.current.trim());
+      const useCloudTts = isDeepgramActive || isElevenLabsActive;
+      const cloudLabel = isDeepgramActive ? 'Deepgram' : 'ElevenLabs';
 
-      const batch = useElevenLabs ? buildElevenLabsBatch(spans, clampedIdx) : null;
+      const batch = useCloudTts ? buildElevenLabsBatch(spans, clampedIdx) : null;
       const nextSpanIdx = batch ? batch.endIdx + 1 : clampedIdx + 1;
       const nextSpan = spans[nextSpanIdx];
       const lastSpanInChunk = batch ? spans[batch.endIdx] : span;
@@ -613,8 +666,8 @@ export function useAudioEngine({
       persistProgress(book, targetChIdx, clampedIdx, span.estimatedStartSec, false);
 
       const startedAt = performance.now();
-      // For Browser Voices, animate timer smoothly (ElevenLabs uses real <audio> timeupdate)
-      if (!useElevenLabs) {
+      // For Browser Voices, animate timer smoothly (cloud TTS uses real <audio> timeupdate)
+      if (!useCloudTts) {
         sentenceTimerRef.current = window.setInterval(() => {
           if (sessionId !== speechSessionRef.current) return;
           const elapsed =
@@ -637,9 +690,9 @@ export function useAudioEngine({
         if (nextSpan) {
           const isNewParagraph = nextSpan.paragraphIndex !== lastSpanInChunk.paragraphIndex;
 
-          if (useElevenLabs) {
+          if (useCloudTts) {
             // Zero-timeout handoff for background mobile lock-screen continuity:
-            // ElevenLabs already embeds natural breathing silence in each clip, and iOS/Android
+            // Cloud TTS already embeds natural breathing silence in each clip, and iOS/Android
             // throttle setTimeout while locked, so immediately advance on the persistent <audio> element.
             if (sessionId === speechSessionRef.current && isPlayingRef.current) {
               speakFrom(targetChIdx, nextSpanIdx);
@@ -687,7 +740,7 @@ export function useAudioEngine({
         }
 
         if (targetChIdx + 1 < chapters.length) {
-          if (useElevenLabs) {
+          if (useCloudTts) {
             // Immediate cross-chapter handoff so background lock-screen audio never drops
             if (sessionId === speechSessionRef.current && isPlayingRef.current) {
               speakFrom(targetChIdx + 1, 0);
@@ -719,9 +772,9 @@ export function useAudioEngine({
       const expectedMs =
         (span.estimatedDurationSec / Math.max(0.5, playbackRateRef.current)) * 1000;
 
-      if (useElevenLabs && batch) {
+      if (useCloudTts && batch) {
         setSpeechNotice(null);
-        audioModeRef.current = 'elevenlabs';
+        audioModeRef.current = 'cloud';
         activeSpanStartSecRef.current = batch.estimatedStartSec;
         activeBatchRef.current = batch;
         midClipPrefetchKeyRef.current = '';
@@ -751,7 +804,7 @@ export function useAudioEngine({
               setSpeechNotice(
                 isNotAllowed
                   ? 'Playback was blocked by your browser. Tap Play to continue.'
-                  : 'Unable to play ElevenLabs audio clip.'
+                  : `Unable to play ${cloudLabel} audio clip.`
               );
               stopAll();
             });
@@ -792,14 +845,14 @@ export function useAudioEngine({
             const detail =
               err instanceof Error && err.message
                 ? err.message
-                : 'Unable to reach ElevenLabs.';
-            if (status === 401 || status === 503) {
+                : `Unable to reach ${cloudLabel}.`;
+            if (status === 401 || status === 402 || status === 403 || status === 503) {
               setSpeechNotice(
                 `${detail} Switch to Browser Voices in Voice & Audio Studio to keep listening right away.`
               );
             } else if (status === 429) {
               setSpeechNotice(
-                'ElevenLabs rate limit or character quota reached. Try again shortly or switch to Browser Voices.'
+                `${cloudLabel} rate limit or quota reached. Try again shortly or switch to Browser Voices.`
               );
             } else {
               setSpeechNotice(
@@ -1004,7 +1057,7 @@ export function useAudioEngine({
             pendingPlayTtsRef.current = null;
             setIsPlaying(true);
             isPlayingRef.current = true;
-            if (voiceEngineRef.current !== 'elevenlabs') {
+            if (voiceEngineRef.current === 'browser') {
               ambientEngine.startKeepAlive();
             }
             acquireWakeLock();
@@ -1027,7 +1080,7 @@ export function useAudioEngine({
   // Live update audio rate & pitch
   useEffect(() => {
     if (audioRef.current) {
-      if (audioModeRef.current === 'elevenlabs') {
+      if (audioModeRef.current === 'cloud') {
         audioRef.current.playbackRate = Math.max(
           0.5,
           Math.min(2.2, playbackRate / Math.max(0.5, activeClipApiSpeedRef.current))
@@ -1039,7 +1092,7 @@ export function useAudioEngine({
     if (
       activeBookRef.current?.sourceType === 'tts' &&
       isPlayingRef.current &&
-      audioModeRef.current !== 'elevenlabs'
+      audioModeRef.current !== 'cloud'
     ) {
       speakFrom(chapterIndexRef.current, sentenceIndexRef.current);
     }
@@ -1135,7 +1188,9 @@ export function useAudioEngine({
     const usesNativeAudio =
       book.sourceType === 'audio' ||
       (voiceEngineRef.current === 'elevenlabs' &&
-        Boolean(elevenLabsVoiceIdRef.current.trim()));
+        Boolean(elevenLabsVoiceIdRef.current.trim())) ||
+      (voiceEngineRef.current === 'deepgram' &&
+        Boolean(deepgramVoiceIdRef.current.trim()));
 
     if (usesNativeAudio) {
       // Never spin up a silent Web Audio oscillator when playing native HTML5 <audio>
@@ -1231,7 +1286,7 @@ export function useAudioEngine({
       if (autoStart) {
         setIsPlaying(true);
         isPlayingRef.current = true;
-        if (voiceEngineRef.current !== 'elevenlabs') {
+        if (voiceEngineRef.current === 'browser') {
           ambientEngine.startKeepAlive();
         } else {
           ambientEngine.stopKeepAlive();
@@ -1345,7 +1400,7 @@ export function useAudioEngine({
   }, []);
 
   const onAudioLoadedMetadata = useCallback(() => {
-    if (audioModeRef.current === 'elevenlabs') return;
+    if (audioModeRef.current === 'cloud') return;
     const el = audioRef.current;
     const book = activeBookRef.current;
     if (!el || !book) return;
@@ -1388,7 +1443,7 @@ export function useAudioEngine({
     if (!el || !book) return;
 
     const nowMs = Date.now();
-    if (audioModeRef.current === 'elevenlabs') {
+    if (audioModeRef.current === 'cloud') {
       const batch = activeBatchRef.current;
       if (batch && Number.isFinite(el.duration) && el.duration > 0) {
         const fraction = Math.max(0, Math.min(1, el.currentTime / el.duration));
@@ -1451,7 +1506,7 @@ export function useAudioEngine({
   }, [chapterDuration, persistProgress, prefetchUpcomingBatches, syncMediaSessionPosition]);
 
   const onAudioEnded = useCallback(() => {
-    if (audioModeRef.current === 'elevenlabs') {
+    if (audioModeRef.current === 'cloud') {
       elevenLabsAdvanceRef.current?.();
       return;
     }
@@ -1584,6 +1639,7 @@ export function useAudioEngine({
       elevenLabsStability?: number;
       elevenLabsSimilarity?: number;
       elevenLabsStyle?: number;
+      deepgramVoiceId?: string;
     }) => {
       if (overrides?.voiceEngine !== undefined) voiceEngineRef.current = overrides.voiceEngine;
       if (overrides?.profileId !== undefined) voiceProfileIdRef.current = overrides.profileId;
@@ -1604,6 +1660,9 @@ export function useAudioEngine({
       }
       if (overrides?.elevenLabsStyle !== undefined) {
         elevenLabsStyleRef.current = overrides.elevenLabsStyle;
+      }
+      if (overrides?.deepgramVoiceId !== undefined) {
+        deepgramVoiceIdRef.current = overrides.deepgramVoiceId;
       }
       if (activeBookRef.current?.sourceType === 'tts' && isPlayingRef.current) {
         speakFrom(chapterIndexRef.current, sentenceIndexRef.current);

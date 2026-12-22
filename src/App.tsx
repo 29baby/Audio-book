@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { BookmarksView } from './components/BookmarksView';
 import { Header } from './components/Header';
 import { ImportModal, type ImportTab } from './components/ImportModal';
@@ -6,9 +7,11 @@ import { LibraryView } from './components/LibraryView';
 import { MiniPlayer } from './components/MiniPlayer';
 import { MobileNav } from './components/MobileNav';
 import { NowPlayingView } from './components/NowPlayingView';
+import { ProfileView } from './components/ProfileView';
 import { VoiceAudioStudioView } from './components/VoiceAudioStudioView';
 import { getVoiceProfileById } from './data/voices';
 import { useAudioEngine } from './hooks/useAudioEngine';
+import { auth } from './services/firebase';
 import {
   DEFAULT_PREFERENCES,
   deleteAudioBlob,
@@ -16,11 +19,16 @@ import {
   loadStoredState,
   saveStoredState,
 } from './services/storage';
+import {
+  loadOrCreateUserProfile,
+  type UserProfileRecord,
+} from './services/userProfileService';
 import type {
   AppView,
   Audiobook,
   BookProgress,
   Bookmark,
+  DeepgramVoice,
   ElevenLabsVoice,
   SleepTimerOption,
   StoredState,
@@ -42,6 +50,15 @@ export default function App() {
   const [elevenLabsVoices, setElevenLabsVoices] = useState<ElevenLabsVoice[]>([]);
   const [elevenLabsLoading, setElevenLabsLoading] = useState(false);
   const [elevenLabsError, setElevenLabsError] = useState<string | null>(null);
+  const [deepgramConfigured, setDeepgramConfigured] = useState<boolean | null>(null);
+  const [deepgramVoices, setDeepgramVoices] = useState<DeepgramVoice[]>([]);
+  const [deepgramLoading, setDeepgramLoading] = useState(false);
+  const [deepgramError, setDeepgramError] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((message: string) => {
@@ -62,6 +79,58 @@ export default function App() {
     if (state.preferences.theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
   }, [state.preferences.theme]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setUserProfile(null);
+        setProfileError(null);
+        setProfileLoading(false);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !authUser) return;
+    let cancelled = false;
+    setProfileLoading(true);
+    setProfileError(null);
+
+    loadOrCreateUserProfile(authUser, {
+      preferredTheme: state.preferences.theme,
+      preferredVoiceEngine: state.preferences.voiceEngine,
+    })
+      .then((profile) => {
+        if (cancelled) return;
+        setUserProfile(profile);
+        setState((prev) => ({
+          ...prev,
+          preferences: {
+            ...prev.preferences,
+            theme: profile.preferredTheme,
+            voiceEngine: profile.preferredVoiceEngine,
+          },
+        }));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setProfileError(
+          err instanceof Error ? err.message : 'Unable to load your saved profile.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setProfileLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // Only reload when the authenticated user UID changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, authUser?.uid]);
 
   const refreshElevenLabs = useCallback(async () => {
     setElevenLabsLoading(true);
@@ -120,9 +189,55 @@ export default function App() {
     }
   }, []);
 
+  const refreshDeepgram = useCallback(async () => {
+    setDeepgramLoading(true);
+    setDeepgramError(null);
+    try {
+      const [statusRes, voicesRes] = await Promise.all([
+        fetch('/api/deepgram/status', { cache: 'no-store' }),
+        fetch('/api/deepgram/voices', { cache: 'no-store' }),
+      ]);
+      if (statusRes.ok) {
+        const statusData = (await statusRes.json()) as { configured?: boolean };
+        setDeepgramConfigured(Boolean(statusData?.configured));
+      } else {
+        setDeepgramConfigured(false);
+      }
+
+      if (voicesRes.ok) {
+        const voicesData = (await voicesRes.json()) as { voices?: DeepgramVoice[] };
+        const list = Array.isArray(voicesData?.voices) ? voicesData.voices : [];
+        setDeepgramVoices(list);
+        if (list.length > 0) {
+          setState((prev) => {
+            const hasCurrent =
+              prev.preferences.deepgramVoiceId &&
+              list.some((v) => v.voice_id === prev.preferences.deepgramVoiceId);
+            if (hasCurrent) return prev;
+            return {
+              ...prev,
+              preferences: {
+                ...prev.preferences,
+                deepgramVoiceId: list[0].voice_id,
+                deepgramVoiceName: list[0].name,
+              },
+            };
+          });
+        }
+      } else {
+        setDeepgramError('Could not load Deepgram voice catalog.');
+      }
+    } catch {
+      setDeepgramError('Unable to reach the server to check Deepgram status.');
+    } finally {
+      setDeepgramLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshElevenLabs();
-  }, [refreshElevenLabs]);
+    refreshDeepgram();
+  }, [refreshDeepgram, refreshElevenLabs]);
 
   const books = state.importedBooks;
 
@@ -184,6 +299,7 @@ export default function App() {
     elevenLabsStability: state.preferences.elevenLabsStability,
     elevenLabsSimilarity: state.preferences.elevenLabsSimilarity,
     elevenLabsStyle: state.preferences.elevenLabsStyle,
+    deepgramVoiceId: state.preferences.deepgramVoiceId,
     sentencePauseMs: state.preferences.sentencePauseMs,
     paragraphPauseMs: state.preferences.paragraphPauseMs,
     eq: state.preferences.eq,
@@ -369,7 +485,8 @@ export default function App() {
         patch.elevenLabsStability !== undefined ||
         patch.elevenLabsSimilarity !== undefined ||
         patch.elevenLabsStyle !== undefined ||
-        (patch.playbackRate !== undefined && nextEngine !== 'elevenlabs');
+        patch.deepgramVoiceId !== undefined ||
+        (patch.playbackRate !== undefined && nextEngine === 'browser');
 
       if (voiceChanged) {
         engine.restartVoiceNow({
@@ -382,6 +499,7 @@ export default function App() {
           elevenLabsStability: patch.elevenLabsStability,
           elevenLabsSimilarity: patch.elevenLabsSimilarity,
           elevenLabsStyle: patch.elevenLabsStyle,
+          deepgramVoiceId: patch.deepgramVoiceId,
         });
       }
     },
@@ -417,6 +535,7 @@ export default function App() {
 
   const handleResetVoiceDefaults = useCallback(() => {
     const firstEl = elevenLabsVoices[0];
+    const firstDg = deepgramVoices[0];
     setState((prev) => ({
       ...prev,
       preferences: {
@@ -424,6 +543,8 @@ export default function App() {
         theme: prev.preferences.theme,
         elevenLabsVoiceId: firstEl?.voice_id ?? '',
         elevenLabsVoiceName: firstEl?.name ?? '',
+        deepgramVoiceId: firstDg?.voice_id ?? DEFAULT_PREFERENCES.deepgramVoiceId,
+        deepgramVoiceName: firstDg?.name ?? DEFAULT_PREFERENCES.deepgramVoiceName,
       },
     }));
     engine.restartVoiceNow({
@@ -437,9 +558,10 @@ export default function App() {
       elevenLabsStability: DEFAULT_PREFERENCES.elevenLabsStability,
       elevenLabsSimilarity: DEFAULT_PREFERENCES.elevenLabsSimilarity,
       elevenLabsStyle: DEFAULT_PREFERENCES.elevenLabsStyle,
+      deepgramVoiceId: firstDg?.voice_id ?? DEFAULT_PREFERENCES.deepgramVoiceId,
     });
     showToast('Voice & audio reset to defaults');
-  }, [elevenLabsVoices, engine, showToast]);
+  }, [deepgramVoices, elevenLabsVoices, engine, showToast]);
 
   const handleToggleTheme = useCallback(() => {
     handleUpdatePrefs({
@@ -501,8 +623,10 @@ export default function App() {
   const minutesToday = Math.round((state.listeningLog[todayIsoDate()] ?? 0) / 60);
   const activeProfile = getVoiceProfileById(state.preferences.voiceProfileId);
   const activeVoiceLabel =
-    state.preferences.voiceEngine === 'elevenlabs' &&
-    state.preferences.elevenLabsVoiceId
+    state.preferences.voiceEngine === 'deepgram'
+      ? `${state.preferences.deepgramVoiceName || 'Draco'} · Deepgram`
+      : state.preferences.voiceEngine === 'elevenlabs' &&
+        state.preferences.elevenLabsVoiceId
       ? `${state.preferences.elevenLabsVoiceName || 'Narrator'} · ElevenLabs`
       : `${activeProfile.name} · ${activeProfile.accent}`;
   const currentChapterTitle =
@@ -515,9 +639,14 @@ export default function App() {
   }, [activeBook, state.bookmarks]);
 
   const showMiniPlayer = Boolean(activeBook) && activeView !== 'player';
+  const profileLabel = userProfile?.displayName
+    ? userProfile.displayName.split(/\s+/)[0].slice(0, 14)
+    : authUser
+    ? 'Profile'
+    : 'Sign In';
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#faf9f5] text-[#141518] dark:bg-[#0f1116] dark:text-[#f3f2ed]">
+    <div className="flex min-h-screen flex-col bg-[#f6f4ef] text-[#1f2421] dark:bg-[#141715] dark:text-[#eae7e0]">
       <audio
         ref={engine.audioRef}
         preload="auto"
@@ -530,6 +659,7 @@ export default function App() {
 
       <Header
         activeView={activeView}
+        profileLabel={profileLabel}
         onNavigate={setActiveView}
         onOpenImport={() => openImport('file')}
       />
@@ -616,6 +746,11 @@ export default function App() {
             elevenLabsLoading={elevenLabsLoading}
             elevenLabsError={elevenLabsError}
             onRefreshElevenLabs={refreshElevenLabs}
+            deepgramConfigured={deepgramConfigured}
+            deepgramVoices={deepgramVoices}
+            deepgramLoading={deepgramLoading}
+            deepgramError={deepgramError}
+            onRefreshDeepgram={refreshDeepgram}
             onPauseBook={engine.pause}
             onUpdatePrefs={handleUpdatePrefs}
             onApplyProfile={handleApplyVoiceProfile}
@@ -632,15 +767,35 @@ export default function App() {
             onDeleteBookmark={handleDeleteBookmark}
           />
         )}
+
+        {activeView === 'profile' && (
+          <ProfileView
+            authReady={authReady}
+            user={authUser}
+            profile={userProfile}
+            profileLoading={profileLoading}
+            profileError={profileError}
+            importedCount={books.length}
+            bookmarkCount={state.bookmarks.length}
+            minutesToday={minutesToday}
+            onProfileUpdated={(patch) =>
+              setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev))
+            }
+            onApplySyncedPreferences={({ theme, voiceEngine }) =>
+              handleUpdatePrefs({ theme, voiceEngine })
+            }
+            onShowToast={showToast}
+          />
+        )}
       </main>
 
       <footer
-        className={`hidden md:block border-t-2 border-[#141518] py-5 text-xs font-semibold text-stone-600 dark:border-[#e7e5df] dark:text-stone-400 ${
+        className={`hidden md:block border-t border-[#e0dbd1] py-5 text-xs font-medium text-[#5e655f] dark:border-[#2c322e] dark:text-[#8f9790] ${
           showMiniPlayer ? 'mb-16' : ''
         }`}
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between px-8">
-          <span className="font-display text-sm font-bold text-[#141518] dark:text-white">
+          <span className="font-display text-sm font-semibold text-[#1f2421] dark:text-[#eae7e0]">
             Folio
           </span>
           <span>Only your imported books. Everything stays privately in this browser.</span>
@@ -677,7 +832,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="folio-card-sm fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-[#fef3c7] px-4 py-2 text-xs font-bold text-[#141518] whitespace-nowrap"
+          className="folio-card-sm fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-[#254636] px-4 py-2 text-xs font-semibold text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19] whitespace-nowrap"
         >
           {toast}
         </div>

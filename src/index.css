@@ -10,31 +10,31 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #faf9f5;
-    color: #141518;
+    background-color: #f6f4ef;
+    color: #1f2421;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
   }
 
   html.dark {
-    background-color: #0f1116;
-    color: #f3f2ed;
+    background-color: #141715;
+    color: #eae7e0;
   }
 
   body {
     margin: 0;
     min-height: 100vh;
-    background-color: #faf9f5;
-    color: #141518;
+    background-color: #f6f4ef;
+    color: #1f2421;
     overflow-x: hidden;
     transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
       color 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   html.dark body {
-    background-color: #0f1116;
-    color: #f3f2ed;
+    background-color: #141715;
+    color: #eae7e0;
   }
 
   h1,
@@ -44,12 +44,12 @@
   }
 
   :focus-visible {
-    outline: 3px solid #1d4ed8;
+    outline: 2px solid #254636;
     outline-offset: 2px;
   }
 
   html.dark :focus-visible {
-    outline-color: #60a5fa;
+    outline-color: #b8cfc0;
   }
 }
 
@@ -65,59 +65,52 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Bold editorial tactile offset shadows */
+/* Soft, cozy editorial surfaces with quiet hairlines */
 .folio-card {
-  border: 2px solid #141518;
-  box-shadow: 4px 4px 0px #141518;
+  border: 1px solid #e0dbd1;
+  box-shadow: 0 1px 2px rgba(24, 33, 27, 0.04), 0 4px 16px rgba(24, 33, 27, 0.03);
 }
 
 html.dark .folio-card {
-  border: 2px solid #e7e5df;
-  box-shadow: 4px 4px 0px #000000;
+  border: 1px solid #2c322e;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
 }
 
 .folio-card-sm {
-  border: 2px solid #141518;
-  box-shadow: 3px 3px 0px #141518;
+  border: 1px solid #e0dbd1;
+  box-shadow: 0 1px 2px rgba(24, 33, 27, 0.035);
 }
 
 html.dark .folio-card-sm {
-  border: 2px solid #d7d5ce;
-  box-shadow: 3px 3px 0px #000000;
+  border: 1px solid #2c322e;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
 }
 
 .folio-btn {
-  border: 2px solid #141518;
-  box-shadow: 3px 3px 0px #141518;
-  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 150ms ease;
+  border: 1px solid #d5cfc4;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms ease,
+    border-color 150ms ease;
 }
 
 .folio-btn:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
-  box-shadow: 4px 4px 0px #141518;
+  box-shadow: 0 2px 6px rgba(24, 33, 27, 0.08);
 }
 
 .folio-btn:active:not(:disabled) {
-  transform: translate(2px, 2px);
-  box-shadow: 1px 1px 0px #141518;
+  transform: translateY(1px);
 }
 
 html.dark .folio-btn {
-  border: 2px solid #f3f2ed;
-  box-shadow: 3px 3px 0px #000000;
+  border: 1px solid #353c37;
 }
 
 html.dark .folio-btn:hover:not(:disabled) {
-  box-shadow: 4px 4px 0px #000000;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
-html.dark .folio-btn:active:not(:disabled) {
-  box-shadow: 1px 1px 0px #000000;
-}
-
-/* Bold, touch-friendly range sliders */
+/* Soft, tactile range sliders */
 input[type="range"].folio-range {
   -webkit-appearance: none;
   appearance: none;
@@ -127,7 +120,7 @@ input[type="range"].folio-range {
 }
 
 input[type="range"].folio-range::-webkit-slider-runnable-track {
-  height: 8px;
+  height: 6px;
   border-radius: 9999px;
   background: transparent;
   border: none;
@@ -136,20 +129,20 @@ input[type="range"].folio-range::-webkit-slider-runnable-track {
 input[type="range"].folio-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-radius: 9999px;
-  background-color: #f59e0b;
-  border: 2.5px solid #141518;
-  margin-top: -7px;
-  box-shadow: 2px 2px 0px #141518;
+  background-color: #254636;
+  border: 2px solid #f6f4ef;
+  margin-top: -6px;
+  box-shadow: 0 1px 3px rgba(24, 33, 27, 0.28);
   transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 html.dark input[type="range"].folio-range::-webkit-slider-thumb {
-  background-color: #fbbf24;
-  border-color: #0f1116;
-  box-shadow: 0 0 0 1.5px #f3f2ed;
+  background-color: #b8cfc0;
+  border-color: #141715;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
 input[type="range"].folio-range:hover::-webkit-slider-thumb {
@@ -157,24 +150,24 @@ input[type="range"].folio-range:hover::-webkit-slider-thumb {
 }
 
 input[type="range"].folio-range::-moz-range-track {
-  height: 8px;
+  height: 6px;
   border-radius: 9999px;
   background: transparent;
   border: none;
 }
 
 input[type="range"].folio-range::-moz-range-thumb {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   border-radius: 9999px;
-  background-color: #f59e0b;
-  border: 2.5px solid #141518;
-  box-shadow: 2px 2px 0px #141518;
+  background-color: #254636;
+  border: 2px solid #f6f4ef;
+  box-shadow: 0 1px 3px rgba(24, 33, 27, 0.28);
 }
 
 html.dark input[type="range"].folio-range::-moz-range-thumb {
-  background-color: #fbbf24;
-  border-color: #0f1116;
+  background-color: #b8cfc0;
+  border-color: #141715;
 }
 
 /* Scrollbar styling */
@@ -185,11 +178,11 @@ html.dark input[type="range"].folio-range::-moz-range-thumb {
   background: transparent;
 }
 .folio-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(20, 21, 24, 0.25);
+  background-color: rgba(31, 36, 33, 0.2);
   border-radius: 9999px;
 }
 html.dark .folio-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(243, 242, 237, 0.22);
+  background-color: rgba(234, 231, 224, 0.18);
 }
 
 @media (prefers-reduced-motion: reduce) {

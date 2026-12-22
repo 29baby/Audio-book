@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AudioWaveform,
   Check,
   Loader2,
   Play,
@@ -23,6 +24,7 @@ import { ambientEngine } from '../services/ambientAudio';
 import type {
   AmbientSound,
   AudioEqSettings,
+  DeepgramVoice,
   ElevenLabsModelId,
   ElevenLabsVoice,
   UserPreferences,
@@ -41,6 +43,11 @@ interface VoiceAudioStudioViewProps {
   elevenLabsLoading: boolean;
   elevenLabsError: string | null;
   onRefreshElevenLabs: () => void;
+  deepgramConfigured: boolean | null;
+  deepgramVoices: DeepgramVoice[];
+  deepgramLoading: boolean;
+  deepgramError: string | null;
+  onRefreshDeepgram: () => void;
   onPauseBook: () => void;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onApplyProfile: (profile: VoiceProfile) => void;
@@ -68,12 +75,12 @@ const ELEVENLABS_MODELS: { id: ElevenLabsModelId; label: string; note: string }[
 ];
 
 const AVATAR_PALETTE = [
-  { bg: '#dbeafe', ink: '#1e3a8a' },
-  { bg: '#fef3c7', ink: '#78350f' },
-  { bg: '#dcfce7', ink: '#14532d' },
-  { bg: '#fce7f3', ink: '#831843' },
-  { bg: '#e0e7ff', ink: '#312e81' },
-  { bg: '#ffedd5', ink: '#7c2d12' },
+  { bg: '#e8eee9', ink: '#254636' },
+  { bg: '#f4ecee', ink: '#6d434b' },
+  { bg: '#eeebe4', ink: '#3f4540' },
+  { bg: '#e4e8e3', ink: '#2c4234' },
+  { bg: '#f0e7e9', ink: '#5e3d44' },
+  { bg: '#e9e6de', ink: '#4a463d' },
 ];
 
 function getAvatarColors(seed: string): { bg: string; ink: string } {
@@ -100,6 +107,11 @@ export function VoiceAudioStudioView({
   elevenLabsLoading,
   elevenLabsError,
   onRefreshElevenLabs,
+  deepgramConfigured,
+  deepgramVoices,
+  deepgramLoading,
+  deepgramError,
+  onRefreshDeepgram,
   onPauseBook,
   onUpdatePrefs,
   onApplyProfile,
@@ -109,6 +121,8 @@ export function VoiceAudioStudioView({
   const [accentFilter, setAccentFilter] = useState<'All' | VoiceAccent>('All');
   const [elGenderFilter, setElGenderFilter] = useState<'all' | 'female' | 'male'>('all');
   const [elAccentFilter, setElAccentFilter] = useState<string>('All');
+  const [dgGenderFilter, setDgGenderFilter] = useState<'all' | 'female' | 'male'>('all');
+  const [dgAccentFilter, setDgAccentFilter] = useState<string>('All');
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -122,6 +136,7 @@ export function VoiceAudioStudioView({
   const previewAbortRef = useRef<AbortController | null>(null);
 
   const isElevenLabsMode = preferences.voiceEngine === 'elevenlabs';
+  const isDeepgramMode = preferences.voiceEngine === 'deepgram';
 
   const stopPreview = () => {
     setPreviewingId(null);
@@ -341,6 +356,101 @@ export function VoiceAudioStudioView({
     }
   };
 
+  const previewDeepgramVoice = async (
+    voice: DeepgramVoice,
+    useCustomScript = false
+  ) => {
+    const key = useCustomScript ? `dg-custom-${voice.voice_id}` : `dg-${voice.voice_id}`;
+    setPreviewError(null);
+    if (previewingId === key || previewLoadingId === key) {
+      stopPreview();
+      return;
+    }
+    if (isBookPlaying) onPauseBook();
+    stopPreview();
+
+    if (deepgramConfigured === false) {
+      setPreviewError(
+        'Add DEEPGRAM_API_KEY in Settings → Secrets and click Check Connection to preview Deepgram voices.'
+      );
+      return;
+    }
+
+    const text = (sampleText.trim() || `Hello, I am ${voice.name}.`).slice(0, 400);
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setPreviewLoadingId(key);
+
+    try {
+      const res = await fetch('/api/deepgram/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text,
+          voiceId: voice.voice_id,
+        }),
+      });
+      if (!res.ok) {
+        let msg = 'Could not generate Deepgram preview audio.';
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data?.error) msg = data.error;
+        } catch {
+          // Ignore
+        }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      previewBlobUrlRef.current = url;
+
+      const audio = previewAudioRef.current;
+      if (!audio) {
+        setPreviewLoadingId(null);
+        if (previewBlobUrlRef.current) {
+          URL.revokeObjectURL(previewBlobUrlRef.current);
+          previewBlobUrlRef.current = null;
+        }
+        setPreviewError('Audio player is not ready. Please try again.');
+        return;
+      }
+      audio.src = url;
+      audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
+      audio.playbackRate = Math.max(0.5, Math.min(2.2, preferences.playbackRate));
+
+      if (useCustomScript && preferences.ambientSound !== 'off') {
+        ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
+      }
+
+      audio.onended = () => {
+        setPreviewingId(null);
+        if (previewBlobUrlRef.current) {
+          URL.revokeObjectURL(previewBlobUrlRef.current);
+          previewBlobUrlRef.current = null;
+        }
+        if (!isBookPlaying) ambientEngine.stop();
+      };
+      audio.onerror = () => {
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stop();
+        setPreviewError('Unable to play the generated Deepgram preview audio.');
+      };
+
+      setPreviewLoadingId(null);
+      setPreviewingId(key);
+      await audio.play();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setPreviewLoadingId(null);
+      setPreviewingId(null);
+      if (!isBookPlaying) ambientEngine.stop();
+      setPreviewError(
+        err instanceof Error ? err.message : 'Unable to generate Deepgram preview.'
+      );
+    }
+  };
+
   const filteredProfiles = useMemo(() => {
     return VOICE_PROFILES.filter((p) => {
       if (genderFilter !== 'all' && p.gender !== genderFilter) return false;
@@ -368,11 +478,34 @@ export function VoiceAudioStudioView({
     });
   }, [elAccentFilter, elGenderFilter, elevenLabsVoices]);
 
+  const deepgramAccents = useMemo(() => {
+    const set = new Set<string>();
+    for (const v of deepgramVoices) {
+      if (v.accent) set.add(v.accent);
+    }
+    return ['All', ...Array.from(set).sort()];
+  }, [deepgramVoices]);
+
+  const filteredDeepgramVoices = useMemo(() => {
+    return deepgramVoices.filter((v) => {
+      if (dgGenderFilter !== 'all' && v.gender !== dgGenderFilter) return false;
+      if (dgAccentFilter !== 'All' && v.accent !== dgAccentFilter) return false;
+      return true;
+    });
+  }, [deepgramVoices, dgAccentFilter, dgGenderFilter]);
+
   const activeProfile = getVoiceProfileById(preferences.voiceProfileId);
   const activeElevenLabsVoice = useMemo(
     () =>
       elevenLabsVoices.find((v) => v.voice_id === preferences.elevenLabsVoiceId) ?? null,
     [elevenLabsVoices, preferences.elevenLabsVoiceId]
+  );
+  const activeDeepgramVoice = useMemo(
+    () =>
+      deepgramVoices.find((v) => v.voice_id === preferences.deepgramVoiceId) ??
+      deepgramVoices[0] ??
+      null,
+    [deepgramVoices, preferences.deepgramVoiceId]
   );
   const matchedActiveVoice = useMemo(
     () => matchBestVoice(rawVoices, activeProfile, preferences.voiceURI),
@@ -386,7 +519,11 @@ export function VoiceAudioStudioView({
   };
 
   const handleTestMix = () => {
-    if (isElevenLabsMode && activeElevenLabsVoice) {
+    if (isDeepgramMode && activeDeepgramVoice) {
+      previewDeepgramVoice(activeDeepgramVoice, true);
+    } else if (isDeepgramMode && !activeDeepgramVoice) {
+      setPreviewError('Select a Deepgram voice first, or switch to Browser Voices.');
+    } else if (isElevenLabsMode && activeElevenLabsVoice) {
       previewElevenLabsVoice(activeElevenLabsVoice, true);
     } else if (isElevenLabsMode && !activeElevenLabsVoice) {
       setPreviewError('Select an ElevenLabs voice first, or switch to Browser Voices.');
@@ -395,7 +532,13 @@ export function VoiceAudioStudioView({
     }
   };
 
-  const isTestingActive = isElevenLabsMode
+  const isTestingActive = isDeepgramMode
+    ? Boolean(
+        activeDeepgramVoice &&
+          (previewingId === `dg-custom-${activeDeepgramVoice.voice_id}` ||
+            previewLoadingId === `dg-custom-${activeDeepgramVoice.voice_id}`)
+      )
+    : isElevenLabsMode
     ? Boolean(
         activeElevenLabsVoice &&
           (previewingId === `custom-${activeElevenLabsVoice.voice_id}` ||
@@ -414,13 +557,13 @@ export function VoiceAudioStudioView({
     <div className="mx-auto max-w-6xl px-4 py-7 sm:px-8 sm:py-10 space-y-8">
       <audio ref={previewAudioRef} preload="auto" playsInline className="hidden" />
       {/* Section Heading */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b-2 border-[#141518] pb-6 dark:border-[#e7e5df]">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-[#e0dbd1] pb-6 dark:border-[#2c322e]">
         <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-[#141518] dark:text-[#f3f2ed] sm:text-4xl">
+          <h1 className="font-display text-3xl font-semibold tracking-tight text-[#1f2421] dark:text-[#eae7e0] sm:text-4xl">
             Voice &amp; Audio Studio
           </h1>
-          <p className="mt-2 max-w-2xl text-sm sm:text-base font-medium text-stone-600 dark:text-stone-300">
-            Choose lifelike ElevenLabs narrators or unlimited free browser voices, tune pacing and pauses so speech sounds human, and shape warmth with the built-in equalizer.
+          <p className="mt-2 max-w-2xl text-sm sm:text-base font-medium text-[#5e655f] dark:text-[#a4aba5]">
+            Choose Deepgram Aura, ElevenLabs, or unlimited free browser voices, tune pacing and pauses so speech sounds human, and shape warmth with the built-in equalizer.
           </p>
         </div>
 
@@ -428,7 +571,7 @@ export function VoiceAudioStudioView({
           <button
             type="button"
             onClick={handleTestMix}
-            className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#1d4ed8] px-4 py-2 text-sm font-bold text-white dark:bg-[#fbbf24] dark:text-[#141518] cursor-pointer whitespace-nowrap"
+            className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-lg border-transparent bg-[#254636] px-4 py-2 text-sm font-semibold text-[#f6f4ef] hover:bg-[#1b3529] dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer whitespace-nowrap"
           >
             {isTestingActive ? (
               <>
@@ -449,7 +592,7 @@ export function VoiceAudioStudioView({
           <button
             type="button"
             onClick={onResetDefaults}
-            className="folio-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-sm font-bold text-[#141518] dark:bg-[#1a1f28] dark:text-white cursor-pointer whitespace-nowrap"
+            className="folio-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-[#1f2421] hover:bg-[#eeebe4] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="h-4 w-4" />
             Reset
@@ -461,35 +604,41 @@ export function VoiceAudioStudioView({
       <div
         role="tablist"
         aria-label="Choose voice engine"
-        className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+        className="grid grid-cols-1 gap-3 md:grid-cols-3"
       >
         <button
           role="tab"
           type="button"
-          aria-selected={isElevenLabsMode}
-          onClick={() => handleEngineSwitch('elevenlabs')}
-          className={`folio-card-sm flex items-center justify-between gap-3 rounded-xl px-5 py-4 text-left transition-colors cursor-pointer ${
-            isElevenLabsMode
-              ? 'bg-[#dbeafe] dark:bg-[#1e2d4a]'
-              : 'bg-white hover:bg-stone-50 dark:bg-[#171b22] dark:hover:bg-[#1e2430]'
+          aria-selected={isDeepgramMode}
+          onClick={() => handleEngineSwitch('deepgram')}
+          className={`folio-card-sm flex items-center justify-between gap-3 rounded-xl px-4 py-4 text-left transition-colors cursor-pointer ${
+            isDeepgramMode
+              ? 'border-[#b9cbbd] bg-[#e8eee9] dark:border-[#354b3d] dark:bg-[#1f2b24]'
+              : 'bg-white hover:bg-[#f6f4ef] dark:bg-[#1c201d] dark:hover:bg-[#242926]'
           }`}
         >
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border-2 border-[#141518] bg-[#1d4ed8] text-white dark:border-[#f3f2ed] dark:bg-[#fbbf24] dark:text-[#141518]">
-              <Sparkles className="h-5 w-5" />
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                isDeepgramMode
+                  ? 'border-transparent bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                  : 'border-[#e0dbd1] bg-[#eeebe4] text-[#4c554e] dark:border-[#2c322e] dark:bg-[#242926] dark:text-[#a4aba5]'
+              }`}
+            >
+              <AudioWaveform className="h-5 w-5" />
             </div>
-            <div>
-              <p className="font-display text-lg font-bold text-[#141518] dark:text-white">
-                ElevenLabs Voices
+            <div className="min-w-0">
+              <p className="font-display text-lg font-semibold text-[#1f2421] dark:text-[#eae7e0] truncate">
+                Deepgram Aura
               </p>
-              <p className="text-xs font-semibold text-stone-600 dark:text-stone-300">
-                Ultra-natural human narration · Lock-screen playback ready
+              <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
+                Fast, expressive AI voices · Lock-screen ready
               </p>
             </div>
           </div>
-          {isElevenLabsMode && (
-            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-[#141518] bg-[#f59e0b] text-[#141518]">
-              <Check className="h-4 w-4" strokeWidth={3} />
+          {isDeepgramMode && (
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
             </span>
           )}
         </button>
@@ -497,40 +646,120 @@ export function VoiceAudioStudioView({
         <button
           role="tab"
           type="button"
-          aria-selected={!isElevenLabsMode}
-          onClick={() => handleEngineSwitch('browser')}
-          className={`folio-card-sm flex items-center justify-between gap-3 rounded-xl px-5 py-4 text-left transition-colors cursor-pointer ${
-            !isElevenLabsMode
-              ? 'bg-[#fef3c7] dark:bg-[#2a2415]'
-              : 'bg-white hover:bg-stone-50 dark:bg-[#171b22] dark:hover:bg-[#1e2430]'
+          aria-selected={isElevenLabsMode}
+          onClick={() => handleEngineSwitch('elevenlabs')}
+          className={`folio-card-sm flex items-center justify-between gap-3 rounded-xl px-4 py-4 text-left transition-colors cursor-pointer ${
+            isElevenLabsMode
+              ? 'border-[#b9cbbd] bg-[#e8eee9] dark:border-[#354b3d] dark:bg-[#1f2b24]'
+              : 'bg-white hover:bg-[#f6f4ef] dark:bg-[#1c201d] dark:hover:bg-[#242926]'
           }`}
         >
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border-2 border-[#141518] bg-[#f59e0b] text-[#141518] dark:border-[#f3f2ed]">
-              <Volume2 className="h-5 w-5" />
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                isElevenLabsMode
+                  ? 'border-transparent bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                  : 'border-[#e0dbd1] bg-[#eeebe4] text-[#4c554e] dark:border-[#2c322e] dark:bg-[#242926] dark:text-[#a4aba5]'
+              }`}
+            >
+              <Sparkles className="h-5 w-5" />
             </div>
-            <div>
-              <p className="font-display text-lg font-bold text-[#141518] dark:text-white">
-                Browser Voices
+            <div className="min-w-0">
+              <p className="font-display text-lg font-semibold text-[#1f2421] dark:text-[#eae7e0] truncate">
+                ElevenLabs
               </p>
-              <p className="text-xs font-semibold text-stone-600 dark:text-stone-300">
-                Free, unlimited &amp; works offline for 15+ hours
+              <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
+                Ultra-natural narrators · Lock-screen ready
               </p>
             </div>
           </div>
-          {!isElevenLabsMode && (
-            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-[#141518] bg-[#1d4ed8] text-white">
-              <Check className="h-4 w-4" strokeWidth={3} />
+          {isElevenLabsMode && (
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+            </span>
+          )}
+        </button>
+
+        <button
+          role="tab"
+          type="button"
+          aria-selected={!isElevenLabsMode && !isDeepgramMode}
+          onClick={() => handleEngineSwitch('browser')}
+          className={`folio-card-sm flex items-center justify-between gap-3 rounded-xl px-4 py-4 text-left transition-colors cursor-pointer ${
+            !isElevenLabsMode && !isDeepgramMode
+              ? 'border-[#b9cbbd] bg-[#e8eee9] dark:border-[#354b3d] dark:bg-[#1f2b24]'
+              : 'bg-white hover:bg-[#f6f4ef] dark:bg-[#1c201d] dark:hover:bg-[#242926]'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                !isElevenLabsMode && !isDeepgramMode
+                  ? 'border-transparent bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                  : 'border-[#e0dbd1] bg-[#eeebe4] text-[#4c554e] dark:border-[#2c322e] dark:bg-[#242926] dark:text-[#a4aba5]'
+              }`}
+            >
+              <Volume2 className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display text-lg font-semibold text-[#1f2421] dark:text-[#eae7e0] truncate">
+                Browser Voices
+              </p>
+              <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
+                Free, unlimited &amp; works offline
+              </p>
+            </div>
+          </div>
+          {!isElevenLabsMode && !isDeepgramMode && (
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
             </span>
           )}
         </button>
       </div>
 
       {/* ACTIVE VOICE BANNER */}
-      <div className="folio-card rounded-xl bg-[#fef3c7] p-5 sm:p-6 dark:bg-[#1e2430]">
+      <div className="folio-card rounded-xl bg-[#eeebe4] p-5 sm:p-6 dark:bg-[#1c201d]">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
-            {isElevenLabsMode ? (
+            {isDeepgramMode ? (
+              (() => {
+                const displayName =
+                  activeDeepgramVoice?.name ||
+                  preferences.deepgramVoiceName ||
+                  'Draco';
+                const colors = getAvatarColors(`dg-${displayName}`);
+                return (
+                  <>
+                    <div
+                      className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[#d5cfc4] font-display text-2xl font-semibold dark:border-[#353c37]"
+                      style={{ backgroundColor: colors.bg, color: colors.ink }}
+                    >
+                      {displayName[0]}
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-[#254636] dark:text-[#b8cfc0]">
+                        Active Narrator · Deepgram Aura
+                      </p>
+                      <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+                        {displayName}
+                        {activeDeepgramVoice && (
+                          <span className="capitalize font-medium text-lg text-[#5e655f] dark:text-[#a4aba5]">
+                            {' '}
+                            · {activeDeepgramVoice.gender}, {activeDeepgramVoice.accent}
+                          </span>
+                        )}
+                      </h2>
+                      <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
+                        {activeDeepgramVoice?.useCase
+                          ? `Best for: ${activeDeepgramVoice.useCase} · Aura MP3`
+                          : 'Deepgram Aura neural voice'}
+                      </p>
+                    </div>
+                  </>
+                );
+              })()
+            ) : isElevenLabsMode ? (
               (() => {
                 const displayName =
                   activeElevenLabsVoice?.name ||
@@ -540,25 +769,25 @@ export function VoiceAudioStudioView({
                 return (
                   <>
                     <div
-                      className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border-2 border-[#141518] font-display text-2xl font-bold dark:border-[#f3f2ed]"
+                      className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[#d5cfc4] font-display text-2xl font-semibold dark:border-[#353c37]"
                       style={{ backgroundColor: colors.bg, color: colors.ink }}
                     >
                       {displayName[0]}
                     </div>
                     <div>
-                      <p className="text-xs font-bold uppercase tracking-wider text-stone-700 dark:text-[#fbbf24]">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-[#254636] dark:text-[#b8cfc0]">
                         Active Narrator · ElevenLabs
                       </p>
-                      <h2 className="font-display text-2xl font-bold text-[#141518] dark:text-white">
+                      <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
                         {displayName}
                         {activeElevenLabsVoice?.labels?.accent && (
-                          <span className="capitalize font-medium text-lg">
+                          <span className="capitalize font-medium text-lg text-[#5e655f] dark:text-[#a4aba5]">
                             {' '}
                             · {titleCase(activeElevenLabsVoice.labels.accent)}
                           </span>
                         )}
                       </h2>
-                      <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
                         {preferences.elevenLabsModelId === 'eleven_multilingual_v2'
                           ? 'Model: Multilingual v2 (Rich Storytelling)'
                           : 'Model: Flash v2.5 (Fastest Streaming)'}
@@ -570,7 +799,7 @@ export function VoiceAudioStudioView({
             ) : (
               <>
                 <div
-                  className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border-2 border-[#141518] font-display text-2xl font-bold dark:border-[#f3f2ed]"
+                  className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[#d5cfc4] font-display text-2xl font-semibold dark:border-[#353c37]"
                   style={{
                     backgroundColor: activeProfile.avatarBg,
                     color: activeProfile.avatarInk,
@@ -579,16 +808,16 @@ export function VoiceAudioStudioView({
                   {activeProfile.name[0]}
                 </div>
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-stone-700 dark:text-[#fbbf24]">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#254636] dark:text-[#b8cfc0]">
                     Active Narrator · Browser Voice
                   </p>
-                  <h2 className="font-display text-2xl font-bold text-[#141518] dark:text-white">
+                  <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
                     {activeProfile.name} ·{' '}
-                    <span className="capitalize font-medium text-lg">
+                    <span className="capitalize font-medium text-lg text-[#5e655f] dark:text-[#a4aba5]">
                       {activeProfile.gender}, {activeProfile.accent}
                     </span>
                   </h2>
-                  <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
                     {matchedActiveVoice
                       ? `Paired with device voice: ${matchedActiveVoice.name} (${matchedActiveVoice.lang})`
                       : 'Will use your browser’s default English voice'}
@@ -598,10 +827,12 @@ export function VoiceAudioStudioView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-[#141518] dark:text-stone-200 tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-[#5e655f] dark:text-[#a4aba5] tabular-nums">
             <span>Speed {preferences.playbackRate.toFixed(2)}×</span>
             <span>·</span>
-            {isElevenLabsMode ? (
+            {isDeepgramMode ? (
+              <span>Live speed · Aura MP3</span>
+            ) : isElevenLabsMode ? (
               <>
                 <span>Stability {Math.round(preferences.elevenLabsStability * 100)}%</span>
                 <span>·</span>
@@ -623,7 +854,7 @@ export function VoiceAudioStudioView({
       {previewError && (
         <div
           role="alert"
-          className="folio-card-sm flex items-start gap-3 rounded-xl bg-[#fee2e2] p-4 text-sm font-semibold text-[#991b1b] dark:bg-[#3a1616] dark:text-[#fecaca]"
+          className="folio-card-sm flex items-start gap-3 rounded-xl border-[#e4c5c5] bg-[#f9eded] p-4 text-sm font-medium text-[#9b3a3a] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
         >
           <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
           <p className="flex-1">{previewError}</p>
@@ -631,10 +862,230 @@ export function VoiceAudioStudioView({
       )}
 
       {/* SECTION 1: VOICE LIBRARY */}
-      {isElevenLabsMode ? (
+      {isDeepgramMode ? (
+        <section aria-label="Deepgram Aura voice library" className="space-y-5">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+              1. Choose a Deepgram Aura Voice
+            </h2>
+
+            {deepgramVoices.length > 0 && (
+              <div className="flex flex-wrap items-center gap-3">
+                <div
+                  role="tablist"
+                  aria-label="Filter Deepgram voices by gender"
+                  className="inline-flex rounded-lg border border-[#d5cfc4] bg-white p-1 dark:border-[#353c37] dark:bg-[#1c201d]"
+                >
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'female', label: 'Female' },
+                      { id: 'male', label: 'Male' },
+                    ] as const
+                  ).map(({ id, label }) => {
+                    const active = dgGenderFilter === id;
+                    return (
+                      <button
+                        key={id}
+                        role="tab"
+                        type="button"
+                        aria-selected={active}
+                        onClick={() => setDgGenderFilter(id)}
+                        className={`rounded-md px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                            : 'text-[#5e655f] hover:bg-[#eeebe4] dark:text-[#a4aba5] dark:hover:bg-[#242926]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <select
+                  value={dgAccentFilter}
+                  onChange={(e) => setDgAccentFilter(e.target.value)}
+                  aria-label="Filter Deepgram voices by accent"
+                  className="min-h-[42px] rounded-lg border border-[#d5cfc4] bg-white px-3 py-2 text-xs font-semibold text-[#1f2421] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] cursor-pointer"
+                >
+                  {deepgramAccents.map((acc) => (
+                    <option key={acc} value={acc}>
+                      {acc === 'All' ? 'All Accents' : `${acc} Accent`}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={onRefreshDeepgram}
+                  disabled={deepgramLoading}
+                  aria-label="Check Deepgram connection"
+                  className="folio-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-[#1f2421] hover:bg-[#eeebe4] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#242926] cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${deepgramLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+            )}
+          </div>
+
+          {deepgramConfigured === false && (
+            <div className="folio-card rounded-xl bg-white p-6 dark:bg-[#1c201d] space-y-4">
+              <div className="flex items-start gap-3">
+                <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-[#6d434b] dark:text-[#c9a4aa]" />
+                <div>
+                  <h3 className="font-display text-xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+                    Deepgram API key isn’t active on the server yet
+                  </h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#5e655f] dark:text-[#a4aba5]">
+                    Add <span className="font-semibold text-[#1f2421] dark:text-[#eae7e0]">DEEPGRAM_API_KEY</span> in Settings → Secrets, then restart or refresh the app preview so the server loads it. Your key stays private on the server and is never exposed in the browser.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={onRefreshDeepgram}
+                  disabled={deepgramLoading}
+                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-transparent bg-[#254636] px-4 py-2 text-xs font-semibold text-[#f6f4ef] hover:bg-[#1b3529] dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+                >
+                  <RefreshCw className={`h-4 w-4 ${deepgramLoading ? 'animate-spin' : ''}`} />
+                  Check Connection
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleEngineSwitch('browser')}
+                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-4 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
+                >
+                  Use Browser Voices Instead
+                </button>
+              </div>
+            </div>
+          )}
+
+          {deepgramError && (
+            <div className="folio-card rounded-xl border-[#e4c5c5] bg-[#f9eded] p-6 dark:border-[#523232] dark:bg-[#2e1e1e] space-y-3">
+              <p className="text-sm font-semibold text-[#9b3a3a] dark:text-[#e4aaaa]">
+                {deepgramError}
+              </p>
+              <button
+                type="button"
+                onClick={onRefreshDeepgram}
+                className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-[#1f2421] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry
+              </button>
+            </div>
+          )}
+
+          {filteredDeepgramVoices.length > 0 && (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredDeepgramVoices.map((voice) => {
+                const isSelected = preferences.deepgramVoiceId === voice.voice_id;
+                const previewKey = `dg-${voice.voice_id}`;
+                const isPreviewing = previewingId === previewKey;
+                const isLoadingPreview = previewLoadingId === previewKey;
+                const colors = getAvatarColors(`dg-${voice.name}`);
+
+                return (
+                  <div
+                    key={voice.voice_id}
+                    className={`folio-card-sm flex flex-col justify-between rounded-xl p-5 transition-colors ${
+                      isSelected
+                        ? 'border-[#b9cbbd] bg-[#e8eee9] dark:border-[#354b3d] dark:bg-[#1f2b24]'
+                        : 'bg-white dark:bg-[#1c201d]'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#d5cfc4] font-display text-xl font-semibold dark:border-[#353c37]"
+                            style={{ backgroundColor: colors.bg, color: colors.ink }}
+                          >
+                            {voice.name[0]}
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="truncate font-display text-xl font-semibold leading-tight text-[#1f2421] dark:text-[#eae7e0]">
+                              {voice.name}
+                            </h3>
+                            <p className="truncate text-xs font-medium text-[#5e655f] dark:text-[#a4aba5] capitalize">
+                              {voice.gender} · {voice.accent}
+                            </p>
+                          </div>
+                        </div>
+                        {isSelected && (
+                          <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19] shrink-0">
+                            <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="mt-3 text-sm leading-relaxed text-[#4f5650] dark:text-[#b4bbb5]">
+                        {voice.description}
+                      </p>
+                      <p className="mt-2 text-[11px] font-medium text-[#767c76] dark:text-[#8d968f]">
+                        {voice.useCase}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePrefs({
+                            voiceEngine: 'deepgram',
+                            deepgramVoiceId: voice.voice_id,
+                            deepgramVoiceName: voice.name,
+                          })
+                        }
+                        className={`folio-btn flex-1 min-h-[42px] rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer ${
+                          isSelected
+                            ? 'border-transparent bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                            : 'bg-white text-[#1f2421] hover:bg-[#f6f4ef] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530]'
+                        }`}
+                      >
+                        {isSelected ? 'Selected' : 'Use Voice'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => previewDeepgramVoice(voice, false)}
+                        aria-label={isPreviewing ? `Stop ${voice.name} preview` : `Preview ${voice.name}`}
+                        className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-3.5 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
+                      >
+                        {isLoadingPreview ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isPreviewing ? (
+                          <>
+                            <Square className="h-3.5 w-3.5 fill-current" />
+                            Stop
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3.5 w-3.5 fill-current" />
+                            Hear
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {deepgramVoices.length > 0 && filteredDeepgramVoices.length === 0 && (
+            <div className="folio-card-sm rounded-xl bg-white p-6 text-center text-sm font-medium text-[#5e655f] dark:bg-[#1c201d] dark:text-[#a4aba5]">
+              No Deepgram voices match that filter. Try choosing All Accents or All genders.
+            </div>
+          )}
+        </section>
+      ) : isElevenLabsMode ? (
         <section aria-label="ElevenLabs voice library" className="space-y-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <h2 className="font-display text-2xl font-bold text-[#141518] dark:text-white">
+            <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
               1. Choose an ElevenLabs Voice
             </h2>
 
@@ -643,7 +1094,7 @@ export function VoiceAudioStudioView({
                 <div
                   role="tablist"
                   aria-label="Filter ElevenLabs voices by gender"
-                  className="inline-flex rounded-lg border-2 border-[#141518] bg-white p-1 dark:border-[#e7e5df] dark:bg-[#171b22]"
+                  className="inline-flex rounded-lg border border-[#d5cfc4] bg-white p-1 dark:border-[#353c37] dark:bg-[#1c201d]"
                 >
                   {(
                     [
@@ -660,10 +1111,10 @@ export function VoiceAudioStudioView({
                         type="button"
                         aria-selected={active}
                         onClick={() => setElGenderFilter(id)}
-                        className={`rounded-md px-3.5 py-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                        className={`rounded-md px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
                           active
-                            ? 'bg-[#141518] text-white dark:bg-[#fbbf24] dark:text-[#141518]'
-                            : 'text-stone-700 hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-stone-800'
+                            ? 'bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                            : 'text-[#5e655f] hover:bg-[#eeebe4] dark:text-[#a4aba5] dark:hover:bg-[#242926]'
                         }`}
                       >
                         {label}
@@ -676,7 +1127,7 @@ export function VoiceAudioStudioView({
                   value={elAccentFilter}
                   onChange={(e) => setElAccentFilter(e.target.value)}
                   aria-label="Filter ElevenLabs voices by accent"
-                  className="min-h-[42px] rounded-lg border-2 border-[#141518] bg-white px-3 py-2 text-xs font-bold text-[#141518] dark:border-[#e7e5df] dark:bg-[#171b22] dark:text-white cursor-pointer"
+                  className="min-h-[42px] rounded-lg border border-[#d5cfc4] bg-white px-3 py-2 text-xs font-semibold text-[#1f2421] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] cursor-pointer"
                 >
                   {elevenLabsAccents.map((acc) => (
                     <option key={acc} value={acc}>
@@ -690,7 +1141,7 @@ export function VoiceAudioStudioView({
                   onClick={onRefreshElevenLabs}
                   disabled={elevenLabsLoading}
                   aria-label="Refresh ElevenLabs voices"
-                  className="folio-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-bold text-[#141518] dark:bg-[#171b22] dark:text-white cursor-pointer disabled:opacity-60"
+                  className="folio-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-[#1f2421] hover:bg-[#eeebe4] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#242926] cursor-pointer disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${elevenLabsLoading ? 'animate-spin' : ''}`} />
                   Refresh
@@ -700,15 +1151,15 @@ export function VoiceAudioStudioView({
           </div>
 
           {elevenLabsConfigured === false && (
-            <div className="folio-card rounded-xl bg-white p-6 dark:bg-[#171b22] space-y-4">
+            <div className="folio-card rounded-xl bg-white p-6 dark:bg-[#1c201d] space-y-4">
               <div className="flex items-start gap-3">
-                <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-[#d97706]" />
+                <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-[#6d434b] dark:text-[#c9a4aa]" />
                 <div>
-                  <h3 className="font-display text-xl font-bold text-[#141518] dark:text-white">
+                  <h3 className="font-display text-xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
                     ElevenLabs key isn’t active on the server yet
                   </h3>
-                  <p className="mt-1.5 text-sm leading-relaxed text-stone-600 dark:text-stone-300">
-                    Add <span className="font-bold text-[#141518] dark:text-white">ELEVENLABS_API_KEY</span> in Settings → Secrets, then restart or refresh the app preview so the server loads it. Your key stays private on the server and is never exposed in the browser.
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#5e655f] dark:text-[#a4aba5]">
+                    Add <span className="font-semibold text-[#1f2421] dark:text-[#eae7e0]">ELEVENLABS_API_KEY</span> in Settings → Secrets, then restart or refresh the app preview so the server loads it. Your key stays private on the server and is never exposed in the browser.
                   </p>
                 </div>
               </div>
@@ -717,7 +1168,7 @@ export function VoiceAudioStudioView({
                   type="button"
                   onClick={onRefreshElevenLabs}
                   disabled={elevenLabsLoading}
-                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#1d4ed8] px-4 py-2 text-xs font-bold text-white dark:bg-[#fbbf24] dark:text-[#141518] cursor-pointer"
+                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-transparent bg-[#254636] px-4 py-2 text-xs font-semibold text-[#f6f4ef] hover:bg-[#1b3529] dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
                 >
                   <RefreshCw className={`h-4 w-4 ${elevenLabsLoading ? 'animate-spin' : ''}`} />
                   Check Connection
@@ -725,7 +1176,7 @@ export function VoiceAudioStudioView({
                 <button
                   type="button"
                   onClick={() => handleEngineSwitch('browser')}
-                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#fef3c7] px-4 py-2 text-xs font-bold text-[#141518] cursor-pointer"
+                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-4 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                 >
                   Use Browser Voices Instead
                 </button>
@@ -734,22 +1185,22 @@ export function VoiceAudioStudioView({
           )}
 
           {elevenLabsConfigured !== false && elevenLabsLoading && elevenLabsVoices.length === 0 && (
-            <div className="folio-card flex items-center justify-center gap-3 rounded-xl bg-white p-10 text-sm font-bold text-stone-600 dark:bg-[#171b22] dark:text-stone-300">
-              <Loader2 className="h-5 w-5 animate-spin text-[#1d4ed8] dark:text-[#fbbf24]" />
+            <div className="folio-card flex items-center justify-center gap-3 rounded-xl bg-white p-10 text-sm font-semibold text-[#5e655f] dark:bg-[#1c201d] dark:text-[#a4aba5]">
+              <Loader2 className="h-5 w-5 animate-spin text-[#254636] dark:text-[#b8cfc0]" />
               Loading your ElevenLabs voices...
             </div>
           )}
 
           {elevenLabsConfigured !== false && elevenLabsError && (
-            <div className="folio-card rounded-xl bg-[#fee2e2] p-6 dark:bg-[#3a1616] space-y-3">
-              <p className="text-sm font-bold text-[#991b1b] dark:text-[#fecaca]">
+            <div className="folio-card rounded-xl border-[#e4c5c5] bg-[#f9eded] p-6 dark:border-[#523232] dark:bg-[#2e1e1e] space-y-3">
+              <p className="text-sm font-semibold text-[#9b3a3a] dark:text-[#e4aaaa]">
                 {elevenLabsError}
               </p>
               <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
                   onClick={onRefreshElevenLabs}
-                  className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#141518] cursor-pointer"
+                  className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-[#1f2421] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   Retry
@@ -757,7 +1208,7 @@ export function VoiceAudioStudioView({
                 <button
                   type="button"
                   onClick={() => handleEngineSwitch('browser')}
-                  className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#fef3c7] px-4 py-2 text-xs font-bold text-[#141518] cursor-pointer"
+                  className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-4 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                 >
                   Switch to Browser Voices
                 </button>
@@ -791,36 +1242,36 @@ export function VoiceAudioStudioView({
                     key={voice.voice_id}
                     className={`folio-card-sm flex flex-col justify-between rounded-xl p-5 transition-colors ${
                       isSelected
-                        ? 'bg-[#dbeafe] dark:bg-[#1e2d4a]'
-                        : 'bg-white dark:bg-[#171b22]'
+                        ? 'border-[#b9cbbd] bg-[#e8eee9] dark:border-[#354b3d] dark:bg-[#1f2b24]'
+                        : 'bg-white dark:bg-[#1c201d]'
                     }`}
                   >
                     <div>
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <div
-                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 border-[#141518] font-display text-xl font-bold dark:border-[#f3f2ed]"
+                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#d5cfc4] font-display text-xl font-semibold dark:border-[#353c37]"
                             style={{ backgroundColor: colors.bg, color: colors.ink }}
                           >
                             {voice.name[0]}
                           </div>
                           <div className="min-w-0">
-                            <h3 className="truncate font-display text-xl font-bold leading-tight text-[#141518] dark:text-white">
+                            <h3 className="truncate font-display text-xl font-semibold leading-tight text-[#1f2421] dark:text-[#eae7e0]">
                               {voice.name}
                             </h3>
-                            <p className="truncate text-xs font-bold text-stone-700 dark:text-stone-300">
+                            <p className="truncate text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
                               {meta}
                             </p>
                           </div>
                         </div>
                         {isSelected && (
-                          <span className="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#141518] bg-[#f59e0b] text-[#141518] shrink-0">
-                            <Check className="h-4 w-4" strokeWidth={3} />
+                          <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19] shrink-0">
+                            <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
                           </span>
                         )}
                       </div>
 
-                      <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-stone-700 dark:text-stone-300">
+                      <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-[#4f5650] dark:text-[#b4bbb5]">
                         {desc}
                       </p>
                     </div>
@@ -835,10 +1286,10 @@ export function VoiceAudioStudioView({
                             elevenLabsVoiceName: voice.name,
                           })
                         }
-                        className={`folio-btn flex-1 min-h-[42px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
+                        className={`folio-btn flex-1 min-h-[42px] rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer ${
                           isSelected
-                            ? 'bg-[#141518] text-white dark:bg-[#fbbf24] dark:text-[#141518]'
-                            : 'bg-white text-[#141518] hover:bg-stone-100 dark:bg-[#232934] dark:text-white'
+                            ? 'border-transparent bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                            : 'bg-white text-[#1f2421] hover:bg-[#f6f4ef] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530]'
                         }`}
                       >
                         {isSelected ? 'Selected' : 'Use Voice'}
@@ -847,7 +1298,7 @@ export function VoiceAudioStudioView({
                         type="button"
                         onClick={() => previewElevenLabsVoice(voice, false)}
                         aria-label={isPreviewing ? `Stop ${voice.name} preview` : `Preview ${voice.name}`}
-                        className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#fef3c7] px-3.5 py-2 text-xs font-bold text-[#141518] hover:bg-[#fde68a] cursor-pointer"
+                        className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-3.5 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                       >
                         {isLoadingPreview ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -875,7 +1326,7 @@ export function VoiceAudioStudioView({
             !elevenLabsError &&
             elevenLabsVoices.length > 0 &&
             filteredElevenLabsVoices.length === 0 && (
-              <div className="folio-card-sm rounded-xl bg-white p-6 text-center text-sm font-semibold text-stone-600 dark:bg-[#171b22] dark:text-stone-300">
+              <div className="folio-card-sm rounded-xl bg-white p-6 text-center text-sm font-medium text-[#5e655f] dark:bg-[#1c201d] dark:text-[#a4aba5]">
                 No ElevenLabs voices match that filter. Try choosing All Accents or All genders.
               </div>
             )}
@@ -883,7 +1334,7 @@ export function VoiceAudioStudioView({
       ) : (
         <section aria-label="Browser voice library" className="space-y-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <h2 className="font-display text-2xl font-bold text-[#141518] dark:text-white">
+            <h2 className="font-display text-2xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
               1. Choose a Browser Voice
             </h2>
 
@@ -892,7 +1343,7 @@ export function VoiceAudioStudioView({
               <div
                 role="tablist"
                 aria-label="Filter by gender"
-                className="inline-flex rounded-lg border-2 border-[#141518] bg-white p-1 dark:border-[#e7e5df] dark:bg-[#171b22]"
+                className="inline-flex rounded-lg border border-[#d5cfc4] bg-white p-1 dark:border-[#353c37] dark:bg-[#1c201d]"
               >
                 {(
                   [
@@ -909,10 +1360,10 @@ export function VoiceAudioStudioView({
                       type="button"
                       aria-selected={active}
                       onClick={() => setGenderFilter(id)}
-                      className={`rounded-md px-3.5 py-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                      className={`rounded-md px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
                         active
-                          ? 'bg-[#141518] text-white dark:bg-[#fbbf24] dark:text-[#141518]'
-                          : 'text-stone-700 hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-stone-800'
+                          ? 'bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                          : 'text-[#5e655f] hover:bg-[#eeebe4] dark:text-[#a4aba5] dark:hover:bg-[#242926]'
                       }`}
                     >
                       {label}
@@ -925,7 +1376,7 @@ export function VoiceAudioStudioView({
                 value={accentFilter}
                 onChange={(e) => setAccentFilter(e.target.value as 'All' | VoiceAccent)}
                 aria-label="Filter by accent"
-                className="min-h-[42px] rounded-lg border-2 border-[#141518] bg-white px-3 py-2 text-xs font-bold text-[#141518] dark:border-[#e7e5df] dark:bg-[#171b22] dark:text-white cursor-pointer"
+                className="min-h-[42px] rounded-lg border border-[#d5cfc4] bg-white px-3 py-2 text-xs font-semibold text-[#1f2421] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] cursor-pointer"
               >
                 {ALL_ACCENTS.map((acc) => (
                   <option key={acc} value={acc}>
@@ -947,15 +1398,15 @@ export function VoiceAudioStudioView({
                   key={profile.id}
                   className={`folio-card-sm flex flex-col justify-between rounded-xl p-5 transition-colors ${
                     isSelected
-                      ? 'bg-[#dbeafe] dark:bg-[#1e2d4a]'
-                      : 'bg-white dark:bg-[#171b22]'
+                      ? 'border-[#b9cbbd] bg-[#e8eee9] dark:border-[#354b3d] dark:bg-[#1f2b24]'
+                      : 'bg-white dark:bg-[#1c201d]'
                   }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3">
                         <div
-                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 border-[#141518] font-display text-xl font-bold dark:border-[#f3f2ed]"
+                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#d5cfc4] font-display text-xl font-semibold dark:border-[#353c37]"
                           style={{
                             backgroundColor: profile.avatarBg,
                             color: profile.avatarInk,
@@ -964,28 +1415,28 @@ export function VoiceAudioStudioView({
                           {profile.name[0]}
                         </div>
                         <div>
-                          <h3 className="font-display text-xl font-bold leading-tight text-[#141518] dark:text-white">
+                          <h3 className="font-display text-xl font-semibold leading-tight text-[#1f2421] dark:text-[#eae7e0]">
                             {profile.name}
                           </h3>
-                          <p className="text-xs font-bold text-stone-700 dark:text-stone-300 capitalize">
+                          <p className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5] capitalize">
                             {profile.gender} · {profile.accent}
                           </p>
                         </div>
                       </div>
 
                       {isSelected && (
-                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#141518] bg-[#f59e0b] text-[#141518] shrink-0">
-                          <Check className="h-4 w-4" strokeWidth={3} />
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19] shrink-0">
+                          <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
                         </span>
                       )}
                     </div>
 
-                    <p className="mt-3 text-sm leading-relaxed text-stone-700 dark:text-stone-300">
+                    <p className="mt-3 text-sm leading-relaxed text-[#4f5650] dark:text-[#b4bbb5]">
                       {profile.description}
                     </p>
 
                     {matched && (
-                      <p className="mt-2.5 truncate text-[11px] font-semibold text-stone-500 dark:text-stone-400">
+                      <p className="mt-2.5 truncate text-[11px] font-medium text-[#767c76] dark:text-[#8d968f]">
                         Device match: {matched.name}
                       </p>
                     )}
@@ -995,10 +1446,10 @@ export function VoiceAudioStudioView({
                     <button
                       type="button"
                       onClick={() => onApplyProfile(profile)}
-                      className={`folio-btn flex-1 min-h-[42px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
+                      className={`folio-btn flex-1 min-h-[42px] rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer ${
                         isSelected
-                          ? 'bg-[#141518] text-white dark:bg-[#fbbf24] dark:text-[#141518]'
-                          : 'bg-white text-[#141518] hover:bg-stone-100 dark:bg-[#232934] dark:text-white'
+                          ? 'border-transparent bg-[#254636] text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                          : 'bg-white text-[#1f2421] hover:bg-[#f6f4ef] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530]'
                       }`}
                     >
                       {isSelected ? 'Selected' : 'Use Voice'}
@@ -1007,7 +1458,7 @@ export function VoiceAudioStudioView({
                       type="button"
                       onClick={() => previewBrowserVoice(profile, false)}
                       aria-label={isPreviewing ? `Stop ${profile.name} preview` : `Preview ${profile.name}`}
-                      className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#fef3c7] px-3.5 py-2 text-xs font-bold text-[#141518] hover:bg-[#fde68a] cursor-pointer"
+                      className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border-[#dfcbd0] bg-[#f4ecee] px-3.5 py-2 text-xs font-semibold text-[#6d434b] hover:bg-[#ebdee2] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer"
                     >
                       {isPreviewing ? (
                         <>
@@ -1029,18 +1480,18 @@ export function VoiceAudioStudioView({
 
           {/* Optional direct OS voice override */}
           {rawVoices.length > 0 && (
-            <div className="folio-card-sm rounded-xl bg-white p-5 dark:bg-[#171b22]">
+            <div className="folio-card-sm rounded-xl bg-white p-5 dark:bg-[#1c201d]">
               <label className="block">
-                <span className="text-sm font-bold text-[#141518] dark:text-white">
+                <span className="text-sm font-semibold text-[#1f2421] dark:text-[#eae7e0]">
                   Manual Browser Voice Override (Optional)
                 </span>
-                <p className="mt-0.5 text-xs text-stone-600 dark:text-stone-400">
+                <p className="mt-0.5 text-xs text-[#767c76] dark:text-[#8d968f]">
                   Choose any specific voice installed on your phone or computer — Natural, Neural, Enhanced, and Siri voices sound the most human.
                 </p>
                 <select
                   value={preferences.voiceURI}
                   onChange={(e) => onUpdatePrefs({ voiceURI: e.target.value })}
-                  className="mt-3 w-full rounded-lg border-2 border-[#141518] bg-[#faf9f5] px-3.5 py-2.5 text-sm font-semibold text-[#141518] dark:border-[#e7e5df] dark:bg-[#0f1116] dark:text-white cursor-pointer"
+                  className="mt-3 w-full rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-3.5 py-2.5 text-sm font-medium text-[#1f2421] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
                 >
                   <option value="">
                     Auto-match best voice for {activeProfile.name} ({activeProfile.gender}, {activeProfile.accent})
@@ -1062,14 +1513,24 @@ export function VoiceAudioStudioView({
         {/* Human Cadence / ElevenLabs Tuning Editor */}
         <section
           aria-label="Voice tuning editor"
-          className="folio-card rounded-xl bg-white p-6 dark:bg-[#171b22] space-y-5"
+          className="folio-card rounded-xl bg-white p-6 dark:bg-[#1c201d] space-y-5"
         >
-          <div className="flex items-center gap-2.5 border-b-2 border-[#141518] pb-3 dark:border-[#e7e5df]">
-            <Sliders className="h-5 w-5 text-[#1d4ed8] dark:text-[#60a5fa]" />
-            <h2 className="font-display text-xl font-bold text-[#141518] dark:text-white">
-              {isElevenLabsMode ? '2. ElevenLabs Voice Tuning' : '2. Human Cadence Editor'}
+          <div className="flex items-center gap-2.5 border-b border-[#e0dbd1] pb-3 dark:border-[#2c322e]">
+            <Sliders className="h-5 w-5 text-[#254636] dark:text-[#b8cfc0]" />
+            <h2 className="font-display text-xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+              {isDeepgramMode
+                ? '2. Deepgram Pacing & Volume'
+                : isElevenLabsMode
+                ? '2. ElevenLabs Voice Tuning'
+                : '2. Human Cadence Editor'}
             </h2>
           </div>
+
+          {isDeepgramMode && (
+            <p className="rounded-lg border border-[#c7d6ca] bg-[#e8eee9] px-3.5 py-2.5 text-xs font-medium text-[#254636] dark:border-[#354b3d] dark:bg-[#1f2b24] dark:text-[#b8cfc0]">
+              Deepgram Aura adjusts speaking speed instantly inside the player without re-generating audio.
+            </p>
+          )}
 
           {isElevenLabsMode && (
             <>
@@ -1081,14 +1542,14 @@ export function VoiceAudioStudioView({
                       key={model.id}
                       type="button"
                       onClick={() => onUpdatePrefs({ elevenLabsModelId: model.id })}
-                      className={`rounded-lg border-2 border-[#141518] px-3 py-2.5 text-left transition-colors cursor-pointer dark:border-[#e7e5df] ${
+                      className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#1d4ed8] text-white dark:bg-[#fbbf24] dark:text-[#141518]'
-                          : 'bg-[#faf9f5] text-[#141518] hover:bg-stone-200 dark:bg-[#0f1116] dark:text-stone-200 dark:hover:bg-stone-800'
+                          ? 'border-[#254636] bg-[#254636] text-[#f6f4ef] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                          : 'border-[#d5cfc4] bg-[#f6f4ef] text-[#1f2421] hover:bg-[#eeebe4] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#222723]'
                       }`}
                     >
-                      <p className="text-xs font-bold">{model.label}</p>
-                      <p className="mt-0.5 text-[11px] opacity-85">{model.note}</p>
+                      <p className="text-xs font-semibold">{model.label}</p>
+                      <p className="mt-0.5 text-[11px] opacity-80">{model.note}</p>
                     </button>
                   );
                 })}
@@ -1136,7 +1597,7 @@ export function VoiceAudioStudioView({
             onChange={(v) => onUpdatePrefs({ playbackRate: v })}
           />
 
-          {!isElevenLabsMode && (
+          {!isElevenLabsMode && !isDeepgramMode && (
             <SliderRow
               label="Voice Pitch (Deeper / Brighter)"
               valueLabel={preferences.voicePitch.toFixed(2)}
@@ -1177,7 +1638,7 @@ export function VoiceAudioStudioView({
                 })
               }
               aria-label={preferences.audioVolume > 0 ? 'Mute volume' : 'Unmute volume'}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border-2 border-[#141518] bg-[#faf9f5] text-[#141518] dark:border-[#e7e5df] dark:bg-[#0f1116] dark:text-white cursor-pointer"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] text-[#1f2421] hover:bg-[#eeebe4] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#222723] cursor-pointer transition-colors"
             >
               {preferences.audioVolume === 0 ? (
                 <VolumeX className="h-4 w-4" />
@@ -1202,16 +1663,16 @@ export function VoiceAudioStudioView({
         {/* Audio EQ & Ambient Soundscape Editor */}
         <section
           aria-label="Audio equalizer and ambient mixer"
-          className="folio-card rounded-xl bg-white p-6 dark:bg-[#171b22] space-y-5"
+          className="folio-card rounded-xl bg-white p-6 dark:bg-[#1c201d] space-y-5"
         >
-          <div className="flex items-center gap-2.5 border-b-2 border-[#141518] pb-3 dark:border-[#e7e5df]">
-            <Volume2 className="h-5 w-5 text-[#1d4ed8] dark:text-[#60a5fa]" />
-            <h2 className="font-display text-xl font-bold text-[#141518] dark:text-white">
+          <div className="flex items-center gap-2.5 border-b border-[#e0dbd1] pb-3 dark:border-[#2c322e]">
+            <Volume2 className="h-5 w-5 text-[#254636] dark:text-[#b8cfc0]" />
+            <h2 className="font-display text-xl font-semibold text-[#1f2421] dark:text-[#eae7e0]">
               3. Audio EQ &amp; Ambience
             </h2>
           </div>
 
-          <p className="text-xs font-medium text-stone-600 dark:text-stone-400">
+          <p className="text-xs font-medium text-[#767c76] dark:text-[#8d968f]">
             Tone presets are saved with your profile. Book narration plays directly through native HTML5 audio so locked-screen and background playback stay uninterrupted on mobile.
           </p>
 
@@ -1229,14 +1690,14 @@ export function VoiceAudioStudioView({
                       eq: { ...preset.eq },
                     })
                   }
-                  className={`rounded-lg border-2 border-[#141518] px-3 py-2 text-left transition-colors cursor-pointer dark:border-[#e7e5df] ${
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#1d4ed8] text-white dark:bg-[#fbbf24] dark:text-[#141518]'
-                      : 'bg-[#faf9f5] text-[#141518] hover:bg-stone-200 dark:bg-[#0f1116] dark:text-stone-200 dark:hover:bg-stone-800'
+                      ? 'border-[#254636] bg-[#254636] text-[#f6f4ef] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                      : 'border-[#d5cfc4] bg-[#f6f4ef] text-[#1f2421] hover:bg-[#eeebe4] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#222723]'
                   }`}
                 >
-                  <p className="text-xs font-bold">{preset.label}</p>
-                  <p className="mt-0.5 text-[11px] opacity-85 line-clamp-1">
+                  <p className="text-xs font-semibold">{preset.label}</p>
+                  <p className="mt-0.5 text-[11px] opacity-80 line-clamp-1">
                     {preset.description}
                   </p>
                 </button>
@@ -1274,12 +1735,12 @@ export function VoiceAudioStudioView({
             onChange={(v) => updateEq({ trebleGain: v })}
           />
 
-          <label className="flex items-center justify-between gap-3 rounded-lg border-2 border-[#141518] bg-[#faf9f5] px-4 py-3 cursor-pointer dark:border-[#e7e5df] dark:bg-[#0f1116]">
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-4 py-3 cursor-pointer dark:border-[#353c37] dark:bg-[#141715]">
             <div>
-              <p className="text-xs font-bold text-[#141518] dark:text-white">
+              <p className="text-xs font-semibold text-[#1f2421] dark:text-[#eae7e0]">
                 Vocal Leveler &amp; Boost
               </p>
-              <p className="text-[11px] text-stone-600 dark:text-stone-400">
+              <p className="text-[11px] text-[#767c76] dark:text-[#8d968f]">
                 Evens out quiet and loud moments automatically
               </p>
             </div>
@@ -1287,13 +1748,13 @@ export function VoiceAudioStudioView({
               type="checkbox"
               checked={preferences.eq.voiceBoost}
               onChange={(e) => updateEq({ voiceBoost: e.target.checked })}
-              className="h-5 w-5 accent-[#1d4ed8] cursor-pointer"
+              className="h-5 w-5 accent-[#254636] dark:accent-[#b8cfc0] cursor-pointer"
             />
           </label>
 
           {/* Ambient Bed */}
           <div className="pt-2">
-            <p className="text-xs font-bold text-[#141518] dark:text-white mb-2">
+            <p className="text-xs font-semibold text-[#1f2421] dark:text-[#eae7e0] mb-2">
               Background Ambience
             </p>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -1304,10 +1765,10 @@ export function VoiceAudioStudioView({
                     key={opt.id}
                     type="button"
                     onClick={() => onUpdatePrefs({ ambientSound: opt.id })}
-                    className={`rounded-lg border-2 border-[#141518] px-2.5 py-2 text-center text-xs font-bold cursor-pointer dark:border-[#e7e5df] ${
+                    className={`rounded-lg border px-2.5 py-2 text-center text-xs font-semibold cursor-pointer transition-colors ${
                       active
-                        ? 'bg-[#f59e0b] text-[#141518]'
-                        : 'bg-[#faf9f5] text-[#141518] hover:bg-stone-200 dark:bg-[#0f1116] dark:text-stone-200'
+                        ? 'border-[#254636] bg-[#254636] text-[#f6f4ef] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                        : 'border-[#d5cfc4] bg-[#f6f4ef] text-[#1f2421] hover:bg-[#eeebe4] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#222723]'
                     }`}
                   >
                     {opt.label}
@@ -1333,23 +1794,23 @@ export function VoiceAudioStudioView({
       </div>
 
       {/* SECTION 3: CUSTOM PREVIEW LINE */}
-      <section className="folio-card rounded-xl bg-white p-6 dark:bg-[#171b22]">
+      <section className="folio-card rounded-xl bg-white p-6 dark:bg-[#1c201d]">
         <label className="block">
-          <span className="font-display text-lg font-bold text-[#141518] dark:text-white">
+          <span className="font-display text-lg font-semibold text-[#1f2421] dark:text-[#eae7e0]">
             Custom Voice Test Script
           </span>
           <textarea
             rows={2}
             value={sampleText}
             onChange={(e) => setSampleText(e.target.value)}
-            className="mt-2.5 w-full resize-y rounded-lg border-2 border-[#141518] bg-[#faf9f5] px-4 py-3 text-sm leading-relaxed text-[#141518] focus:outline-none dark:border-[#e7e5df] dark:bg-[#0f1116] dark:text-white"
+            className="mt-2.5 w-full resize-y rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-4 py-3 text-sm leading-relaxed text-[#1f2421] focus:outline-none dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
           />
         </label>
         <div className="mt-3 flex justify-end">
           <button
             type="button"
             onClick={handleTestMix}
-            className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#1d4ed8] px-5 py-2 text-xs font-bold text-white dark:bg-[#fbbf24] dark:text-[#141518] cursor-pointer"
+            className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-transparent bg-[#254636] px-5 py-2 text-xs font-semibold text-[#f6f4ef] hover:bg-[#1b3529] dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
           >
             {isTestingActive ? (
               <>
@@ -1364,7 +1825,11 @@ export function VoiceAudioStudioView({
               <>
                 <Play className="h-3.5 w-3.5 fill-current" />
                 Read This Line with{' '}
-                {isElevenLabsMode
+                {isDeepgramMode
+                  ? activeDeepgramVoice?.name ||
+                    preferences.deepgramVoiceName ||
+                    'Deepgram'
+                  : isElevenLabsMode
                   ? activeElevenLabsVoice?.name ||
                     preferences.elevenLabsVoiceName ||
                     'ElevenLabs'
@@ -1400,16 +1865,16 @@ function SliderRow({
   const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
   return (
     <div>
-      <div className="flex items-center justify-between gap-2 text-xs font-bold">
-        <span className="text-[#141518] dark:text-stone-200">{label}</span>
-        <span className="text-[#1d4ed8] dark:text-[#fbbf24] tabular-nums">
+      <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+        <span className="text-[#1f2421] dark:text-[#eae7e0]">{label}</span>
+        <span className="text-[#254636] dark:text-[#b8cfc0] tabular-nums">
           {valueLabel}
         </span>
       </div>
       <div className="relative mt-1 flex items-center h-7">
-        <div className="pointer-events-none h-2.5 w-full overflow-hidden rounded-full border-2 border-[#141518] bg-stone-200 dark:border-[#e7e5df] dark:bg-stone-800">
+        <div className="pointer-events-none h-2 w-full overflow-hidden rounded-full border border-[#d5cfc4] bg-[#e8e3d9] dark:border-[#353c37] dark:bg-[#2a302c]">
           <div
-            className="h-full bg-[#1d4ed8] dark:bg-[#60a5fa]"
+            className="h-full bg-[#254636] dark:bg-[#b8cfc0]"
             style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
           />
         </div>

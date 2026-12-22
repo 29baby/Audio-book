@@ -17,6 +17,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   elevenLabsStability: 0.5,
   elevenLabsSimilarity: 0.75,
   elevenLabsStyle: 0.1,
+  deepgramVoiceId: 'aura-2-draco-en',
+  deepgramVoiceName: 'Draco',
   playbackRate: 0.98,
   voicePitch: VOICE_PROFILES[0].defaultPitch,
   voiceProfileId: VOICE_PROFILES[0].id,

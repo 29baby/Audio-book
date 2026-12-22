@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { BookOpen, FileText, Headphones, Link2 } from 'lucide-react';
 import type { Audiobook } from '../types/audiobook';
+import { buildCoverProxyUrl, pickAbstractCoverForBook } from '../utils/coverArt';
 
 interface CoverArtProps {
   book: Audiobook;
@@ -14,6 +16,21 @@ export function CoverArt({
   aspectClass = 'aspect-[3/4]',
   showTitleOnFallback = true,
 }: CoverArtProps) {
+  const abstractCover = pickAbstractCoverForBook(book);
+  const rawOriginal = book.coverUrl?.trim() || '';
+  const isRemoteHttp = /^https?:\/\//i.test(rawOriginal);
+
+  // stage: 'direct' -> try original URL directly; 'proxy' -> retry via /api/cover-proxy; 'abstract' -> classy pink/dark-green art
+  const [stage, setStage] = useState<'direct' | 'proxy' | 'abstract'>(
+    rawOriginal ? 'direct' : 'abstract'
+  );
+  const [abstractImgFailed, setAbstractImgFailed] = useState(false);
+
+  useEffect(() => {
+    setStage(rawOriginal ? 'direct' : 'abstract');
+    setAbstractImgFailed(false);
+  }, [book.id, rawOriginal]);
+
   const Icon =
     book.importFormat === 'audio'
       ? Headphones
@@ -34,39 +51,78 @@ export function CoverArt({
       ? 'LINK'
       : 'AUDIO';
 
+  const originalSrc =
+    stage === 'direct'
+      ? rawOriginal
+      : stage === 'proxy' && isRemoteHttp
+      ? buildCoverProxyUrl(rawOriginal)
+      : '';
+
+  const showOriginal = Boolean(originalSrc) && stage !== 'abstract';
+
   return (
     <div
       className={`relative overflow-hidden ${aspectClass} ${className}`}
       style={{
-        background: `linear-gradient(155deg, ${book.coverGradient[0]} 0%, ${book.coverGradient[1]} 100%)`,
+        background: `linear-gradient(155deg, ${abstractCover.gradient[0]} 0%, ${abstractCover.gradient[1]} 100%)`,
       }}
     >
-      <div className="flex h-full w-full flex-col justify-between p-4 text-white">
-        <div className="flex items-center justify-between gap-2">
-          {showTitleOnFallback ? (
-            <span className="rounded border border-white/50 bg-black/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wider">
-              {formatLabel}
-            </span>
-          ) : (
-            <span />
+      {showOriginal ? (
+        <img
+          src={originalSrc}
+          alt={`Cover art for ${book.title}`}
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (stage === 'direct' && isRemoteHttp) {
+              setStage('proxy');
+            } else {
+              setStage('abstract');
+            }
+          }}
+          className="h-full w-full object-cover object-center"
+        />
+      ) : (
+        <>
+          {!abstractImgFailed && (
+            <img
+              src={abstractCover.src}
+              alt={`${book.title} abstract cover`}
+              referrerPolicy="no-referrer"
+              onError={() => setAbstractImgFailed(true)}
+              className={`h-full w-full object-cover object-center ${abstractCover.zoomClass}`}
+            />
           )}
-          <Icon className="h-4 w-4 shrink-0 opacity-90" aria-hidden="true" />
-        </div>
 
-        {showTitleOnFallback && (
-          <div>
-            <p className="font-display text-lg font-bold leading-snug text-white line-clamp-3">
-              {book.title}
-            </p>
-            <p
-              className="mt-1.5 text-xs font-semibold truncate opacity-95"
-              style={{ color: book.coverAccent }}
-            >
-              {book.author}
-            </p>
-          </div>
-        )}
-      </div>
+          {showTitleOnFallback && (
+            <>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0b2319]/90 via-[#0b2319]/35 to-[#0b2319]/25"
+              />
+              <div className="relative z-10 flex h-full w-full flex-col justify-between p-4 text-white">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold tracking-widest text-[#fce7f3] uppercase">
+                    {formatLabel}
+                  </span>
+                  <Icon className="h-4 w-4 shrink-0 text-[#fce7f3]" aria-hidden="true" />
+                </div>
+
+                <div>
+                  <p className="font-display text-lg font-bold leading-snug text-white line-clamp-3">
+                    {book.title}
+                  </p>
+                  <p
+                    className="mt-1.5 text-xs font-semibold truncate"
+                    style={{ color: abstractCover.accent }}
+                  >
+                    {book.author}
+                  </p>
+                </div>
+              </div>
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }

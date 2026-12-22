@@ -8,6 +8,7 @@ import {
   mergeBrokenParagraphs,
   normalizeSpeechText,
 } from '../utils/textAndTime';
+import { blobToCompactCoverDataUrl } from '../utils/audioCover';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -19,6 +20,7 @@ export interface ParsedDocument {
   totalDurationSeconds: number;
   totalWords: number;
   sourceUrl?: string;
+  coverUrl?: string;
 }
 
 const TARGET_WORDS_PER_CHAPTER = 2600;
@@ -212,17 +214,65 @@ export async function parseEpubBuffer(
   const title = getMetaText('title') || extractTitleFromFilename(fileName);
   const author = getMetaText('creator') || 'Unknown Author';
 
-  const manifestMap = new Map<string, { href: string; mediaType: string }>();
+  const manifestMap = new Map<string, { href: string; mediaType: string; properties: string }>();
   Array.from(opfDoc.getElementsByTagName('*'))
     .filter((el) => el.localName === 'item')
     .forEach((item) => {
       const id = item.getAttribute('id');
       const href = item.getAttribute('href');
       const mediaType = item.getAttribute('media-type') ?? '';
+      const properties = item.getAttribute('properties') ?? '';
       if (id && href) {
-        manifestMap.set(id, { href, mediaType });
+        manifestMap.set(id, { href, mediaType, properties });
       }
     });
+
+  // Extract original EPUB cover image (EPUB 3 properties="cover-image" -> EPUB 2 meta cover -> id/href match)
+  let coverUrl: string | undefined;
+  try {
+    let coverHref = '';
+    let coverMime = '';
+    for (const item of manifestMap.values()) {
+      if (item.properties.split(/\s+/).includes('cover-image') && item.mediaType.startsWith('image/')) {
+        coverHref = item.href;
+        coverMime = item.mediaType;
+        break;
+      }
+    }
+    if (!coverHref) {
+      const metaCoverEl = Array.from(opfDoc.getElementsByTagName('*')).find(
+        (el) => el.localName === 'meta' && el.getAttribute('name')?.toLowerCase() === 'cover'
+      );
+      const coverId = metaCoverEl?.getAttribute('content');
+      if (coverId) {
+        const match = manifestMap.get(coverId);
+        if (match && match.mediaType.startsWith('image/')) {
+          coverHref = match.href;
+          coverMime = match.mediaType;
+        }
+      }
+    }
+    if (!coverHref) {
+      for (const [id, item] of manifestMap.entries()) {
+        if (item.mediaType.startsWith('image/') && /cover/i.test(`${id} ${item.href}`)) {
+          coverHref = item.href;
+          coverMime = item.mediaType;
+          break;
+        }
+      }
+    }
+    if (coverHref) {
+      const coverPath = resolveRelativePath(opfDir, decodeURIComponent(coverHref));
+      const coverEntry = zip.file(coverPath) ?? zip.file(resolveRelativePath(opfDir, coverHref));
+      if (coverEntry) {
+        const rawBytes = await coverEntry.async('arraybuffer');
+        const blob = new Blob([rawBytes], { type: coverMime || 'image/jpeg' });
+        coverUrl = await blobToCompactCoverDataUrl(blob);
+      }
+    }
+  } catch {
+    // Gracefully fall back to abstract cover art
+  }
 
   const spineIds = Array.from(opfDoc.getElementsByTagName('*'))
     .filter((el) => el.localName === 'itemref')
@@ -267,6 +317,7 @@ export async function parseEpubBuffer(
     chapters,
     totalDurationSeconds,
     totalWords,
+    coverUrl,
   };
 }
 
@@ -289,6 +340,29 @@ export async function parsePdfBuffer(
     if (typeof info?.Author === 'string') metaAuthor = info.Author.trim();
   } catch {
     // Optional metadata
+  }
+
+  // Render PDF page 1 as original cover thumbnail
+  let coverUrl: string | undefined;
+  if (typeof document !== 'undefined' && pdf.numPages >= 1) {
+    try {
+      const firstPage = await pdf.getPage(1);
+      const baseViewport = firstPage.getViewport({ scale: 1 });
+      const scale = Math.min(1.5, 420 / Math.max(1, baseViewport.width));
+      const viewport = firstPage.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await firstPage.render({ canvas, canvasContext: ctx, viewport }).promise;
+        coverUrl = canvas.toDataURL('image/jpeg', 0.76);
+      }
+    } catch {
+      // Gracefully fall back to abstract cover art
+    }
   }
 
   const paragraphs: string[] = [];
@@ -391,6 +465,7 @@ export async function parsePdfBuffer(
     chapters,
     totalDurationSeconds,
     totalWords,
+    coverUrl,
   };
 }
 
@@ -525,6 +600,7 @@ export async function parseDocumentFromUrl(
     title?: string;
     author?: string;
     url?: string;
+    coverImage?: string;
     paragraphs?: string[];
   };
 
@@ -551,6 +627,7 @@ export async function parseDocumentFromUrl(
       totalDurationSeconds,
       totalWords,
       sourceUrl: payload.url || finalUrl,
+      coverUrl: payload.coverImage?.trim() || undefined,
     },
   };
 }

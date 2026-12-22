@@ -13,8 +13,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.98,
     sentencePauseMs: 260,
     paragraphPauseMs: 680,
-    avatarBg: '#DBEAFE',
-    avatarInk: '#1E3A8A',
+    avatarBg: '#E4EBE5',
+    avatarInk: '#254636',
   },
   {
     id: 'eleanor-gb',
@@ -27,8 +27,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.96,
     sentencePauseMs: 300,
     paragraphPauseMs: 740,
-    avatarBg: '#FEF3C7',
-    avatarInk: '#92400E',
+    avatarBg: '#EFEAE0',
+    avatarInk: '#4A4338',
   },
   {
     id: 'meera-in',
@@ -41,8 +41,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.97,
     sentencePauseMs: 260,
     paragraphPauseMs: 650,
-    avatarBg: '#FCE7F3',
-    avatarInk: '#9D174D',
+    avatarBg: '#F1E6E8',
+    avatarInk: '#6D434B',
   },
   {
     id: 'sienna-au',
@@ -55,8 +55,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 1.0,
     sentencePauseMs: 240,
     paragraphPauseMs: 620,
-    avatarBg: '#D1FAE5',
-    avatarInk: '#065F46',
+    avatarBg: '#E1E9E4',
+    avatarInk: '#1F3B2E',
   },
   {
     id: 'aoife-ie',
@@ -69,8 +69,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.94,
     sentencePauseMs: 320,
     paragraphPauseMs: 800,
-    avatarBg: '#E0E7FF',
-    avatarInk: '#3730A3',
+    avatarBg: '#EBE6E2',
+    avatarInk: '#4C4246',
   },
 
   // MALE VOICES
@@ -85,8 +85,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.96,
     sentencePauseMs: 280,
     paragraphPauseMs: 720,
-    avatarBg: '#1D4ED8',
-    avatarInk: '#FFFFFF',
+    avatarBg: '#254636',
+    avatarInk: '#F6F4EF',
   },
   {
     id: 'arthur-gb',
@@ -99,8 +99,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.94,
     sentencePauseMs: 320,
     paragraphPauseMs: 780,
-    avatarBg: '#141518',
-    avatarInk: '#FBBF24',
+    avatarBg: '#2B312D',
+    avatarInk: '#E8E3D9',
   },
   {
     id: 'rohan-in',
@@ -113,8 +113,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.97,
     sentencePauseMs: 270,
     paragraphPauseMs: 680,
-    avatarBg: '#B45309',
-    avatarInk: '#FFFFFF',
+    avatarBg: '#6B5A4E',
+    avatarInk: '#F6F4EF',
   },
   {
     id: 'callum-sc',
@@ -127,8 +127,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 0.93,
     sentencePauseMs: 310,
     paragraphPauseMs: 760,
-    avatarBg: '#0F766E',
-    avatarInk: '#FFFFFF',
+    avatarBg: '#3A5448',
+    avatarInk: '#F6F4EF',
   },
   {
     id: 'liam-au',
@@ -141,8 +141,8 @@ export const VOICE_PROFILES: VoiceProfile[] = [
     defaultRate: 1.0,
     sentencePauseMs: 230,
     paragraphPauseMs: 600,
-    avatarBg: '#4338CA',
-    avatarInk: '#FFFFFF',
+    avatarBg: '#5C4A4F',
+    avatarInk: '#F6F4EF',
   },
 ];
 
