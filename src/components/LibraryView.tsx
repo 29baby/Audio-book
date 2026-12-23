@@ -39,6 +39,7 @@ import {
 import { CoverArt } from './CoverArt';
 import { BookCompanionPanel } from './BookCompanionPanel';
 import { BookshelfMusicBranch } from './BookshelfMusicBranch';
+import { ModernFireplaceRoom } from './ModernFireplaceRoom';
 import { ListeningRhythmCard } from './ListeningRhythmCard';
 import { MusicLibrarySection } from './MusicLibrarySection';
 
@@ -356,9 +357,15 @@ export function LibraryView({
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8 space-y-7 sm:space-y-8 pb-10">
       {/* ====================================================================
+          MODERN FIREPLACE LIVING ROOM (BEFORE YOUR LIBRARY)
+         ==================================================================== */}
+      <ModernFireplaceRoom />
+
+      {/* ====================================================================
           0. PRECISION ACOUSTIC STUDIO HEADER
          ==================================================================== */}
       <section
+        id="library"
         aria-label="Library studio header"
         className="folio-card relative overflow-hidden rounded-2xl bg-[#f7f4ec] dark:bg-[#171b18]"
       >

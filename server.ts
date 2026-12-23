@@ -4159,6 +4159,23 @@ async function startServer() {
   const ALLOWED_GAIN_STEPS = new Set([10, 20, 35, 55, 75, 100]);
   const AMBIENT_CACHE_DIR = path.join(os.tmpdir(), 'folio-ambient-cache');
   const ambientCacheInFlight = new Map<string, Promise<string>>();
+  const MAX_CONCURRENT_FFMPEG = 3;
+  let activeFfmpegJobs = 0;
+  const ffmpegWaitQueue: Array<() => void> = [];
+
+  const withFfmpegSlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (activeFfmpegJobs >= MAX_CONCURRENT_FFMPEG) {
+      await new Promise<void>((resolve) => ffmpegWaitQueue.push(resolve));
+    }
+    activeFfmpegJobs += 1;
+    try {
+      return await fn();
+    } finally {
+      activeFfmpegJobs -= 1;
+      const next = ffmpegWaitQueue.shift();
+      if (next) next();
+    }
+  };
 
   const ensureAmbientDir = () => {
     if (!existsSync(AMBIENT_CACHE_DIR)) {
@@ -4166,12 +4183,85 @@ async function startServer() {
     }
   };
 
+  const hasValidCachedAudio = async (filePath: string): Promise<boolean> => {
+    if (!existsSync(filePath)) return false;
+    try {
+      const stat = await fsp.stat(filePath);
+      return stat.size > 16_000;
+    } catch {
+      return false;
+    }
+  };
+
+  const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+  const fetchUpstreamWithRetry = async (
+    url: string,
+    headers: Record<string, string>,
+    callerSignal?: AbortSignal,
+    maxAttempts = 3,
+    attemptTimeoutMs = 14_000
+  ): Promise<globalThis.Response> => {
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (callerSignal?.aborted) {
+        const abortErr = new Error('Request aborted');
+        (abortErr as { name?: string }).name = 'AbortError';
+        throw abortErr;
+      }
+
+      const attemptController = new AbortController();
+      const onCallerAbort = () => attemptController.abort();
+      callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+      const timeoutHandle = setTimeout(() => attemptController.abort(), attemptTimeoutMs);
+
+      try {
+        const upstream = await fetch(url, {
+          headers,
+          signal: attemptController.signal,
+          redirect: 'follow',
+        });
+        clearTimeout(timeoutHandle);
+        callerSignal?.removeEventListener('abort', onCallerAbort);
+
+        const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+        const isRetryableStatus = RETRYABLE_HTTP_STATUSES.has(upstream.status);
+        const isHtmlErrorPage = ct.includes('text/html');
+
+        if ((isRetryableStatus || isHtmlErrorPage) && attempt < maxAttempts) {
+          try {
+            await upstream.body?.cancel();
+          } catch {
+            // Ignore body cancel errors
+          }
+          await new Promise((r) => setTimeout(r, 320 * attempt));
+          continue;
+        }
+
+        return upstream;
+      } catch (err) {
+        clearTimeout(timeoutHandle);
+        callerSignal?.removeEventListener('abort', onCallerAbort);
+        lastError = err;
+        if (callerSignal?.aborted) {
+          throw err;
+        }
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320 * attempt));
+          continue;
+        }
+      }
+    }
+
+    throw lastError ?? new Error('Upstream audio fetch failed');
+  };
+
   const downloadAmbientSource = async (id: string, url: string): Promise<string> => {
     ensureAmbientDir();
     const rawPath = path.join(AMBIENT_CACHE_DIR, `${id}_raw.mp3`);
-    if (existsSync(rawPath)) {
-      const stat = await fsp.stat(rawPath);
-      if (stat.size > 16_000) return rawPath;
+    if (await hasValidCachedAudio(rawPath)) {
+      return rawPath;
     }
 
     const key = `raw:${id}`;
@@ -4179,17 +4269,33 @@ async function startServer() {
     if (pending) return pending;
 
     const task = (async () => {
-      const tmpPath = `${rawPath}.${Date.now()}.tmp`;
-      const upstream = await fetch(url, {
-        headers: { 'User-Agent': 'FolioReader/1.0' },
-      });
-      if (!upstream.ok) {
-        throw new Error(`Upstream returned ${upstream.status}`);
+      const tmpPath = `${rawPath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+      try {
+        const upstream = await fetchUpstreamWithRetry(
+          url,
+          { 'User-Agent': 'FolioReader/1.0' },
+          undefined,
+          3,
+          45_000
+        );
+        if (!upstream.ok) {
+          throw new Error(`Upstream returned ${upstream.status}`);
+        }
+        const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html')) {
+          throw new Error(`Upstream returned non-audio content-type: ${ct}`);
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.byteLength < 16_000) {
+          throw new Error(`Upstream audio too small (${buf.byteLength} bytes)`);
+        }
+        await fsp.writeFile(tmpPath, buf);
+        await fsp.rename(tmpPath, rawPath);
+        return rawPath;
+      } catch (err) {
+        await fsp.unlink(tmpPath).catch(() => {});
+        throw err;
       }
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      await fsp.writeFile(tmpPath, buf);
-      await fsp.rename(tmpPath, rawPath);
-      return rawPath;
     })().finally(() => {
       ambientCacheInFlight.delete(key);
     });
@@ -4207,9 +4313,8 @@ async function startServer() {
     if (gainPct >= 100) return rawPath;
 
     const outPath = path.join(AMBIENT_CACHE_DIR, `${id}_g${gainPct}.mp3`);
-    if (existsSync(outPath)) {
-      const stat = await fsp.stat(outPath);
-      if (stat.size > 16_000) return outPath;
+    if (await hasValidCachedAudio(outPath)) {
+      return outPath;
     }
 
     const key = `g:${id}:${gainPct}`;
@@ -4218,42 +4323,69 @@ async function startServer() {
 
     // Perceptual attenuation matching client slider curve (gainPct/100)^2.2
     const linearFactor = Math.max(0.008, Math.pow(gainPct / 100, 2.2));
-    const task = new Promise<string>((resolve, reject) => {
-      const tmpPath = `${outPath}.${Date.now()}.tmp.mp3`;
-      const ff = spawn('ffmpeg', [
-        '-y',
-        '-loglevel',
-        'error',
-        '-i',
-        rawPath,
-        '-af',
-        `volume=${linearFactor.toFixed(4)}`,
-        '-c:a',
-        'libmp3lame',
-        '-b:a',
-        '96k',
-        tmpPath,
-      ]);
-      ff.on('error', reject);
-      ff.on('close', async (code) => {
-        if (code !== 0) {
-          fsp.unlink(tmpPath).catch(() => {});
-          reject(new Error(`ffmpeg exited with code ${code}`));
-          return;
-        }
-        try {
-          await fsp.rename(tmpPath, outPath);
-          resolve(outPath);
-        } catch (err) {
-          reject(err);
-        }
-      });
-    }).finally(() => {
+    const task = withFfmpegSlot(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const tmpPath = `${outPath}.${Date.now()}.tmp.mp3`;
+          const ff = spawn('ffmpeg', [
+            '-y',
+            '-loglevel',
+            'error',
+            '-i',
+            rawPath,
+            '-af',
+            `volume=${linearFactor.toFixed(4)}`,
+            '-c:a',
+            'libmp3lame',
+            '-b:a',
+            '96k',
+            '-compression_level',
+            '7',
+            tmpPath,
+          ]);
+          ff.on('error', (err) => {
+            fsp.unlink(tmpPath).catch(() => {});
+            reject(err);
+          });
+          ff.on('close', async (code) => {
+            if (code !== 0) {
+              fsp.unlink(tmpPath).catch(() => {});
+              reject(new Error(`ffmpeg exited with code ${code}`));
+              return;
+            }
+            try {
+              const stat = await fsp.stat(tmpPath);
+              if (stat.size < 4_000) {
+                await fsp.unlink(tmpPath).catch(() => {});
+                reject(new Error('ffmpeg produced empty file'));
+                return;
+              }
+              await fsp.rename(tmpPath, outPath);
+              resolve(outPath);
+            } catch (err) {
+              fsp.unlink(tmpPath).catch(() => {});
+              reject(err);
+            }
+          });
+        })
+    ).finally(() => {
       ambientCacheInFlight.delete(key);
     });
 
     ambientCacheInFlight.set(key, task);
     return task;
+  };
+
+  const sendCachedMp3 = (req: Request, res: Response, filePath: string) => {
+    if (res.headersSent || req.destroyed || res.writableEnded) return;
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(filePath, (err) => {
+      if (err && !res.headersSent && !res.writableEnded) {
+        res.status(500).end();
+      }
+    });
   };
 
   const handleMusicStream = async (req: Request, res: Response) => {
@@ -4271,22 +4403,17 @@ async function startServer() {
     if (useAttenuated) {
       try {
         const filePath = await getAttenuatedAmbientPath(entry.key, entry.url, rawGain);
-        res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Accept-Ranges', 'bytes');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        res.sendFile(filePath);
+        sendCachedMp3(req, res, filePath);
         return;
       } catch {
-        // Fall through to normal direct fast stream if ffmpeg is unavailable
+        if (req.destroyed || res.headersSent) return;
+        // Fall through to normal direct fast stream if ffmpeg or download fails
       }
     }
 
     const cachedRawPath = path.join(AMBIENT_CACHE_DIR, `${entry.key}_raw.mp3`);
-    if (existsSync(cachedRawPath)) {
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.sendFile(cachedRawPath);
+    if (await hasValidCachedAudio(cachedRawPath)) {
+      sendCachedMp3(req, res, cachedRawPath);
       return;
     }
 
@@ -4304,15 +4431,23 @@ async function startServer() {
         upstreamHeaders.Range = rangeHeader;
       }
 
-      const upstream = await fetch(entry.url, {
-        headers: upstreamHeaders,
-        signal: abortController.signal,
-      });
+      const upstream = await fetchUpstreamWithRetry(
+        entry.url,
+        upstreamHeaders,
+        abortController.signal,
+        3,
+        15_000
+      );
 
-      if (!upstream.ok && upstream.status !== 206) {
-        res.status(502).json({ error: `Could not load ${entry.label} right now.` });
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      if ((!upstream.ok && upstream.status !== 206) || ct.includes('text/html')) {
+        if (!res.headersSent) {
+          res.status(502).json({ error: `Could not load ${entry.label} right now.` });
+        }
         return;
       }
+
+      if (res.headersSent || req.destroyed) return;
 
       res.status(upstream.status === 206 ? 206 : 200);
       res.setHeader('Content-Type', 'audio/mpeg');
@@ -4335,13 +4470,17 @@ async function startServer() {
       nodeStream.on('error', () => {
         if (!res.headersSent) {
           res.status(502).end();
-        } else {
+        } else if (!res.writableEnded) {
           res.end();
         }
       });
       nodeStream.pipe(res);
 
-      downloadAmbientSource(entry.key, entry.url).catch(() => {});
+      // Avoid kicking off a duplicate full download during Safari's 2-byte initial probe
+      const isTinyProbe = /^bytes=0-(?:1|15|63|511|1023)$/.test(rangeHeader);
+      if (!isTinyProbe) {
+        downloadAmbientSource(entry.key, entry.url).catch(() => {});
+      }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       if (!res.headersSent) {
@@ -4351,6 +4490,25 @@ async function startServer() {
       req.off('close', onClose);
     }
   };
+
+  app.post('/api/music/prefetch/:id', (req: Request, res: Response) => {
+    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
+    const entry = resolveMusicEntry(rawId);
+    if (!entry) {
+      res.status(404).json({ error: 'Unknown music track.' });
+      return;
+    }
+    const rawGain = Number(req.query.gain);
+    const useAttenuated =
+      Number.isFinite(rawGain) && ALLOWED_GAIN_STEPS.has(rawGain) && rawGain < 100;
+
+    res.status(202).json({ queued: true });
+    if (useAttenuated) {
+      getAttenuatedAmbientPath(entry.key, entry.url, rawGain).catch(() => {});
+    } else {
+      downloadAmbientSource(entry.key, entry.url).catch(() => {});
+    }
+  });
 
   app.get('/api/music/stream/:id', handleMusicStream);
   app.get('/api/ambient/stream/:id', handleMusicStream);

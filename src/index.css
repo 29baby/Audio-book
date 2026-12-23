@@ -289,16 +289,16 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
       0 5px 14px rgba(0, 0, 0, 0.6);
   }
 
-  /* Warm pine rail buttons */
+  /* Natural wood rail buttons calibrated to #B89775 */
   .folio-wood-btn {
-    border: 1px solid rgba(76, 44, 10, 0.66);
+    border: 1px solid rgba(85, 62, 42, 0.58);
     background:
-      linear-gradient(180deg, rgba(235, 198, 120, 0.88) 0%, rgba(208, 158, 76, 0.9) 52%, rgba(182, 128, 48, 0.94) 100%);
-    color: #2d1805;
-    text-shadow: 0 1px 0 rgba(252, 228, 174, 0.42);
+      linear-gradient(180deg, rgba(214, 192, 170, 0.9) 0%, rgba(184, 151, 117, 0.92) 52%, rgba(158, 126, 92, 0.95) 100%);
+    color: #2b1d10;
+    text-shadow: 0 1px 0 rgba(245, 235, 222, 0.42);
     box-shadow:
-      inset 0 1px 0 rgba(252, 232, 184, 0.56),
-      0 1px 2px rgba(42, 22, 4, 0.28);
+      inset 0 1px 0 rgba(245, 235, 222, 0.56),
+      0 1px 2px rgba(42, 28, 16, 0.22);
     transition: filter 140ms ease, transform 120ms ease, background 150ms ease;
   }
 
@@ -317,7 +317,7 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
     text-shadow: 0 1px 1px rgba(0, 0, 0, 0.3);
     box-shadow:
       inset 0 1px 2px rgba(0, 0, 0, 0.4),
-      0 1px 0 rgba(246, 218, 154, 0.25);
+      0 1px 0 rgba(245, 235, 222, 0.25);
   }
 
   html.dark .folio-wood-btn {
@@ -345,35 +345,35 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
     align-items: stretch;
   }
 
-  /* Slim dark-honey outer vertical cabinet stiles matching IMG_6238 */
+  /* Slim natural oak outer vertical cabinet stiles calibrated to #B89775 */
   .folio-bookcase-stile-left,
   .folio-bookcase-stile-right {
     position: relative;
     z-index: 5;
-    background-color: #8f5b1c;
+    background-color: #9c7d5e;
     background-image:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='360'%3E%3Cfilter id='v'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.24 0.012' numOctaves='4' seed='13'/%3E%3CfeColorMatrix type='matrix' values='0.34 0 0 0 0.40  0.22 0 0 0 0.22  0.07 0 0 0 0.05  0 0 0 0.46 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23v)'/%3E%3C/svg%3E"),
-      linear-gradient(90deg, #6e4110 0%, #9c6522 36%, #8d581b 70%, #5c340b 100%);
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='360'%3E%3Cfilter id='v'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.24 0.012' numOctaves='4' seed='13'/%3E%3CfeColorMatrix type='matrix' values='0.28 0 0 0 0.38  0.22 0 0 0 0.30  0.16 0 0 0 0.22  0 0 0 0.44 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23v)'/%3E%3C/svg%3E"),
+      linear-gradient(90deg, #74573b 0%, #a8896a 36%, #9c7d5e 70%, #684c31 100%);
     background-size: 60px 360px, 100% 100%;
   }
 
   .folio-bookcase-stile-left {
-    border-right: 1px solid #3f2205;
+    border-right: 1px solid #4a3420;
     box-shadow:
-      inset 1px 0 0 rgba(235, 198, 120, 0.28),
-      inset -2px 0 4px rgba(38, 19, 2, 0.34),
-      4px 0 10px rgba(28, 13, 2, 0.28);
+      inset 1px 0 0 rgba(235, 218, 198, 0.28),
+      inset -2px 0 4px rgba(42, 28, 16, 0.3),
+      4px 0 10px rgba(32, 20, 10, 0.24);
   }
 
   .folio-bookcase-stile-right {
     background-image:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='360'%3E%3Cfilter id='v'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.24 0.012' numOctaves='4' seed='29'/%3E%3CfeColorMatrix type='matrix' values='0.34 0 0 0 0.40  0.22 0 0 0 0.22  0.07 0 0 0 0.05  0 0 0 0.46 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23v)'/%3E%3C/svg%3E"),
-      linear-gradient(90deg, #5c340b 0%, #8d581b 32%, #9c6522 66%, #6e4110 100%);
-    border-left: 1px solid #3f2205;
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='360'%3E%3Cfilter id='v'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.24 0.012' numOctaves='4' seed='29'/%3E%3CfeColorMatrix type='matrix' values='0.28 0 0 0 0.38  0.22 0 0 0 0.30  0.16 0 0 0 0.22  0 0 0 0.44 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23v)'/%3E%3C/svg%3E"),
+      linear-gradient(90deg, #684c31 0%, #9c7d5e 32%, #a8896a 66%, #74573b 100%);
+    border-left: 1px solid #4a3420;
     box-shadow:
-      inset -1px 0 0 rgba(235, 198, 120, 0.24),
-      inset 2px 0 4px rgba(38, 19, 2, 0.34),
-      -4px 0 10px rgba(28, 13, 2, 0.28);
+      inset -1px 0 0 rgba(235, 218, 198, 0.24),
+      inset 2px 0 4px rgba(42, 28, 16, 0.3),
+      -4px 0 10px rgba(32, 20, 10, 0.24);
   }
 
   html.dark .folio-bookcase-stile-left,
@@ -398,22 +398,22 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
       -4px 0 12px rgba(0, 0, 0, 0.55);
   }
 
-  /* Recessed horizontal wooden search fascia header above the first shelf bay */
+  /* Recessed horizontal wooden search fascia header calibrated to #B89775 */
   .folio-search-beam {
     position: relative;
     z-index: 4;
     padding: 11px 14px 12px;
-    background-color: #b47a27;
+    background-color: #a88869;
     background-image:
-      linear-gradient(180deg, rgba(242, 210, 140, 0.18) 0%, transparent 44%, rgba(44, 22, 4, 0.3) 100%),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='70'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.014 0.24' numOctaves='4' seed='21'/%3E%3CfeColorMatrix type='matrix' values='0.34 0 0 0 0.46  0.22 0 0 0 0.27  0.07 0 0 0 0.06  0 0 0 0.42 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)'/%3E%3C/svg%3E"),
-      linear-gradient(180deg, #be852c 0%, #ac7222 68%, #885415 100%);
+      linear-gradient(180deg, rgba(238, 224, 210, 0.2) 0%, transparent 44%, rgba(48, 32, 18, 0.28) 100%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='70'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.014 0.24' numOctaves='4' seed='21'/%3E%3CfeColorMatrix type='matrix' values='0.28 0 0 0 0.42  0.22 0 0 0 0.34  0.16 0 0 0 0.24  0 0 0 0.40 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)'/%3E%3C/svg%3E"),
+      linear-gradient(180deg, #b89775 0%, #a88869 68%, #85674a 100%);
     background-size: 100% 100%, 360px 70px, 100% 100%;
-    border-top: 1px solid rgba(246, 218, 154, 0.24);
-    border-bottom: 1px solid #4c2a08;
+    border-top: 1px solid rgba(245, 235, 222, 0.26);
+    border-bottom: 1px solid #523924;
     box-shadow:
-      inset 0 2px 4px rgba(42, 22, 4, 0.22),
-      0 6px 14px rgba(28, 13, 2, 0.44);
+      inset 0 2px 4px rgba(42, 28, 16, 0.2),
+      0 6px 14px rgba(32, 20, 10, 0.38);
   }
 
   @media (min-width: 640px) {
@@ -435,17 +435,17 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
 
   /* Carved-in wooden search groove */
   .folio-wood-search {
-    border: 1px solid rgba(72, 42, 8, 0.62);
-    background: linear-gradient(180deg, rgba(78, 46, 10, 0.42) 0%, rgba(128, 82, 26, 0.3) 58%, rgba(162, 110, 42, 0.24) 100%);
-    color: #261404;
+    border: 1px solid rgba(78, 56, 36, 0.58);
+    background: linear-gradient(180deg, rgba(82, 58, 38, 0.36) 0%, rgba(132, 100, 72, 0.26) 58%, rgba(168, 134, 102, 0.22) 100%);
+    color: #24160c;
     box-shadow:
-      inset 0 2px 5px rgba(38, 19, 2, 0.42),
-      inset 0 -1px 0 rgba(244, 214, 146, 0.22),
-      0 1px 0 rgba(248, 222, 160, 0.32);
+      inset 0 2px 5px rgba(42, 28, 16, 0.38),
+      inset 0 -1px 0 rgba(245, 232, 218, 0.2),
+      0 1px 0 rgba(245, 235, 222, 0.3);
   }
 
   .folio-wood-search::placeholder {
-    color: rgba(46, 26, 6, 0.72);
+    color: rgba(50, 34, 20, 0.7);
   }
 
   html.dark .folio-wood-search {
@@ -461,18 +461,18 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
     color: rgba(226, 214, 198, 0.52);
   }
 
-  /* Continuous book-matched honey-pine back paneling matching IMG_6238 */
+  /* Continuous book-matched back paneling calibrated to #B89775 (RGB: 184, 151, 117) */
   .folio-bookcase-interior {
     position: relative;
     min-width: 0;
-    background-color: #c2872a;
+    background-color: #B89775;
     background-image:
       /* Soft deep ambient edge darkening in left/right corners of the recessed cavity */
-      linear-gradient(90deg, rgba(38, 19, 2, 0.68) 0%, rgba(54, 28, 4, 0.22) calc(var(--side-depth) + 22px), transparent calc(var(--side-depth) + 68px), transparent calc(100% - var(--side-depth) - 68px), rgba(54, 28, 4, 0.22) calc(100% - var(--side-depth) - 22px), rgba(38, 19, 2, 0.68) 100%),
+      linear-gradient(90deg, rgba(42, 28, 16, 0.65) 0%, rgba(58, 38, 22, 0.2) calc(var(--side-depth) + 22px), transparent calc(var(--side-depth) + 68px), transparent calc(100% - var(--side-depth) - 68px), rgba(58, 38, 22, 0.2) calc(100% - var(--side-depth) - 22px), rgba(42, 28, 16, 0.65) 100%),
       /* Subtle organic vertical wood fibers */
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='360'%3E%3Cfilter id='w'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.24 0.011' numOctaves='4' seed='4'/%3E%3CfeColorMatrix type='matrix' values='0.34 0 0 0 0.42  0.22 0 0 0 0.24  0.06 0 0 0 0.05  0 0 0 0.34 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23w)'/%3E%3C/svg%3E"),
-      /* Natural book-matched cathedral pine rings & subtle knots inspired by IMG_6238 */
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='320' viewBox='0 0 480 320'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%23b57920'/%3E%3Cstop offset='0.25' stop-color='%23cb9130'/%3E%3Cstop offset='0.5' stop-color='%23bf8328'/%3E%3Cstop offset='0.75' stop-color='%23d19937'/%3E%3Cstop offset='1' stop-color='%23b57920'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='480' height='320' fill='url(%23bg)'/%3E%3Cg fill='none' stroke='%239b5f12' stroke-opacity='0.42' stroke-width='2.4'%3E%3Cpath d='M18 0C14 80 12 220 18 320'/%3E%3Cpath d='M36 0C26 95 24 215 36 320'/%3E%3Cpath d='M56 0C42 105 40 210 56 320'/%3E%3Cpath d='M78 0C62 110 64 215 76 320'/%3E%3Cpath d='M140 0C156 105 154 220 142 320'/%3E%3Cpath d='M162 0C178 100 176 225 162 320'/%3E%3Cpath d='M188 0C196 110 198 210 188 320'/%3E%3Cpath d='M218 0C214 95 212 220 218 320'/%3E%3Cpath d='M262 0C266 95 268 220 262 320'/%3E%3Cpath d='M292 0C284 110 282 210 292 320'/%3E%3Cpath d='M318 0C302 100 304 225 318 320'/%3E%3Cpath d='M340 0C324 105 326 220 338 320'/%3E%3Cpath d='M402 0C418 110 416 215 404 320'/%3E%3Cpath d='M424 0C438 105 440 210 424 320'/%3E%3Cpath d='M444 0C454 95 456 215 444 320'/%3E%3Cpath d='M462 0C466 80 468 220 462 320'/%3E%3C/g%3E%3Cg fill='none' stroke='%238c510d' stroke-opacity='0.34' stroke-width='2'%3E%3Cellipse cx='110' cy='190' rx='36' ry='138'/%3E%3Cellipse cx='110' cy='188' rx='24' ry='106'/%3E%3Cellipse cx='110' cy='185' rx='13' ry='68'/%3E%3Cellipse cx='110' cy='178' rx='5.5' ry='26' fill='%23784108' fill-opacity='0.28'/%3E%3Cellipse cx='370' cy='190' rx='36' ry='138'/%3E%3Cellipse cx='370' cy='188' rx='24' ry='106'/%3E%3Cellipse cx='370' cy='185' rx='13' ry='68'/%3E%3Cellipse cx='370' cy='178' rx='5.5' ry='26' fill='%23784108' fill-opacity='0.28'/%3E%3C/g%3E%3Cg fill='none' stroke='%23d8a344' stroke-opacity='0.32' stroke-width='3'%3E%3Cellipse cx='110' cy='190' rx='30' ry='122'/%3E%3Cellipse cx='370' cy='190' rx='30' ry='122'/%3E%3Cellipse cx='240' cy='125' rx='18' ry='96'/%3E%3C/g%3E%3Ccircle cx='110' cy='172' r='3.6' fill='%235c2f06' fill-opacity='0.52'/%3E%3Ccircle cx='370' cy='172' r='3.6' fill='%235c2f06' fill-opacity='0.52'/%3E%3C/svg%3E");
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='360'%3E%3Cfilter id='w'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.24 0.011' numOctaves='4' seed='4'/%3E%3CfeColorMatrix type='matrix' values='0.28 0 0 0 0.38  0.22 0 0 0 0.30  0.16 0 0 0 0.22  0 0 0 0.32 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23w)'/%3E%3C/svg%3E"),
+      /* Natural book-matched wood rings calibrated to #B89775 */
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='320' viewBox='0 0 480 320'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%23a98868'/%3E%3Cstop offset='0.25' stop-color='%23b89775'/%3E%3Cstop offset='0.5' stop-color='%23ab8b6b'/%3E%3Cstop offset='0.75' stop-color='%23be9f80'/%3E%3Cstop offset='1' stop-color='%23a98868'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='480' height='320' fill='url(%23bg)'/%3E%3Cg fill='none' stroke='%2388684d' stroke-opacity='0.42' stroke-width='2.4'%3E%3Cpath d='M18 0C14 80 12 220 18 320'/%3E%3Cpath d='M36 0C26 95 24 215 36 320'/%3E%3Cpath d='M56 0C42 105 40 210 56 320'/%3E%3Cpath d='M78 0C62 110 64 215 76 320'/%3E%3Cpath d='M140 0C156 105 154 220 142 320'/%3E%3Cpath d='M162 0C178 100 176 225 162 320'/%3E%3Cpath d='M188 0C196 110 198 210 188 320'/%3E%3Cpath d='M218 0C214 95 212 220 218 320'/%3E%3Cpath d='M262 0C266 95 268 220 262 320'/%3E%3Cpath d='M292 0C284 110 282 210 292 320'/%3E%3Cpath d='M318 0C302 100 304 225 318 320'/%3E%3Cpath d='M340 0C324 105 326 220 338 320'/%3E%3Cpath d='M402 0C418 110 416 215 404 320'/%3E%3Cpath d='M424 0C438 105 440 210 424 320'/%3E%3Cpath d='M444 0C454 95 456 215 444 320'/%3E%3Cpath d='M462 0C466 80 468 220 462 320'/%3E%3C/g%3E%3Cg fill='none' stroke='%2377563c' stroke-opacity='0.34' stroke-width='2'%3E%3Cellipse cx='110' cy='190' rx='36' ry='138'/%3E%3Cellipse cx='110' cy='188' rx='24' ry='106'/%3E%3Cellipse cx='110' cy='185' rx='13' ry='68'/%3E%3Cellipse cx='110' cy='178' rx='5.5' ry='26' fill='%2364462e' fill-opacity='0.28'/%3E%3Cellipse cx='370' cy='190' rx='36' ry='138'/%3E%3Cellipse cx='370' cy='188' rx='24' ry='106'/%3E%3Cellipse cx='370' cy='185' rx='13' ry='68'/%3E%3Cellipse cx='370' cy='178' rx='5.5' ry='26' fill='%2364462e' fill-opacity='0.28'/%3E%3C/g%3E%3Cg fill='none' stroke='%23cbb096' stroke-opacity='0.34' stroke-width='3'%3E%3Cellipse cx='110' cy='190' rx='30' ry='122'/%3E%3Cellipse cx='370' cy='190' rx='30' ry='122'/%3E%3Cellipse cx='240' cy='125' rx='18' ry='96'/%3E%3C/g%3E%3Ccircle cx='110' cy='172' r='3.6' fill='%234d3420' fill-opacity='0.52'/%3E%3Ccircle cx='370' cy='172' r='3.6' fill='%234d3420' fill-opacity='0.52'/%3E%3C/svg%3E");
     background-size: 100% 100%, 260px 360px, 480px 320px;
   }
 
@@ -528,17 +528,17 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
   .folio-bay-wall-left {
     left: 0;
     background:
-      linear-gradient(180deg, rgba(28, 13, 2, 0.56) 0%, rgba(36, 17, 2, 0.14) 24%, transparent 65%, rgba(34, 16, 2, 0.24) 100%),
-      linear-gradient(90deg, #754614 0%, #59330b 52%, #3a1f05 100%);
-    border-right: 1px solid rgba(36, 16, 2, 0.5);
+      linear-gradient(180deg, rgba(32, 20, 10, 0.54) 0%, rgba(42, 28, 16, 0.14) 24%, transparent 65%, rgba(38, 24, 14, 0.24) 100%),
+      linear-gradient(90deg, #785a3e 0%, #5d422a 52%, #3c2716 100%);
+    border-right: 1px solid rgba(42, 26, 14, 0.5);
   }
 
   .folio-bay-wall-right {
     right: 0;
     background:
-      linear-gradient(180deg, rgba(28, 13, 2, 0.56) 0%, rgba(36, 17, 2, 0.14) 24%, transparent 65%, rgba(34, 16, 2, 0.24) 100%),
-      linear-gradient(270deg, #754614 0%, #59330b 52%, #3a1f05 100%);
-    border-left: 1px solid rgba(36, 16, 2, 0.5);
+      linear-gradient(180deg, rgba(32, 20, 10, 0.54) 0%, rgba(42, 28, 16, 0.14) 24%, transparent 65%, rgba(38, 24, 14, 0.24) 100%),
+      linear-gradient(270deg, #785a3e 0%, #5d422a 52%, #3c2716 100%);
+    border-left: 1px solid rgba(42, 26, 14, 0.5);
   }
 
   html.dark .folio-bay-wall-left {
@@ -624,23 +624,23 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
       100% 100%,
       0 100%
     );
-    background-color: #b78530;
+    background-color: #B89775;
     background-image:
-      /* Back-wall ambient occlusion crease fading out onto the bright golden-pine front shelf deck */
+      /* Back-wall ambient occlusion crease fading out onto the front shelf deck */
       linear-gradient(
         180deg,
-        rgba(56, 28, 4, 0.52) 0%,
-        rgba(78, 42, 8, 0.2) 24%,
-        rgba(248, 224, 160, 0.1) 66%,
-        rgba(250, 228, 168, 0.34) 100%
+        rgba(48, 30, 16, 0.52) 0%,
+        rgba(68, 44, 24, 0.2) 24%,
+        rgba(235, 220, 205, 0.1) 66%,
+        rgba(242, 230, 218, 0.32) 100%
       ),
-      /* Subtle horizontal pine wood grain across the shelf surface */
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='60'%3E%3Cfilter id='d'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.34' numOctaves='3' seed='19'/%3E%3CfeColorMatrix type='matrix' values='0.34 0 0 0 0.48  0.23 0 0 0 0.29  0.06 0 0 0 0.06  0 0 0 0.44 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23d)'/%3E%3C/svg%3E"),
-      linear-gradient(180deg, #8b5918 0%, #bd8b32 48%, #d6af56 100%);
+      /* Subtle horizontal wood grain across the shelf surface */
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='60'%3E%3Cfilter id='d'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.34' numOctaves='3' seed='19'/%3E%3CfeColorMatrix type='matrix' values='0.28 0 0 0 0.40  0.22 0 0 0 0.32  0.16 0 0 0 0.22  0 0 0 0.42 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23d)'/%3E%3C/svg%3E"),
+      linear-gradient(180deg, #86684d 0%, #b89775 48%, #cbb094 100%);
     background-size: 100% 100%, 360px 60px, 100% 100%;
   }
 
-  /* Crisp diagonal shadow edge where the receding deck meets the dark left/right inner wall corners */
+  /* Crisp diagonal shadow edge where the receding deck meets the left/right inner wall corners */
   .folio-shelf-deck::before {
     content: "";
     position: absolute;
@@ -648,10 +648,10 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
     pointer-events: none;
     background: linear-gradient(
       90deg,
-      rgba(44, 21, 3, 0.42) 0%,
+      rgba(40, 24, 12, 0.4) 0%,
       transparent calc(var(--side-depth) + 18px),
       transparent calc(100% - var(--side-depth) - 18px),
-      rgba(44, 21, 3, 0.42) 100%
+      rgba(40, 24, 12, 0.4) 100%
     );
   }
 
@@ -669,27 +669,27 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
       linear-gradient(180deg, #1b130d 0%, #2d2017 52%, #3a2a1f 100%);
   }
 
-  /* Crisp honey-pine horizontal shelf front molding edge matching IMG_6238 */
+  /* Crisp horizontal shelf front molding edge calibrated to #B89775 */
   .folio-shelf-lip {
     position: relative;
     height: var(--lip-h);
     width: 100%;
-    background-color: #c29137;
+    background-color: #B89775;
     background-image:
       linear-gradient(
         180deg,
-        rgba(252, 230, 172, 0.56) 0%,
-        rgba(244, 212, 138, 0.16) 18%,
+        rgba(245, 235, 222, 0.52) 0%,
+        rgba(238, 222, 206, 0.16) 18%,
         transparent 48%,
-        rgba(64, 34, 6, 0.22) 82%,
-        rgba(40, 20, 3, 0.54) 100%
+        rgba(56, 36, 20, 0.22) 82%,
+        rgba(36, 22, 12, 0.52) 100%
       ),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='40'%3E%3Cfilter id='l'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.38' numOctaves='3' seed='31'/%3E%3CfeColorMatrix type='matrix' values='0.34 0 0 0 0.46  0.22 0 0 0 0.28  0.06 0 0 0 0.06  0 0 0 0.44 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23l)'/%3E%3C/svg%3E"),
-      linear-gradient(180deg, #deb964 0%, #c18f36 52%, #8c5c19 100%);
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='40'%3E%3Cfilter id='l'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.38' numOctaves='3' seed='31'/%3E%3CfeColorMatrix type='matrix' values='0.28 0 0 0 0.40  0.22 0 0 0 0.32  0.16 0 0 0 0.22  0 0 0 0.42 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23l)'/%3E%3C/svg%3E"),
+      linear-gradient(180deg, #cbb094 0%, #b89775 52%, #82664c 100%);
     background-size: 100% 100%, 360px 40px, 100% 100%;
-    border-top: 1px solid rgba(252, 234, 182, 0.46);
-    border-bottom: 1px solid #4c2b07;
-    box-shadow: 0 3px 6px rgba(28, 13, 2, 0.44);
+    border-top: 1px solid rgba(245, 235, 222, 0.46);
+    border-bottom: 1px solid #4a3420;
+    box-shadow: 0 3px 6px rgba(28, 16, 8, 0.4);
   }
 
   html.dark .folio-shelf-lip {
@@ -714,8 +714,8 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
     position: relative;
     z-index: 6;
     height: 10px;
-    background: linear-gradient(180deg, #b8852f 0%, #865717 100%);
-    border-top: 1px solid rgba(250, 226, 162, 0.36);
+    background: linear-gradient(180deg, #b89775 0%, #7d6044 100%);
+    border-top: 1px solid rgba(245, 235, 222, 0.36);
   }
 
   html.dark .folio-bookcase-bottom {
@@ -888,3 +888,48 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
   }
 }
 
+/* Modern Fireplace Hearth Keyframes */
+@keyframes fireHearthFlickerGlow {
+  0% {
+    transform: scaleY(0.92) scaleX(0.96);
+    opacity: 0.75;
+    filter: blur(7px);
+  }
+  25% {
+    transform: scaleY(1.06) scaleX(1.03) skewX(-2deg);
+    opacity: 0.95;
+    filter: blur(8px);
+  }
+  50% {
+    transform: scaleY(0.88) scaleX(0.94) skewX(1deg);
+    opacity: 0.7;
+    filter: blur(6px);
+  }
+  75% {
+    transform: scaleY(1.12) scaleX(1.05) skewX(-1deg);
+    opacity: 0.98;
+    filter: blur(9px);
+  }
+  100% {
+    transform: scaleY(0.95) scaleX(0.98);
+    opacity: 0.8;
+    filter: blur(7px);
+  }
+}
+
+@keyframes fireHearthRiseEmber {
+  0% {
+    transform: translateY(0) scale(1);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(-55px) scale(0.3);
+    opacity: 0;
+  }
+}

@@ -246,6 +246,13 @@ class MusicPlayerEngine {
   private error: string | null = null;
   private lockedVolumeDevice: boolean | null = null;
   private gainReloadTimer: number | null = null;
+  private loadGuardTimer: number | null = null;
+  private retryTimer: number | null = null;
+  private prefetchTimer: number | null = null;
+  private playGeneration = 0;
+  private activeTrackUsingGain = false;
+  private retriedDirectForGen = false;
+  private retriedTransientForGen = false;
   private consecutiveErrors = 0;
   private recentHistory: string[] = [];
 
@@ -296,6 +303,21 @@ class MusicPlayerEngine {
       favoriteIds: Array.from(this.favoriteIds),
       savedGenres: Array.from(this.savedGenres),
     });
+  }
+
+  private clearAsyncTimers(): void {
+    if (this.loadGuardTimer !== null) {
+      window.clearTimeout(this.loadGuardTimer);
+      this.loadGuardTimer = null;
+    }
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    if (this.prefetchTimer !== null) {
+      window.clearTimeout(this.prefetchTimer);
+      this.prefetchTimer = null;
+    }
   }
 
   private isVolumeLocked(): boolean {
@@ -365,11 +387,37 @@ class MusicPlayerEngine {
     }
   }
 
-  private buildTrackSrc(track: MusicTrack, gainStep: number): string {
+  private buildTrackSrc(track: MusicTrack, gainStep: number, cacheBust = false): string {
+    const params: string[] = [];
     if (this.isVolumeLocked() && gainStep > 0 && gainStep < 100) {
-      return `${track.streamUrl}?gain=${gainStep}`;
+      params.push(`gain=${gainStep}`);
     }
-    return track.streamUrl;
+    if (cacheBust) {
+      params.push(`r=${Date.now()}`);
+    }
+    return params.length > 0 ? `${track.streamUrl}?${params.join('&')}` : track.streamUrl;
+  }
+
+  private scheduleNextPrefetch(): void {
+    if (typeof window === 'undefined' || this.queue.length <= 1 || this.currentIndex < 0) return;
+    if (this.prefetchTimer !== null) {
+      window.clearTimeout(this.prefetchTimer);
+    }
+    const nextIdx = (this.currentIndex + 1) % this.queue.length;
+    const nextId = this.queue[nextIdx];
+    if (!nextId || nextId === this.currentTrack?.id) return;
+
+    const gainStep = this.isVolumeLocked() ? quantizeGainStep(this.volume) || 100 : 100;
+    const gainQuery = gainStep > 0 && gainStep < 100 ? `?gain=${gainStep}` : '';
+    const gen = this.playGeneration;
+
+    this.prefetchTimer = window.setTimeout(() => {
+      this.prefetchTimer = null;
+      if (this.playGeneration !== gen || !this.isPlaying) return;
+      fetch(`/api/music/prefetch/${encodeURIComponent(nextId)}${gainQuery}`, {
+        method: 'POST',
+      }).catch(() => {});
+    }, 1800);
   }
 
   private updateMediaSession(): void {
@@ -379,6 +427,58 @@ class MusicPlayerEngine {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('folio:music-playback-change'));
     }
+  }
+
+  private handleTrackLoadFailure(): void {
+    const track = this.currentTrack;
+    if (!track) return;
+
+    const gen = this.playGeneration;
+    if (this.loadGuardTimer !== null) {
+      window.clearTimeout(this.loadGuardTimer);
+      this.loadGuardTimer = null;
+    }
+
+    // 1. On iOS/iPad, fall back immediately from ?gain=XX to fast direct stream
+    if (this.activeTrackUsingGain && !this.retriedDirectForGen) {
+      this.retriedDirectForGen = true;
+      this.playTrack(track, {
+        keepQueue: true,
+        isInternalRetry: true,
+        forceDirectStream: true,
+      });
+      return;
+    }
+
+    // 2. Retry once after a short backoff for transient upstream 502/network blips
+    if (!this.retriedTransientForGen) {
+      this.retriedTransientForGen = true;
+      this.isLoading = true;
+      this.isPlaying = false;
+      this.error = null;
+      this.emit();
+      this.retryTimer = window.setTimeout(() => {
+        this.retryTimer = null;
+        if (this.playGeneration !== gen || this.currentTrack?.id !== track.id) return;
+        this.playTrack(track, {
+          keepQueue: true,
+          isInternalRetry: true,
+          forceDirectStream: this.retriedDirectForGen,
+          cacheBust: true,
+        });
+      }, 550);
+      return;
+    }
+
+    this.isLoading = false;
+    this.isPlaying = false;
+    this.consecutiveErrors += 1;
+    if (this.consecutiveErrors <= 5 && this.queue.length > 1) {
+      this.advance(1, true, { isAutoAdvance: true });
+      return;
+    }
+    this.error = 'Could not load this track right now. Tap Next to skip.';
+    this.emit();
   }
 
   private ensureAudio(): HTMLAudioElement | null {
@@ -396,6 +496,13 @@ class MusicPlayerEngine {
       this.emit();
     });
 
+    el.addEventListener('canplay', () => {
+      if (this.loadGuardTimer !== null) {
+        window.clearTimeout(this.loadGuardTimer);
+        this.loadGuardTimer = null;
+      }
+    });
+
     el.addEventListener('timeupdate', () => {
       this.currentTime = el.currentTime || 0;
       if (Number.isFinite(el.duration) && el.duration > 0) {
@@ -405,11 +512,16 @@ class MusicPlayerEngine {
     });
 
     el.addEventListener('playing', () => {
+      if (this.loadGuardTimer !== null) {
+        window.clearTimeout(this.loadGuardTimer);
+        this.loadGuardTimer = null;
+      }
       this.isPlaying = true;
       this.isLoading = false;
       this.error = null;
       this.consecutiveErrors = 0;
       this.updateMediaSession();
+      this.scheduleNextPrefetch();
       this.emit();
     });
 
@@ -433,20 +545,11 @@ class MusicPlayerEngine {
         el.play().catch(() => {});
         return;
       }
-      this.advance(1, true);
+      this.advance(1, true, { isAutoAdvance: true });
     });
 
     el.addEventListener('error', () => {
-      if (!this.currentTrack) return;
-      this.isLoading = false;
-      this.isPlaying = false;
-      this.consecutiveErrors += 1;
-      if (this.consecutiveErrors <= 3 && this.queue.length > 1) {
-        this.advance(1, true);
-        return;
-      }
-      this.error = 'Could not load this track right now. Tap Next to skip.';
-      this.emit();
+      this.handleTrackLoadFailure();
     });
 
     this.audio = el;
@@ -542,6 +645,7 @@ class MusicPlayerEngine {
   public playSavedGenresMix(): void {
     const pool = this.getFilteredTracks('Saved Genres');
     if (pool.length === 0) return;
+    this.consecutiveErrors = 0;
     this.genreFilter = 'Saved Genres';
     this.shuffle = false;
     this.repeat = 'all';
@@ -552,9 +656,30 @@ class MusicPlayerEngine {
     if (first) this.playTrack(first, { keepQueue: true });
   }
 
-  public playTrack(track: MusicTrack, options?: { keepQueue?: boolean }): void {
+  public playTrack(
+    track: MusicTrack,
+    options?: {
+      keepQueue?: boolean;
+      isInternalRetry?: boolean;
+      isAutoAdvance?: boolean;
+      forceDirectStream?: boolean;
+      cacheBust?: boolean;
+    }
+  ): void {
     const el = this.ensureAudio();
     if (!el) return;
+
+    this.clearAsyncTimers();
+    this.playGeneration += 1;
+    const gen = this.playGeneration;
+
+    if (!options?.isInternalRetry) {
+      this.retriedDirectForGen = Boolean(options?.forceDirectStream);
+      this.retriedTransientForGen = false;
+      if (!options?.isAutoAdvance) {
+        this.consecutiveErrors = 0;
+      }
+    }
 
     if (!options?.keepQueue) {
       const inCurrentGenre =
@@ -579,18 +704,43 @@ class MusicPlayerEngine {
     this.duration = 0;
     this.error = null;
     this.isLoading = true;
-    const desiredStep = this.isVolumeLocked() ? quantizeGainStep(this.volume) || 100 : 100;
+    const desiredStep = options?.forceDirectStream
+      ? 100
+      : this.isVolumeLocked()
+      ? quantizeGainStep(this.volume) || 100
+      : 100;
     this.activeGainStep = desiredStep;
+    this.activeTrackUsingGain = this.isVolumeLocked() && desiredStep > 0 && desiredStep < 100;
     this.applyElementVolume(el, this.volume);
-    el.src = this.buildTrackSrc(track, desiredStep);
+    el.src = this.buildTrackSrc(track, desiredStep, Boolean(options?.cacheBust));
     el.load();
     this.emit();
 
+    const stallTimeoutMs = this.activeTrackUsingGain ? 8500 : 16000;
+    this.loadGuardTimer = window.setTimeout(() => {
+      this.loadGuardTimer = null;
+      if (this.playGeneration !== gen || !this.isLoading || this.isPlaying) return;
+      this.handleTrackLoadFailure();
+    }, stallTimeoutMs);
+
     el.play()
-      .then(() => this.updateMediaSession())
-      .catch(() => {
-        this.isLoading = false;
-        this.emit();
+      .then(() => {
+        if (this.playGeneration !== gen) return;
+        this.updateMediaSession();
+      })
+      .catch((err: unknown) => {
+        if (this.playGeneration !== gen) return;
+        const name = (err as { name?: string })?.name;
+        if (name === 'AbortError') return;
+        if (name === 'NotAllowedError') {
+          this.clearAsyncTimers();
+          this.isPlaying = false;
+          this.isLoading = false;
+          this.error = null;
+          this.emit();
+          return;
+        }
+        // Let the audio error/load-guard handler manage stream fallbacks cleanly
       });
   }
 
@@ -600,6 +750,7 @@ class MusicPlayerEngine {
     }
     const pool = this.getFilteredTracks();
     if (pool.length === 0) return;
+    this.consecutiveErrors = 0;
     this.shuffle = true;
     this.repeat = 'all';
     const avoid = this.getAvoidFirstSet(pool.length);
@@ -618,6 +769,11 @@ class MusicPlayerEngine {
       if (nextTrack) this.playTrack(nextTrack, { keepQueue: true });
       return;
     }
+    if (this.error) {
+      this.consecutiveErrors = 0;
+      this.playTrack(this.currentTrack, { keepQueue: true });
+      return;
+    }
     if (this.isPlaying) {
       this.pause();
     } else {
@@ -628,22 +784,34 @@ class MusicPlayerEngine {
   public resume(): void {
     const el = this.ensureAudio();
     if (!el || !this.currentTrack) return;
+    if (this.error || el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+      this.consecutiveErrors = 0;
+      this.playTrack(this.currentTrack, { keepQueue: true });
+      return;
+    }
+    this.error = null;
     this.applyElementVolume(el, this.volume);
     this.isLoading = true;
     this.emit();
-    el.play().catch(() => {
+    const gen = this.playGeneration;
+    el.play().catch((err: unknown) => {
+      if (this.playGeneration !== gen) return;
+      if ((err as { name?: string })?.name === 'AbortError') return;
       this.isLoading = false;
       this.emit();
     });
   }
 
   public pause(): void {
+    this.clearAsyncTimers();
     if (this.audio) {
       this.audio.pause();
     }
   }
 
   public stop(): void {
+    this.playGeneration += 1;
+    this.clearAsyncTimers();
     if (this.gainReloadTimer !== null) {
       window.clearTimeout(this.gainReloadTimer);
       this.gainReloadTimer = null;
@@ -655,10 +823,15 @@ class MusicPlayerEngine {
     this.currentTime = 0;
     this.isPlaying = false;
     this.isLoading = false;
+    this.error = null;
     this.emit();
   }
 
-  private advance(delta: number, autoFromEnd = false): void {
+  private advance(
+    delta: number,
+    autoFromEnd = false,
+    options?: { isAutoAdvance?: boolean }
+  ): void {
     if (this.queue.length === 0) {
       this.rebuildQueue(undefined, false);
     }
@@ -666,7 +839,7 @@ class MusicPlayerEngine {
 
     let nextIdx = this.currentIndex + delta;
     if (nextIdx >= this.queue.length) {
-      if (autoFromEnd && this.repeat === 'off') {
+      if (autoFromEnd && this.repeat === 'off' && this.consecutiveErrors === 0) {
         this.isPlaying = false;
         this.currentTime = 0;
         this.emit();
@@ -685,7 +858,12 @@ class MusicPlayerEngine {
 
     this.currentIndex = nextIdx;
     const track = this.findTrackById(this.queue[nextIdx]);
-    if (track) this.playTrack(track, { keepQueue: true });
+    if (track) {
+      this.playTrack(track, {
+        keepQueue: true,
+        isAutoAdvance: options?.isAutoAdvance,
+      });
+    }
   }
 
   public next(): void {
@@ -740,18 +918,24 @@ class MusicPlayerEngine {
           if (this.gainReloadTimer !== null) {
             window.clearTimeout(this.gainReloadTimer);
           }
+          const trackSnapshot = this.currentTrack;
           this.gainReloadTimer = window.setTimeout(() => {
             this.gainReloadTimer = null;
-            if (!this.currentTrack || this.volume <= 0 || !this.audio) return;
+            if (!this.currentTrack || this.currentTrack.id !== trackSnapshot.id || this.volume <= 0 || !this.audio) {
+              return;
+            }
             const prevTime = this.audio.currentTime || 0;
             const wasPlaying = !this.audio.paused || this.isPlaying;
+            const gen = this.playGeneration;
             this.activeGainStep = nextStep;
-            this.audio.src = this.buildTrackSrc(this.currentTrack, nextStep);
+            this.activeTrackUsingGain = nextStep < 100;
+            this.retriedDirectForGen = false;
+            this.audio.src = this.buildTrackSrc(trackSnapshot, nextStep);
             this.audio.load();
             this.audio.addEventListener(
               'loadedmetadata',
               () => {
-                if (!this.audio) return;
+                if (!this.audio || this.playGeneration !== gen) return;
                 if (prevTime > 0 && Number.isFinite(this.audio.duration)) {
                   this.audio.currentTime = Math.min(
                     prevTime,
