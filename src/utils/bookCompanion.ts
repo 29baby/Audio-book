@@ -1,4 +1,5 @@
 import type { Audiobook, BookDigest, Chapter } from '../types/audiobook';
+import { buildChapterSentences } from './textAndTime';
 
 export type CompanionMode = 'before_reading' | 'up_to_spot' | 'full_book';
 
@@ -20,14 +21,16 @@ export interface SavedCompanionExchange {
   createdAt: number;
 }
 
-export const DIGEST_VERSION = 1;
+export const DIGEST_VERSION = 2;
 
 const STORAGE_PREFIX = 'folio.companion.v1.';
 const SAVED_PREFIX = 'folio.companion.saved.v1.';
 const MAX_SAVED_EXCHANGES = 100;
 const LEARN_MAX_CHARS = 240_000;
-const FALLBACK_CONTEXT_CHARS = 28_000;
-const BEFORE_READING_FALLBACK_CHARS = 18_000;
+const UP_TO_SPOT_CURRENT_CHAPTER_CHARS = 22_000;
+const UP_TO_SPOT_PRIOR_CHAPTERS_CHARS = 26_000;
+const FALLBACK_FULL_BOOK_CHARS = 28_000;
+const BEFORE_READING_OPENING_CHARS = 2_400;
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her',
@@ -37,8 +40,8 @@ const STOP_WORDS = new Set([
   'this', 'from', 'have', 'been', 'will', 'would', 'could', 'should', 'about',
   'there', 'their', 'they', 'them', 'then', 'than', 'into', 'some', 'more',
   'book', 'story', 'chapter', 'character', 'characters', 'tell', 'explain',
-  'happen', 'happened', 'happens', 'does', 'mean', 'main', 'does', 'just',
-  'like', 'over', 'after', 'before', 'between', 'during', 'again', 'very',
+  'happen', 'happened', 'happens', 'does', 'mean', 'main', 'just', 'like',
+  'over', 'after', 'before', 'between', 'during', 'again', 'very',
 ]);
 
 function joinChapterText(chapter: Chapter): string {
@@ -63,13 +66,93 @@ function compactChapterText(text: string, maxChars: number): string {
   ].join('\n[...]\n');
 }
 
-function compactTextBlock(text: string, maxChars: number): string {
+function keepEndAnchoredText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
-  const headSize = Math.floor(maxChars * 0.45);
-  const tailSize = maxChars - headSize - 40;
-  return `${text.slice(0, headSize).trimEnd()}\n\n[...middle condensed...]\n\n${text
-    .slice(text.length - tailSize)
+  if (maxChars <= 600) return text.slice(text.length - maxChars).trimStart();
+  const headBudget = Math.min(3500, Math.floor(maxChars * 0.2));
+  const tailBudget = maxChars - headBudget - 40;
+  return `${text.slice(0, headBudget).trimEnd()}\n[...earlier part of chapter condensed...]\n${text
+    .slice(text.length - tailBudget)
     .trimStart()}`;
+}
+
+function formatReadTimestamp(seconds?: number): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return '';
+  }
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Slices a single chapter strictly up through `sentenceIndex` using the exact
+ * sentence segmentation used by the voice narrator (`buildChapterSentences`).
+ * Never includes a single word from sentences after `sentenceIndex`.
+ */
+export function sliceChapterUpToSentence(
+  chapter: Chapter | undefined,
+  sentenceIndex?: number
+): {
+  paragraphs: string[];
+  bodyText: string;
+  lastSentenceText: string;
+  sentenceNumber: number;
+  totalSentences: number;
+} {
+  if (!chapter) {
+    return {
+      paragraphs: [],
+      bodyText: '',
+      lastSentenceText: '',
+      sentenceNumber: 0,
+      totalSentences: 0,
+    };
+  }
+
+  const spans = buildChapterSentences(chapter);
+  if (spans.length === 0) {
+    return {
+      paragraphs: [],
+      bodyText: '',
+      lastSentenceText: '',
+      sentenceNumber: 0,
+      totalSentences: 0,
+    };
+  }
+
+  const clampedIdx =
+    typeof sentenceIndex === 'number' && Number.isFinite(sentenceIndex) && sentenceIndex >= 0
+      ? Math.min(Math.floor(sentenceIndex), spans.length - 1)
+      : 0;
+
+  const kept = spans.slice(0, clampedIdx + 1);
+  const byParagraph = new Map<number, string[]>();
+  for (const span of kept) {
+    const bucket = byParagraph.get(span.paragraphIndex);
+    if (bucket) {
+      bucket.push(span.text);
+    } else {
+      byParagraph.set(span.paragraphIndex, [span.text]);
+    }
+  }
+
+  const paragraphs = Array.from(byParagraph.values())
+    .map((parts) => parts.join(' ').trim())
+    .filter(Boolean);
+
+  return {
+    paragraphs,
+    bodyText: paragraphs.join('\n'),
+    lastSentenceText: spans[clampedIdx]?.text?.trim() ?? '',
+    sentenceNumber: clampedIdx + 1,
+    totalSentences: spans.length,
+  };
 }
 
 /**
@@ -142,13 +225,14 @@ export function buildLearnSourceText(
 }
 
 /**
- * Formats a pre-learned BookDigest into a tiny, spoiler-aware knowledge sheet
- * so Gemini can answer impromptu questions in ~1 second.
+ * Formats a pre-learned BookDigest for Full Book or Before Reading overview.
+ * Note: Up to My Spot builds strictly from exact read text + earlier completed
+ * chapters in `buildCompanionContext` to guarantee zero spoilers.
  */
 export function formatDigestForMode(
   digest: BookDigest,
   mode: CompanionMode,
-  currentChapterNumber: number
+  _currentChapterNumber: number
 ): string {
   const lines: string[] = [
     `Title: ${digest.bookTitle}`,
@@ -158,20 +242,18 @@ export function formatDigestForMode(
   if (mode === 'before_reading') {
     if (digest.setting) lines.push(`Setting & tone: ${digest.setting}`);
     if (digest.spoilerFreeTeaser) {
-      lines.push(`Spoiler-free intro: ${digest.spoilerFreeTeaser}`);
-    } else if (digest.overview) {
-      lines.push(`Overview: ${digest.overview}`);
+      lines.push(`Spoiler-free premise: ${digest.spoilerFreeTeaser}`);
     }
     if (digest.themes.length > 0) {
-      lines.push(`Themes: ${digest.themes.join(', ')}`);
+      lines.push(`Core themes to watch for: ${digest.themes.join(', ')}`);
     }
     const earlyChars = digest.characters
-      .filter((c) => !c.firstChapter || c.firstChapter <= 2)
-      .slice(0, 8);
+      .filter((c) => typeof c.firstChapter === 'number' && c.firstChapter <= 1)
+      .slice(0, 6);
     if (earlyChars.length > 0) {
       lines.push(
-        `Early characters (no spoilers):\n${earlyChars
-          .map((c) => `- ${c.name} (${c.role}): ${c.summary.slice(0, 140)}`)
+        `Starting cast (opening chapter only, share zero later twists):\n${earlyChars
+          .map((c) => `- ${c.name} (${c.role})`)
           .join('\n')}`
       );
     }
@@ -182,48 +264,6 @@ export function formatDigestForMode(
           .map((k) => `- ${k.term}: ${k.meaning}`)
           .join('\n')}`
       );
-    }
-    return lines.join('\n\n');
-  }
-
-  if (mode === 'up_to_spot') {
-    const safeCh = Math.max(1, currentChapterNumber || 1);
-    if (digest.setting) lines.push(`Setting & tone: ${digest.setting}`);
-    const visibleChapters = digest.chapterSummaries.filter(
-      (ch) => ch.number <= safeCh
-    );
-    const visibleChars = digest.characters.filter(
-      (c) => !c.firstChapter || c.firstChapter <= safeCh
-    );
-
-    if (visibleChars.length > 0) {
-      lines.push(
-        `Characters introduced through Ch. ${safeCh}:\n${visibleChars
-          .map(
-            (c) =>
-              `- ${c.name} (${c.role}${
-                c.firstChapter ? `, intro Ch. ${c.firstChapter}` : ''
-              }): ${c.summary}${c.relationships ? ` Links: ${c.relationships}` : ''}`
-          )
-          .join('\n')}`
-      );
-    }
-
-    if (visibleChapters.length > 0) {
-      lines.push(
-        `Chapter recaps through Ch. ${safeCh}:\n${visibleChapters
-          .map((ch) => {
-            const ev = ch.keyEvents.length > 0 ? ` Events: ${ch.keyEvents.join('; ')}.` : '';
-            return `- Ch. ${ch.number}${ch.title ? ` (${ch.title})` : ''}: ${ch.summary}${ev}`;
-          })
-          .join('\n')}`
-      );
-    } else if (digest.spoilerFreeTeaser) {
-      lines.push(`Opening note: ${digest.spoilerFreeTeaser}`);
-    }
-
-    if (digest.themes.length > 0) {
-      lines.push(`Themes: ${digest.themes.join(', ')}`);
     }
     return lines.join('\n\n');
   }
@@ -271,16 +311,22 @@ export function formatDigestForMode(
 }
 
 /**
- * Super-fast local keyword paragraph search (<2ms) to attach up to 2–3 targeted
- * passages for quote/detail questions without shipping the whole book over HTTP.
+ * Super-fast local keyword paragraph search (<2ms) strictly respecting reading boundaries:
+ * - `before_reading`: returns '' so later plot scenes are never pulled.
+ * - `up_to_spot`: searches ONLY completed earlier chapters plus the exact read sentences
+ *   of the current chapter (never unread sentences in the current chapter).
+ * - `full_book`: searches all chapters.
  */
 export function findTargetedExcerpts(
   question: string,
   chapters: Chapter[],
   mode: CompanionMode,
   chapterIndex: number,
+  sentenceIndex?: number,
   maxChars = 2200
 ): string {
+  if (mode === 'before_reading' || chapters.length === 0) return '';
+
   const tokens = Array.from(
     new Set(
       question
@@ -291,23 +337,25 @@ export function findTargetedExcerpts(
     )
   ).slice(0, 10);
 
-  if (tokens.length === 0 || chapters.length === 0) return '';
+  if (tokens.length === 0) return '';
 
-  const maxIdx =
-    mode === 'before_reading'
-      ? Math.min(chapters.length - 1, 1)
-      : mode === 'up_to_spot'
-      ? Math.max(0, Math.min(chapterIndex, chapters.length - 1))
-      : chapters.length - 1;
+  const safeIdx = Math.max(0, Math.min(chapterIndex, chapters.length - 1));
+  const maxIdx = mode === 'up_to_spot' ? safeIdx : chapters.length - 1;
 
   const hits: Array<{ score: number; text: string }> = [];
 
   for (let i = 0; i <= maxIdx; i += 1) {
     const ch = chapters[i];
     if (!ch?.paragraphs?.length) continue;
-    for (const para of ch.paragraphs) {
+
+    const searchParagraphs =
+      mode === 'up_to_spot' && i === safeIdx
+        ? sliceChapterUpToSentence(ch, sentenceIndex).paragraphs
+        : ch.paragraphs;
+
+    for (const para of searchParagraphs) {
       const clean = para.trim();
-      if (clean.length < 40) continue;
+      if (clean.length < 30) continue;
       const lower = clean.toLowerCase();
       let score = 0;
       for (const tok of tokens) {
@@ -338,20 +386,25 @@ export function findTargetedExcerpts(
 }
 
 /**
- * Compact fallback context used only during the brief window before a book's
- * pre-learned digest finishes saving (keeps answers fast even on cold start).
+ * Builds the exact mode-specific, spoiler-safe companion context for Gemini.
+ * In `up_to_spot` mode, every sentence after `sentenceIndex` in the current chapter
+ * and every future chapter are strictly excluded so spoilers are impossible.
  */
 export function buildCompanionContext(
   book: Audiobook,
   chapters: Chapter[],
   mode: CompanionMode,
   chapterIndex: number,
-  sentenceIndex?: number
+  sentenceIndex?: number,
+  digest?: BookDigest | null,
+  currentTimeSeconds?: number
 ): {
   contextText: string;
   hasTranscript: boolean;
   chapterLabel: string;
   coverageLabel: string;
+  lastSentenceText: string;
+  spotPositionLabel: string;
 } {
   const effectiveChapters = chapters.length > 0 ? chapters : book.chapters ?? [];
   const safeIdx = Math.max(
@@ -369,103 +422,238 @@ export function buildCompanionContext(
     (ch.paragraphs ?? []).some((p) => p.trim().length > 0)
   );
   const hasTranscript = nonEmptyChapters.length > 0;
-  const totalChapters = nonEmptyChapters.length;
+  const totalChapters = Math.max(nonEmptyChapters.length, effectiveChapters.length);
+  const currentChapterNumber = currentChapter?.number ?? safeIdx + 1;
 
   const metaHeader = [
     `Title: ${book.title}`,
     `Author: ${book.author}`,
     book.genre ? `Collection: ${book.genre}` : '',
-    book.description ? `Description: ${book.description.trim()}` : '',
-    totalChapters > 0 ? `Total text chapters: ${totalChapters}` : '',
+    totalChapters > 0 ? `Total chapters in book: ${totalChapters}` : '',
   ]
     .filter(Boolean)
     .join('\n');
 
-  if (!hasTranscript) {
-    return {
-      contextText: metaHeader,
-      hasTranscript: false,
-      chapterLabel,
-      coverageLabel: 'Title & description only',
-    };
-  }
-
   if (mode === 'before_reading') {
-    const parts: string[] = [];
-    let totalLen = 0;
-    const maxChToScan = Math.min(nonEmptyChapters.length, 4);
-    for (let i = 0; i < maxChToScan; i += 1) {
-      const txt = joinChapterText(nonEmptyChapters[i]);
-      if (!txt) continue;
-      if (totalLen + txt.length > BEFORE_READING_FALLBACK_CHARS && parts.length > 0) {
-        const remaining = BEFORE_READING_FALLBACK_CHARS - totalLen;
-        if (remaining > 500) parts.push(txt.slice(0, remaining).trimEnd() + '…');
-        break;
+    if (digest) {
+      const openingLines: string[] = [formatDigestForMode(digest, 'before_reading', 1)];
+      if (hasTranscript && nonEmptyChapters[0]) {
+        const opening = joinChapterText(nonEmptyChapters[0]).slice(0, 1800).trim();
+        if (opening) {
+          openingLines.push(`Opening excerpt (start of Chapter 1):\n${opening}`);
+        }
       }
-      parts.push(txt.slice(0, BEFORE_READING_FALLBACK_CHARS));
-      totalLen += txt.length;
+      return {
+        contextText: openingLines.join('\n\n'),
+        hasTranscript: hasTranscript || digest.chapterCount > 0,
+        chapterLabel: 'Before reading',
+        coverageLabel: 'Spoiler-free intro',
+        lastSentenceText: '',
+        spotPositionLabel: 'Before Chapter 1',
+      };
     }
 
-    const combined = `${metaHeader}\n\nOpening chapters:\n${parts.join('\n\n')}`;
+    if (!hasTranscript) {
+      const desc = book.description ? `\nDescription: ${book.description.trim()}` : '';
+      return {
+        contextText: `${metaHeader}${desc}`,
+        hasTranscript: false,
+        chapterLabel: 'Before reading',
+        coverageLabel: 'Spoiler-free intro',
+        lastSentenceText: '',
+        spotPositionLabel: 'Before Chapter 1',
+      };
+    }
+
+    const ch1Text = joinChapterText(nonEmptyChapters[0]).slice(0, BEFORE_READING_OPENING_CHARS).trim();
+    const desc = book.description ? `\nDescription: ${book.description.trim()}` : '';
     return {
-      contextText: combined.slice(0, BEFORE_READING_FALLBACK_CHARS + metaHeader.length + 128),
+      contextText: `${metaHeader}${desc}\n\nOpening sample (Chapter 1 start only):\n${ch1Text}`,
       hasTranscript: true,
       chapterLabel: 'Before reading',
-      coverageLabel: `Spoiler-free intro`,
+      coverageLabel: 'Spoiler-free intro',
+      lastSentenceText: '',
+      spotPositionLabel: 'Before Chapter 1',
     };
   }
 
   if (mode === 'up_to_spot') {
-    const parts: string[] = [];
-    for (let i = 0; i <= safeIdx; i += 1) {
-      const ch = effectiveChapters[i];
-      if (!ch) continue;
-      if (i < safeIdx) {
-        const txt = joinChapterText(ch);
-        if (txt) parts.push(txt);
-      } else {
-        const paras = (ch.paragraphs ?? []).filter((p) => p.trim().length > 0);
-        if (paras.length === 0) continue;
-        let keepCount = paras.length;
-        if (typeof sentenceIndex === 'number' && sentenceIndex >= 0) {
-          let runningSentences = 0;
-          for (let p = 0; p < paras.length; p += 1) {
-            const approxSentences = Math.max(
-              1,
-              (paras[p].match(/[.!?]+(?:\s|$)/g) ?? []).length
-            );
-            runningSentences += approxSentences;
-            if (runningSentences >= sentenceIndex + 2) {
-              keepCount = p + 1;
-              break;
-            }
-          }
-        }
-        const heading = ch.title?.trim()
-          ? `Chapter ${ch.number}: ${ch.title.trim()} (current spot)`
-          : `Chapter ${ch.number} (current spot)`;
-        parts.push(`${heading}\n${paras.slice(0, Math.max(1, keepCount)).join('\n')}`);
+    if (!hasTranscript) {
+      const timeStr = formatReadTimestamp(currentTimeSeconds);
+      const spotPos = [
+        chapterLabel || `Chapter ${currentChapterNumber}`,
+        timeStr ? `at ${timeStr}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const chListSoFar = effectiveChapters
+        .slice(0, safeIdx + 1)
+        .map((ch) =>
+          ch.title?.trim() ? `- Ch. ${ch.number}: ${ch.title.trim()}` : `- Chapter ${ch.number}`
+        )
+        .join('\n');
+      return {
+        contextText: [
+          metaHeader,
+          book.description ? `Description: ${book.description.trim()}` : '',
+          `Reader spot: ${spotPos || 'Opening'}`,
+          chListSoFar ? `Chapters reached so far (nothing past this):\n${chListSoFar}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        hasTranscript: false,
+        chapterLabel: chapterLabel || 'Up to my spot',
+        coverageLabel: `Up to ${spotPos || `Ch. ${currentChapterNumber}`} · spoiler-safe`,
+        lastSentenceText: '',
+        spotPositionLabel: spotPos || `Chapter ${currentChapterNumber}`,
+      };
+    }
+
+    const currentSlice = sliceChapterUpToSentence(currentChapter, sentenceIndex);
+    const spotPositionLabel =
+      currentSlice.totalSentences > 0
+        ? `Ch. ${currentChapterNumber} · Sentence ${currentSlice.sentenceNumber} of ${currentSlice.totalSentences}`
+        : `Ch. ${currentChapterNumber}`;
+
+    const sections: string[] = [
+      metaHeader,
+      `CURRENT VOICE SPOT (HARD BOUNDARY): ${spotPositionLabel}`,
+    ];
+
+    if (currentSlice.lastSentenceText) {
+      sections.push(
+        `LAST SENTENCE READ BY VOICE (STOP KNOWLEDGE HERE): "${currentSlice.lastSentenceText}"`
+      );
+    }
+
+    if (digest?.setting) {
+      sections.push(`Setting & atmosphere: ${digest.setting}`);
+    }
+
+    // Only include pre-learned chapter summaries for strictly COMPLETED earlier chapters
+    // when chapter count maps 1:1 (never current chapter, never grouped multi-chapters).
+    if (
+      digest &&
+      safeIdx > 0 &&
+      digest.chapterCount > 0 &&
+      digest.chapterSummaries.length === digest.chapterCount
+    ) {
+      const earlierSummaries = digest.chapterSummaries
+        .slice(0, safeIdx)
+        .filter((ch) => ch.number < currentChapterNumber);
+      if (earlierSummaries.length > 0) {
+        sections.push(
+          `Completed earlier chapters recap (Ch. 1 to Ch. ${safeIdx}):\n${earlierSummaries
+            .map((ch) => {
+              const ev =
+                ch.keyEvents.length > 0 ? ` Events: ${ch.keyEvents.join('; ')}.` : '';
+              return `- Ch. ${ch.number}${ch.title ? ` (${ch.title})` : ''}: ${ch.summary}${ev}`;
+            })
+            .join('\n')}`
+        );
       }
     }
 
-    const fitted = compactTextBlock(parts.join('\n\n'), FALLBACK_CONTEXT_CHARS);
-    const chNum = currentChapter?.number ?? safeIdx + 1;
+    // Include verbatim / condensed text of strictly COMPLETED earlier chapters (0 .. safeIdx - 1)
+    if (safeIdx > 0) {
+      const priorChapters: string[] = [];
+      for (let i = 0; i < safeIdx; i += 1) {
+        const txt = joinChapterText(effectiveChapters[i]);
+        if (txt) priorChapters.push(txt);
+      }
+
+      if (priorChapters.length > 0) {
+        const totalPriorLen = priorChapters.reduce((sum, t) => sum + t.length, 0);
+        if (totalPriorLen <= UP_TO_SPOT_PRIOR_CHAPTERS_CHARS) {
+          sections.push(
+            `Earlier chapters fully read by reader:\n\n${priorChapters.join('\n\n')}`
+          );
+        } else {
+          // Give fuller verbatim detail to the most recent completed chapters, condensing older ones proportionally
+          const recentIdx = priorChapters.length - 1;
+          const recentTxt = keepEndAnchoredText(
+            priorChapters[recentIdx],
+            Math.min(10_000, priorChapters[recentIdx].length)
+          );
+          const olderBudget = Math.max(4_000, UP_TO_SPOT_PRIOR_CHAPTERS_CHARS - recentTxt.length - 200);
+          const olderChapters = priorChapters.slice(0, recentIdx);
+          const olderLen = Math.max(1, olderChapters.reduce((sum, t) => sum + t.length, 0));
+          const olderParts = olderChapters.map((txt) => {
+            const share = Math.max(420, Math.floor((txt.length / olderLen) * olderBudget));
+            return compactChapterText(txt, share);
+          });
+          sections.push(
+            `Earlier chapters read by reader (condensed older chapters + recent):\n\n${[
+              ...olderParts,
+              recentTxt,
+            ]
+              .join('\n\n')
+              .slice(0, UP_TO_SPOT_PRIOR_CHAPTERS_CHARS)}`
+          );
+        }
+      }
+    }
+
+    // Current chapter strictly up to the last sentence the voice read
+    if (currentSlice.bodyText) {
+      const curHeading = currentChapter?.title?.trim()
+        ? `Chapter ${currentChapterNumber}: ${currentChapter.title.trim()} (read up to voice spot only — later sentences omitted)`
+        : `Chapter ${currentChapterNumber} (read up to voice spot only — later sentences omitted)`;
+      const fittedCurrent = keepEndAnchoredText(
+        currentSlice.bodyText,
+        UP_TO_SPOT_CURRENT_CHAPTER_CHARS
+      );
+      sections.push(`${curHeading}\n${fittedCurrent}`);
+    }
+
+    const totalNonEmpty = Math.max(1, nonEmptyChapters.length);
     return {
-      contextText: `${metaHeader}\n\n${fitted}`,
+      contextText: sections.join('\n\n'),
       hasTranscript: true,
-      chapterLabel,
-      coverageLabel: `Up to Ch. ${chNum} of ${totalChapters} · spoiler-safe`,
+      chapterLabel: chapterLabel || `Chapter ${currentChapterNumber}`,
+      coverageLabel:
+        currentSlice.totalSentences > 0
+          ? `Ch. ${currentChapterNumber} of ${totalNonEmpty} · sentence ${currentSlice.sentenceNumber}/${currentSlice.totalSentences}`
+          : `Up to Ch. ${currentChapterNumber} of ${totalNonEmpty}`,
+      lastSentenceText: currentSlice.lastSentenceText,
+      spotPositionLabel,
+    };
+  }
+
+  // Full Book mode
+  if (digest) {
+    return {
+      contextText: formatDigestForMode(digest, 'full_book', currentChapterNumber),
+      hasTranscript: hasTranscript || digest.chapterCount > 0,
+      chapterLabel: 'Full book',
+      coverageLabel: `Full story · all ${Math.max(nonEmptyChapters.length, digest.chapterCount || 1)} chapters`,
+      lastSentenceText: '',
+      spotPositionLabel: 'Full book',
+    };
+  }
+
+  if (!hasTranscript) {
+    const desc = book.description ? `\nDescription: ${book.description.trim()}` : '';
+    return {
+      contextText: `${metaHeader}${desc}`,
+      hasTranscript: false,
+      chapterLabel: 'Full book',
+      coverageLabel: 'Title & description only',
+      lastSentenceText: '',
+      spotPositionLabel: 'Full book',
     };
   }
 
   const chapterTexts = nonEmptyChapters.map(joinChapterText).filter(Boolean);
   const fullJoined = chapterTexts.join('\n\n');
-  if (fullJoined.length <= FALLBACK_CONTEXT_CHARS) {
+  if (fullJoined.length <= FALLBACK_FULL_BOOK_CHARS) {
     return {
       contextText: `${metaHeader}\n\n${fullJoined}`,
       hasTranscript: true,
       chapterLabel: 'Full book',
-      coverageLabel: `Full story · all ${totalChapters} chapters`,
+      coverageLabel: `Full story · all ${nonEmptyChapters.length} chapters`,
+      lastSentenceText: '',
+      spotPositionLabel: 'Full book',
     };
   }
 
@@ -474,17 +662,19 @@ export function buildCompanionContext(
     .map((txt) => {
       const share = Math.max(
         400,
-        Math.floor((txt.length / totalLen) * FALLBACK_CONTEXT_CHARS)
+        Math.floor((txt.length / totalLen) * FALLBACK_FULL_BOOK_CHARS)
       );
       return compactChapterText(txt, share);
     })
     .join('\n\n');
 
   return {
-    contextText: `${metaHeader}\n\n${sampled.slice(0, FALLBACK_CONTEXT_CHARS)}`,
+    contextText: `${metaHeader}\n\n${sampled.slice(0, FALLBACK_FULL_BOOK_CHARS)}`,
     hasTranscript: true,
     chapterLabel: 'Full book',
-    coverageLabel: `Full story · all ${totalChapters} chapters`,
+    coverageLabel: `Full story · all ${nonEmptyChapters.length} chapters`,
+    lastSentenceText: '',
+    spotPositionLabel: 'Full book',
   };
 }
 
@@ -545,7 +735,7 @@ function extractSavedExchanges(
       id: next.id || msg.id,
       question: msg.text.trim(),
       answer: next.text.trim(),
-      mode: isValidMode(next.mode) ? next.mode : isValidMode(msg.mode) ? msg.mode : 'full_book',
+      mode: isValidMode(next.mode) ? next.mode : isValidMode(msg.mode) ? msg.mode : 'up_to_spot',
       chapterLabel: next.chapterLabel || msg.chapterLabel,
       createdAt: next.createdAt || msg.createdAt || Date.now(),
     });

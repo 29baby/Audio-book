@@ -14,6 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { bookLearner, type BookLearnerSnapshot } from '../services/bookLearner';
+import { loadBookChapters } from '../services/storage';
 import type {
   Audiobook,
   Chapter,
@@ -25,7 +26,6 @@ import {
   clearSavedExchanges,
   deleteSavedExchange,
   findTargetedExcerpts,
-  formatDigestForMode,
   loadSavedExchanges,
   upsertSavedExchange,
   type BookCompanionMessage,
@@ -38,6 +38,7 @@ interface BookCompanionPanelProps {
   chapters: Chapter[];
   chapterIndex: number;
   sentenceIndex?: number;
+  currentTimeSeconds?: number;
   isBookPlaying?: boolean;
   playbackRate?: number;
   voiceConfig?: CompanionVoiceConfig;
@@ -49,37 +50,37 @@ interface BookCompanionPanelProps {
 
 const MODE_LABELS: { id: CompanionMode; label: string; hint: string }[] = [
   {
-    id: 'full_book',
-    label: 'Full Book',
-    hint: 'Reads the full story to track plot & characters',
+    id: 'before_reading',
+    label: 'Before Reading',
+    hint: 'Spoiler-free intro to the story, tone, & starting cast',
   },
   {
     id: 'up_to_spot',
     label: 'Up to My Spot',
-    hint: 'Catch up strictly up to where you are',
+    hint: 'Strictly covers what the voice has read so far — zero spoilers ahead',
   },
   {
-    id: 'before_reading',
-    label: 'Before Reading',
-    hint: 'Spoiler-free intro to the story & cast',
+    id: 'full_book',
+    label: 'Full Book',
+    hint: 'Covers the entire book to track full plot & characters',
   },
 ];
 
 const STARTER_PROMPTS: Record<CompanionMode, string[]> = {
+  before_reading: [
+    'What is this book about without spoilers?',
+    'Introduce the starting characters (no spoilers)',
+    'What setting and themes should I watch for?',
+  ],
+  up_to_spot: [
+    'Catch me up thoroughly up to my spot',
+    'Who are the characters I have met so far?',
+    'Explain what just happened where the voice stopped',
+  ],
   full_book: [
     'Who are the main characters and how do they connect?',
     'Walk me through the full plot summary',
     'What are the biggest themes here?',
-  ],
-  up_to_spot: [
-    'Catch me up on the story so far',
-    'Who are the key characters so far?',
-    'What just happened in this chapter?',
-  ],
-  before_reading: [
-    'What is this book about?',
-    'Introduce the main characters (no spoilers)',
-    'What themes should I watch for?',
   ],
 };
 
@@ -95,7 +96,7 @@ function formatSavedTime(timestamp: number): string {
 }
 
 function getModeLabel(mode: CompanionMode): string {
-  return MODE_LABELS.find((m) => m.id === mode)?.label ?? 'Full Book';
+  return MODE_LABELS.find((m) => m.id === mode)?.label ?? 'Up to My Spot';
 }
 
 function stripSpeechFormatting(text: string): string {
@@ -211,6 +212,7 @@ export function BookCompanionPanel({
   chapters,
   chapterIndex,
   sentenceIndex,
+  currentTimeSeconds,
   isBookPlaying = false,
   playbackRate = 1,
   voiceConfig,
@@ -219,9 +221,11 @@ export function BookCompanionPanel({
   onSaveNote,
   onNotice,
 }: BookCompanionPanelProps) {
-  const defaultMode: CompanionMode = 'full_book';
+  const hasStartedBook =
+    chapterIndex > 0 || (sentenceIndex ?? 0) > 0 || (currentTimeSeconds ?? 0) > 5;
+  const initialMode: CompanionMode = hasStartedBook ? 'up_to_spot' : 'before_reading';
 
-  const [mode, setMode] = useState<CompanionMode>(defaultMode);
+  const [mode, setMode] = useState<CompanionMode>(initialMode);
   const [view, setView] = useState<'ask' | 'saved'>('ask');
   const [messages, setMessages] = useState<BookCompanionMessage[]>([]);
   const [savedQuestions, setSavedQuestions] = useState<SavedCompanionExchange[]>(
@@ -233,6 +237,7 @@ export function BookCompanionPanel({
   const [error, setError] = useState<string | null>(null);
   const [autoRead, setAutoRead] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [hydratedChapters, setHydratedChapters] = useState<Chapter[] | null>(null);
   const [learnerSnap, setLearnerSnap] = useState<BookLearnerSnapshot>(() =>
     bookLearner.getSnapshot()
   );
@@ -248,6 +253,37 @@ export function BookCompanionPanel({
   useEffect(() => {
     return bookLearner.subscribe(setLearnerSnap);
   }, []);
+
+  const propsHaveParagraphs = useMemo(
+    () => chapters.some((ch) => (ch.paragraphs ?? []).some((p) => p.trim().length > 0)),
+    [chapters]
+  );
+
+  // Hydrate full chapter paragraphs from IndexedDB if the parent view only holds chapter stubs
+  useEffect(() => {
+    setHydratedChapters(null);
+    if (propsHaveParagraphs) return;
+    if (!book.chaptersInIndexedDB && book.sourceType !== 'tts') return;
+
+    let cancelled = false;
+    void loadBookChapters(book.id)
+      .then((loaded) => {
+        if (!cancelled && loaded && loaded.length > 0) {
+          setHydratedChapters(loaded);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [book.chaptersInIndexedDB, book.id, book.sourceType, propsHaveParagraphs]);
+
+  const effectiveChapters = useMemo(() => {
+    if (propsHaveParagraphs) return chapters;
+    if (hydratedChapters && hydratedChapters.length > 0) return hydratedChapters;
+    return chapters.length > 0 ? chapters : book.chapters ?? [];
+  }, [book.chapters, chapters, hydratedChapters, propsHaveParagraphs]);
 
   const learnEntry = learnerSnap.entries[book.id] ?? {
     status: 'idle',
@@ -439,13 +475,15 @@ export function BookCompanionPanel({
 
   // Always reset to a blank request view on book change while loading saved questions
   useEffect(() => {
+    const bookStarted =
+      chapterIndex > 0 || (sentenceIndex ?? 0) > 0 || (currentTimeSeconds ?? 0) > 5;
     setMessages([]);
     setSavedQuestions(loadSavedExchanges(book.id));
     setSavedQuery('');
     setView('ask');
     setError(null);
     setQuestion('');
-    setMode('full_book');
+    setMode(bookStarted ? 'up_to_spot' : 'before_reading');
     stopSpeaking();
   }, [book.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -461,8 +499,16 @@ export function BookCompanionPanel({
 
   const contextMeta = useMemo(
     () =>
-      buildCompanionContext(book, chapters, mode, chapterIndex, sentenceIndex),
-    [book, chapterIndex, chapters, mode, sentenceIndex]
+      buildCompanionContext(
+        book,
+        effectiveChapters,
+        mode,
+        chapterIndex,
+        sentenceIndex,
+        digest,
+        currentTimeSeconds
+      ),
+    [book, chapterIndex, currentTimeSeconds, digest, effectiveChapters, mode, sentenceIndex]
   );
 
   const askCompanion = useCallback(
@@ -476,6 +522,19 @@ export function BookCompanionPanel({
       const effectiveMode = options?.modeOverride ?? mode;
       const baseMessages = options?.resetThread ? [] : messages;
 
+      const reqContext =
+        effectiveMode === mode
+          ? contextMeta
+          : buildCompanionContext(
+              book,
+              effectiveChapters,
+              effectiveMode,
+              chapterIndex,
+              sentenceIndex,
+              digest,
+              currentTimeSeconds
+            );
+
       stopSpeaking();
       setError(null);
       setQuestion('');
@@ -486,7 +545,7 @@ export function BookCompanionPanel({
         role: 'user',
         text: trimmed,
         mode: effectiveMode,
-        chapterLabel: contextMeta.chapterLabel || undefined,
+        chapterLabel: reqContext.chapterLabel || undefined,
         createdAt: Date.now(),
       };
 
@@ -499,24 +558,17 @@ export function BookCompanionPanel({
       setMessages(nextMessages);
       setIsLoading(true);
 
-      const effectiveChapters = chapters.length > 0 ? chapters : book.chapters ?? [];
-      const currentChapterNum =
-        effectiveChapters[Math.max(0, Math.min(chapterIndex, Math.max(0, effectiveChapters.length - 1)))]?.number ??
-        chapterIndex + 1;
-      const hasDigest = Boolean(digest);
-      const compactContext = hasDigest && digest
-        ? formatDigestForMode(digest, effectiveMode, currentChapterNum)
-        : effectiveMode === mode
-        ? contextMeta.contextText
-        : buildCompanionContext(book, chapters, effectiveMode, chapterIndex, sentenceIndex).contextText;
       const targetedExcerpts =
         effectiveChapters.length > 0
-          ? findTargetedExcerpts(trimmed, effectiveChapters, effectiveMode, chapterIndex, 2200)
+          ? findTargetedExcerpts(
+              trimmed,
+              effectiveChapters,
+              effectiveMode,
+              chapterIndex,
+              sentenceIndex,
+              2200
+            )
           : '';
-      const hasTranscript =
-        hasDigest
-          ? (digest?.chapterCount ?? 0) > 0 || contextMeta.hasTranscript
-          : contextMeta.hasTranscript;
 
       try {
         const res = await fetch('/api/book-companion', {
@@ -527,10 +579,12 @@ export function BookCompanionPanel({
             mode: effectiveMode,
             bookTitle: book.title,
             bookAuthor: book.author,
-            chapterLabel: contextMeta.chapterLabel,
-            hasTranscript,
-            hasDigest,
-            contextText: compactContext,
+            chapterLabel: reqContext.chapterLabel,
+            spotPositionLabel: reqContext.spotPositionLabel,
+            lastSentenceText: reqContext.lastSentenceText,
+            hasTranscript: reqContext.hasTranscript,
+            hasDigest: Boolean(digest),
+            contextText: reqContext.contextText,
             targetedExcerpts,
             history: priorTurns,
           }),
@@ -552,7 +606,7 @@ export function BookCompanionPanel({
           role: 'assistant',
           text: data.answer.trim(),
           mode: effectiveMode,
-          chapterLabel: contextMeta.chapterLabel || undefined,
+          chapterLabel: reqContext.chapterLabel || undefined,
           createdAt: Date.now(),
         };
 
@@ -591,9 +645,10 @@ export function BookCompanionPanel({
       autoRead,
       book,
       chapterIndex,
-      chapters,
       contextMeta,
+      currentTimeSeconds,
       digest,
+      effectiveChapters,
       isLoading,
       messages,
       mode,
@@ -659,11 +714,11 @@ export function BookCompanionPanel({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Top Controls: Spoiler-Safe Reading Mode + Auto-Read Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#e4dfd3] dark:border-[#262c28]">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-[#e4dfd3] dark:border-[#262c28]">
         <div
           role="group"
           aria-label="Companion reading mode"
-          className="flex flex-wrap items-center gap-1"
+          className="flex flex-wrap items-center gap-1.5"
         >
           {MODE_LABELS.map((item) => (
             <button
@@ -671,7 +726,7 @@ export function BookCompanionPanel({
               type="button"
               onClick={() => setMode(item.id)}
               title={item.hint}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 mode === item.id
                   ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                   : 'bg-[#eee9dc] text-[#353d37] hover:bg-[#e3ddd0] dark:bg-[#232925] dark:text-[#b2b9b3] dark:hover:bg-[#2c342e]'
@@ -689,9 +744,9 @@ export function BookCompanionPanel({
               onClick={handleResetBlank}
               disabled={isLoading}
               title="Reset to a blank new question (previous Q&As stay saved)"
-              className="inline-flex items-center gap-1 rounded-md bg-[#eee9dc] px-2.5 py-1 text-[11px] font-semibold text-[#1a3b2b] hover:bg-[#e3ddd0] disabled:opacity-50 dark:bg-[#232925] dark:text-[#b8cfc0] dark:hover:bg-[#2c342e] cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#eee9dc] px-3 py-1.5 text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:bg-[#e3ddd0] disabled:opacity-50 dark:bg-[#232925] dark:text-[#b8cfc0] dark:hover:bg-[#2c342e] cursor-pointer whitespace-nowrap shrink-0"
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw className="h-4 w-4" strokeWidth={2.35} />
               New
             </button>
           )}
@@ -704,13 +759,13 @@ export function BookCompanionPanel({
             }}
             aria-pressed={view === 'saved'}
             title="View saved previous questions"
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
               view === 'saved'
                 ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                 : 'text-[#4f5851] hover:bg-[#eee9dc] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:bg-[#232925] dark:hover:text-[#eae7e0]'
             }`}
           >
-            <History className="h-3.5 w-3.5" />
+            <History className="h-4 w-4" strokeWidth={2.35} />
             <span>
               Saved{savedQuestions.length > 0 ? ` (${savedQuestions.length})` : ''}
             </span>
@@ -724,31 +779,31 @@ export function BookCompanionPanel({
             }}
             aria-pressed={autoRead}
             title="Automatically read new answers aloud"
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               autoRead
                 ? 'bg-[#dce8df] text-[#163626] dark:bg-[#223429] dark:text-[#b8cfc0]'
                 : 'text-[#4f5851] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0]'
             }`}
           >
             {autoRead ? (
-              <Volume2 className="h-3.5 w-3.5" />
+              <Volume2 className="h-4 w-4" strokeWidth={2.35} />
             ) : (
-              <VolumeX className="h-3.5 w-3.5" />
+              <VolumeX className="h-4 w-4" strokeWidth={2.35} />
             )}
             <span className="hidden sm:inline">{autoRead ? 'Auto-read on' : 'Read aloud'}</span>
           </button>
         </div>
-        <div className="w-full pt-0.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-medium text-[#636c65] dark:text-[#98a19a]">
+        <div className="w-full pt-0.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-medium text-[#636c65] dark:text-[#98a19a]">
           <div className="flex flex-wrap items-center gap-2">
             {learnEntry.status === 'ready' && digest ? (
-              <span className="inline-flex items-center gap-1 text-[#1a3b2b] dark:text-[#b8cfc0] font-semibold">
-                <Check className="h-3 w-3" />
+              <span className="inline-flex items-center gap-1.5 text-[#1a3b2b] dark:text-[#b8cfc0] font-semibold">
+                <Check className="h-4 w-4" strokeWidth={2.5} />
                 Learned · instant answers
                 {digest.characters.length > 0 && ` (${digest.characters.length} cast)`}
               </span>
             ) : learnEntry.status === 'learning' ? (
-              <span className="inline-flex items-center gap-1 text-[#5d2833] dark:text-[#d4aeb4] font-semibold">
-                <Loader2 className="h-3 w-3 animate-spin" />
+              <span className="inline-flex items-center gap-1.5 text-[#5d2833] dark:text-[#d4aeb4] font-semibold">
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.4} />
                 Learning book…
                 {learnerSnap.totalBooks > 1 &&
                   ` (${learnerSnap.readyCount}/${learnerSnap.totalBooks})`}
@@ -785,9 +840,9 @@ export function BookCompanionPanel({
                 onClick={() => bookLearner.enqueue(book, true, true)}
                 title="Re-learn this book"
                 aria-label="Re-learn this book"
-                className="inline-flex items-center gap-0.5 text-[#636c65] hover:text-[#121614] dark:text-[#8e9790] dark:hover:text-[#eae7e0] cursor-pointer"
+                className="inline-flex items-center gap-1 text-[#636c65] hover:text-[#121614] dark:text-[#8e9790] dark:hover:text-[#eae7e0] cursor-pointer"
               >
-                <RefreshCw className="h-2.5 w-2.5" />
+                <RefreshCw className="h-3.5 w-3.5" strokeWidth={2.35} />
               </button>
             )}
           </div>
@@ -800,14 +855,14 @@ export function BookCompanionPanel({
 
       {/* Scrollable Conversation / Saved Questions Area */}
       <div
-        className={`flex-1 overflow-y-auto py-3 space-y-3 ${
-          compact ? 'min-h-[150px]' : 'min-h-[240px] max-h-[440px]'
+        className={`flex-1 overflow-y-auto py-3.5 space-y-3.5 ${
+          compact ? 'min-h-[160px]' : 'min-h-[250px] max-h-[460px]'
         }`}
       >
         {view === 'saved' ? (
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#e4dfd3] dark:border-[#262c28]">
-              <p className="text-xs font-semibold text-[#1e2620] dark:text-[#eae7e0] tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#e4dfd3] dark:border-[#262c28]">
+              <p className="text-sm font-semibold text-[#1e2620] dark:text-[#eae7e0] tabular-nums">
                 Saved questions ({savedQuestions.length})
               </p>
               <div className="flex items-center gap-3">
@@ -815,16 +870,16 @@ export function BookCompanionPanel({
                   <button
                     type="button"
                     onClick={handleClearAllSaved}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8a3232] hover:underline dark:text-[#e8a6a6] cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8a3232] hover:underline dark:text-[#e8a6a6] cursor-pointer whitespace-nowrap"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-4 w-4" strokeWidth={2.35} />
                     Clear all
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={handleResetBlank}
-                  className="text-[11px] font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                  className="text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
                 >
                   New question
                 </button>
@@ -834,7 +889,8 @@ export function BookCompanionPanel({
             {savedQuestions.length > 4 && (
               <div className="relative">
                 <Search
-                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#636c65] dark:text-[#8e9790]"
+                  className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#636c65] dark:text-[#8e9790]"
+                  strokeWidth={2.35}
                   aria-hidden="true"
                 />
                 <input
@@ -843,26 +899,26 @@ export function BookCompanionPanel({
                   onChange={(e) => setSavedQuery(e.target.value)}
                   placeholder="Search saved questions..."
                   aria-label="Search saved questions"
-                  className="w-full rounded-lg border border-[#c7c0b2] bg-[#f8f5ef] py-1.5 pr-3 pl-8 text-xs text-[#121614] placeholder:text-[#6f7770] focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
+                  className="w-full rounded-xl border border-[#c7c0b2] bg-[#f8f5ef] py-2 pr-3 pl-9 text-sm text-[#121614] placeholder:text-[#6f7770] focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
                 />
               </div>
             )}
 
             {savedQuestions.length === 0 ? (
-              <div className="py-8 text-center space-y-2">
-                <p className="text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
+              <div className="py-8 text-center space-y-2.5">
+                <p className="text-sm font-medium text-[#5a635c] dark:text-[#98a19a]">
                   No saved questions for this book yet.
                 </p>
                 <button
                   type="button"
                   onClick={() => setView('ask')}
-                  className="rounded-lg border border-[#cfc8b8] bg-[#f7f4ec] px-3 py-1.5 text-xs font-semibold text-[#1a3b2b] hover:bg-[#ece6d9] dark:border-[#323a35] dark:bg-[#222824] dark:text-[#b8cfc0] cursor-pointer"
+                  className="rounded-xl border border-[#cfc8b8] bg-[#f7f4ec] px-4 py-2 text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:bg-[#ece6d9] dark:border-[#323a35] dark:bg-[#222824] dark:text-[#b8cfc0] cursor-pointer"
                 >
                   Ask your first question
                 </button>
               </div>
             ) : filteredSavedQuestions.length === 0 ? (
-              <p className="py-6 text-center text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
+              <p className="py-6 text-center text-sm font-medium text-[#5a635c] dark:text-[#98a19a]">
                 No saved questions match your search.
               </p>
             ) : (
@@ -872,37 +928,37 @@ export function BookCompanionPanel({
                   return (
                     <article
                       key={item.id}
-                      className="rounded-xl border border-[#dfd9cb] bg-[#f7f4ec] px-3.5 py-3 dark:border-[#2c342f] dark:bg-[#202622] space-y-2"
+                      className="rounded-xl border border-[#dfd9cb] bg-[#f7f4ec] p-4 dark:border-[#2c342f] dark:bg-[#202622] space-y-2.5"
                     >
                       <div className="space-y-1">
-                        <h4 className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#f0ede6] leading-snug">
+                        <h4 className="text-sm sm:text-base font-semibold text-[#121614] dark:text-[#f0ede6] leading-snug">
                           {item.question}
                         </h4>
-                        <p className="text-[11px] font-medium text-[#636c65] dark:text-[#8e9790]">
+                        <p className="text-xs font-medium text-[#636c65] dark:text-[#8e9790]">
                           {getModeLabel(item.mode)}
                           {item.chapterLabel ? ` · ${item.chapterLabel}` : ''}
                           {dateLabel ? ` · ${dateLabel}` : ''}
                         </p>
                       </div>
 
-                      <p className="whitespace-pre-line text-xs sm:text-sm leading-relaxed text-[#252c27] dark:text-[#dde1dc]">
+                      <p className="whitespace-pre-line text-sm sm:text-base leading-relaxed text-[#252c27] dark:text-[#dde1dc]">
                         {item.answer}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#e5dfd2] text-[11px] font-semibold dark:border-[#2b332e]">
+                      <div className="flex flex-wrap items-center gap-3.5 pt-2.5 border-t border-[#e5dfd2] text-xs font-semibold dark:border-[#2b332e]">
                         <button
                           type="button"
                           onClick={() => speakAnswer(item.id, item.answer)}
-                          className="inline-flex items-center gap-1 text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
                         >
                           {speakingMsgId === item.id ? (
                             <>
-                              <Square className="h-3 w-3 fill-current" />
+                              <Square className="h-3.5 w-3.5 fill-current" />
                               Stop reading
                             </>
                           ) : (
                             <>
-                              <Volume2 className="h-3.5 w-3.5" />
+                              <Volume2 className="h-4 w-4" strokeWidth={2.35} />
                               Read aloud
                             </>
                           )}
@@ -918,9 +974,9 @@ export function BookCompanionPanel({
                                 chapterIndex,
                               })
                             }
-                            className="inline-flex items-center gap-1 text-[#49524b] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0] cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 text-[#49524b] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0] cursor-pointer whitespace-nowrap"
                           >
-                            <BookmarkPlus className="h-3.5 w-3.5" />
+                            <BookmarkPlus className="h-4 w-4" strokeWidth={2.35} />
                             Save note
                           </button>
                         )}
@@ -929,9 +985,9 @@ export function BookCompanionPanel({
                           type="button"
                           onClick={() => handleAskAgain(item)}
                           disabled={isLoading}
-                          className="inline-flex items-center gap-1 text-[#49524b] hover:text-[#121614] disabled:opacity-50 dark:text-[#9ca59e] dark:hover:text-[#eae7e0] cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 text-[#49524b] hover:text-[#121614] disabled:opacity-50 dark:text-[#9ca59e] dark:hover:text-[#eae7e0] cursor-pointer whitespace-nowrap"
                         >
-                          <RotateCcw className="h-3 w-3" />
+                          <RotateCcw className="h-4 w-4" strokeWidth={2.35} />
                           Ask again
                         </button>
 
@@ -940,9 +996,9 @@ export function BookCompanionPanel({
                           onClick={() => handleDeleteSaved(item.id)}
                           aria-label={`Delete saved question: ${item.question}`}
                           title="Delete saved question"
-                          className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[#6c746d] hover:bg-[#f2e8e8] hover:text-[#9b3a3a] dark:text-[#8d968f] dark:hover:bg-[#322222] cursor-pointer"
+                          className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#6c746d] hover:bg-[#f2e8e8] hover:text-[#9b3a3a] dark:text-[#8d968f] dark:hover:bg-[#322222] cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-[18px] w-[18px]" strokeWidth={2.35} />
                         </button>
                       </div>
                     </article>
@@ -952,15 +1008,40 @@ export function BookCompanionPanel({
             )}
           </div>
         ) : messages.length === 0 ? (
-          <div className="space-y-3 py-1">
-            {digest ? (
-              <div className="rounded-lg border border-[#dfd9cb] bg-[#f7f4ec] px-3 py-2.5 text-xs leading-relaxed text-[#2d3530] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#d8ddd9]">
-                <p>
-                  {mode === 'before_reading' && digest.spoilerFreeTeaser
-                    ? digest.spoilerFreeTeaser
-                    : digest.overview}
+          <div className="space-y-3.5 py-1">
+            {mode === 'up_to_spot' ? (
+              <div className="rounded-xl border border-[#dfd9cb] bg-[#f7f4ec] px-4 py-3 text-sm leading-relaxed text-[#2d3530] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#d8ddd9] space-y-1.5">
+                <p className="font-semibold text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
+                  {contextMeta.coverageLabel}
                 </p>
-                <p className="mt-1.5 text-[10px] font-semibold text-[#5a635c] dark:text-[#98a19a] tabular-nums">
+                {contextMeta.lastSentenceText ? (
+                  <p className="line-clamp-2 italic text-[#424b44] dark:text-[#b4bcb6]">
+                    Last voice read: “{contextMeta.lastSentenceText}”
+                  </p>
+                ) : (
+                  <p className="text-[#49524b] dark:text-[#a4aba5]">
+                    {activeModeInfo.hint}
+                  </p>
+                )}
+                <p className="text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
+                  Answers stop at this exact line to protect you from spoilers ahead.
+                </p>
+              </div>
+            ) : mode === 'before_reading' ? (
+              <div className="rounded-xl border border-[#dfd9cb] bg-[#f7f4ec] px-4 py-3 text-sm leading-relaxed text-[#2d3530] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#d8ddd9]">
+                <p>
+                  {digest?.spoilerFreeTeaser || activeModeInfo.hint}
+                </p>
+                {digest && (
+                  <p className="mt-1.5 text-xs font-semibold text-[#5a635c] dark:text-[#98a19a]">
+                    Spoiler-free orientation ready · asks stay strictly before Chapter 1 events
+                  </p>
+                )}
+              </div>
+            ) : digest ? (
+              <div className="rounded-xl border border-[#dfd9cb] bg-[#f7f4ec] px-4 py-3 text-sm leading-relaxed text-[#2d3530] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#d8ddd9]">
+                <p>{digest.overview}</p>
+                <p className="mt-1.5 text-xs font-semibold text-[#5a635c] dark:text-[#98a19a] tabular-nums">
                   Ready in memory · {digest.characters.length} characters ·{' '}
                   {digest.chapterSummaries.length} chapter notes
                   {learnerSnap.isProcessing &&
@@ -969,20 +1050,20 @@ export function BookCompanionPanel({
                 </p>
               </div>
             ) : (
-              <p className="text-xs leading-relaxed text-[#49524b] dark:text-[#a4aba5]">
+              <p className="text-sm leading-relaxed text-[#49524b] dark:text-[#a4aba5]">
                 {activeModeInfo.hint}
                 {!contextMeta.hasTranscript &&
                   ' (No text transcript is attached to this file yet, so answers use its title and description.)'}
               </p>
             )}
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {STARTER_PROMPTS[mode].map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
                   disabled={isLoading}
                   onClick={() => void askCompanion(prompt)}
-                  className="rounded-lg border border-[#cfc8b8] bg-[#f7f4ec] px-3 py-1.5 text-left text-xs font-medium text-[#1e2620] hover:bg-[#ece6d9] disabled:opacity-50 dark:border-[#323a35] dark:bg-[#222824] dark:text-[#dfe3df] dark:hover:bg-[#2a322c] cursor-pointer"
+                  className="rounded-xl border border-[#cfc8b8] bg-[#f7f4ec] px-3.5 py-2 text-left text-xs sm:text-sm font-medium text-[#1e2620] hover:bg-[#ece6d9] disabled:opacity-50 dark:border-[#323a35] dark:bg-[#222824] dark:text-[#dfe3df] dark:hover:bg-[#2a322c] cursor-pointer"
                 >
                   {prompt}
                 </button>
@@ -992,9 +1073,9 @@ export function BookCompanionPanel({
               <button
                 type="button"
                 onClick={() => setView('saved')}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer tabular-nums"
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer tabular-nums"
               >
-                <History className="h-3.5 w-3.5" />
+                <History className="h-4 w-4" strokeWidth={2.35} />
                 View {savedQuestions.length} saved previous{' '}
                 {savedQuestions.length === 1 ? 'question' : 'questions'}
               </button>
@@ -1012,26 +1093,26 @@ export function BookCompanionPanel({
                 }
               >
                 {msg.role === 'user' ? (
-                  <div className="max-w-[88%] rounded-xl rounded-br-sm bg-[#1a3b2b] px-3.5 py-2 text-xs sm:text-sm font-medium text-[#fcfbf8] dark:bg-[#2b4235] dark:text-[#eef3ef]">
+                  <div className="max-w-[88%] rounded-xl rounded-br-sm bg-[#1a3b2b] px-4 py-2.5 text-sm sm:text-base font-medium text-[#fcfbf8] dark:bg-[#2b4235] dark:text-[#eef3ef]">
                     {msg.text}
                   </div>
                 ) : (
-                  <div className="w-full rounded-xl rounded-bl-sm border border-[#dfd9cb] bg-[#f7f4ec] px-3.5 py-3 text-xs sm:text-sm leading-relaxed text-[#1d231f] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#e5e8e4]">
+                  <div className="w-full rounded-xl rounded-bl-sm border border-[#dfd9cb] bg-[#f7f4ec] px-4 py-3.5 text-sm sm:text-base leading-relaxed text-[#1d231f] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#e5e8e4]">
                     <div className="whitespace-pre-line font-normal">{msg.text}</div>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-3 pt-2 border-t border-[#e5dfd2] text-[11px] font-semibold dark:border-[#2b332e]">
+                    <div className="mt-3 flex flex-wrap items-center gap-3.5 pt-2.5 border-t border-[#e5dfd2] text-xs font-semibold dark:border-[#2b332e]">
                       <button
                         type="button"
                         onClick={() => speakAnswer(msg.id, msg.text)}
-                        className="inline-flex items-center gap-1 text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                       >
                         {speakingMsgId === msg.id ? (
                           <>
-                            <Square className="h-3 w-3 fill-current" />
+                            <Square className="h-3.5 w-3.5 fill-current" />
                             Stop reading
                           </>
                         ) : (
                           <>
-                            <Volume2 className="h-3.5 w-3.5" />
+                            <Volume2 className="h-4 w-4" strokeWidth={2.35} />
                             Read aloud
                           </>
                         )}
@@ -1047,15 +1128,15 @@ export function BookCompanionPanel({
                               chapterIndex,
                             })
                           }
-                          className="inline-flex items-center gap-1 text-[#49524b] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 text-[#49524b] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0] cursor-pointer"
                         >
-                          <BookmarkPlus className="h-3.5 w-3.5" />
+                          <BookmarkPlus className="h-4 w-4" strokeWidth={2.35} />
                           Save note
                         </button>
                       )}
 
                       {msg.chapterLabel && (
-                        <span className="ml-auto text-[10px] font-medium text-[#6c746d] dark:text-[#8d968f] truncate">
+                        <span className="ml-auto text-xs font-medium text-[#6c746d] dark:text-[#8d968f] truncate">
                           {msg.chapterLabel}
                         </span>
                       )}
@@ -1066,21 +1147,21 @@ export function BookCompanionPanel({
             ))}
 
             {isLoading && (
-              <div className="inline-flex items-center gap-2 rounded-xl border border-[#dfd9cb] bg-[#f7f4ec] px-3.5 py-2.5 text-xs font-medium text-[#49524b] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#a4aba5]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <div className="inline-flex items-center gap-2 rounded-xl border border-[#dfd9cb] bg-[#f7f4ec] px-4 py-2.5 text-sm font-medium text-[#49524b] dark:border-[#2c342f] dark:bg-[#202622] dark:text-[#a4aba5]">
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.4} />
                 {digest ? 'Answering…' : 'Checking the book…'}
               </div>
             )}
 
             {!isLoading && messages.some((m) => m.role === 'assistant') && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] font-medium text-[#5a635c] dark:text-[#98a19a]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
                 <span>Saved automatically to history.</span>
                 <button
                   type="button"
                   onClick={handleResetBlank}
-                  className="inline-flex items-center gap-1 font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                 >
-                  <RotateCcw className="h-3 w-3" />
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={2.35} />
                   Start a new blank question
                 </button>
               </div>
@@ -1091,7 +1172,7 @@ export function BookCompanionPanel({
         {error && (
           <p
             role="alert"
-            className="rounded-lg border border-[#d6b3b3] bg-[#f9eded] px-3 py-2 text-xs font-medium text-[#7c2828] dark:border-[#5b3434] dark:bg-[#2c1c1c] dark:text-[#efb8b8]"
+            className="rounded-xl border border-[#d6b3b3] bg-[#f9eded] px-4 py-2.5 text-sm font-medium text-[#7c2828] dark:border-[#5b3434] dark:bg-[#2c1c1c] dark:text-[#efb8b8]"
           >
             {error}
           </p>
@@ -1103,7 +1184,7 @@ export function BookCompanionPanel({
       {/* Input Composer */}
       <form
         onSubmit={handleSubmit}
-        className="flex items-center gap-2 pt-2.5 border-t border-[#e4dfd3] dark:border-[#262c28]"
+        className="flex items-center gap-2.5 pt-3 border-t border-[#e4dfd3] dark:border-[#262c28]"
       >
         <input
           type="text"
@@ -1111,20 +1192,22 @@ export function BookCompanionPanel({
           onChange={(e) => setQuestion(e.target.value)}
           placeholder={
             mode === 'before_reading'
-              ? 'Ask before you start reading…'
-              : 'Ask about a character, scene, or catch-up…'
+              ? 'Ask before you start reading (no spoilers)…'
+              : mode === 'up_to_spot'
+              ? 'Ask about what the voice has read so far…'
+              : 'Ask about any character, scene, or full plot…'
           }
           aria-label="Ask the reading companion"
           disabled={isLoading}
-          className="min-w-0 flex-1 rounded-lg border border-[#c7c0b2] bg-[#f8f5ef] px-3 py-2 text-xs sm:text-sm text-[#121614] placeholder:text-[#6f7770] focus:border-[#1a3b2b] focus:outline-none disabled:opacity-60 dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
+          className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-[#c7c0b2] bg-[#f8f5ef] px-3.5 py-2.5 text-sm sm:text-base text-[#121614] placeholder:text-[#6f7770] focus:border-[#1a3b2b] focus:outline-none disabled:opacity-60 dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
         />
         <button
           type="submit"
           disabled={!question.trim() || isLoading}
           aria-label="Ask companion"
-          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3.5 py-2 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+          className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap shrink-0"
         >
-          <Send className="h-3.5 w-3.5" />
+          <Send className="h-[18px] w-[18px]" strokeWidth={2.35} />
           <span className="hidden sm:inline">Ask</span>
         </button>
       </form>

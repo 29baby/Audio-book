@@ -255,7 +255,7 @@ export function ListeningRhythmCard({
   return (
     <section
       aria-label="Listening rhythm and goals"
-      className="folio-card relative overflow-hidden rounded-xl bg-[#fcfbf8] p-5 sm:p-6 dark:bg-[#1c201d] space-y-5"
+      className="folio-card relative overflow-hidden rounded-2xl bg-[#fcfbf8] p-5 sm:p-7 dark:bg-[#1c201d] space-y-6"
     >
       {/* Tasteful Celebration Confetti Layer */}
       {showConfetti && (
@@ -278,20 +278,22 @@ export function ListeningRhythmCard({
       )}
 
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Target className="h-5 w-5 shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+      <div className="flex flex-wrap items-center justify-between gap-3.5 border-b border-[#cfc9bb] pb-4 dark:border-[#2c322e]">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#b8b1a3] bg-[#f1ede4] text-[#1a3b2b] dark:border-[#353c37] dark:bg-[#232925] dark:text-[#b8cfc0]">
+            <Target className="h-6 w-6" strokeWidth={2.35} />
+          </span>
           <div className="min-w-0">
-            <h2 className="font-display text-xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
               Listening Rhythm
             </h2>
-            <p className="text-xs font-medium text-[#49524b] dark:text-[#9ca59e] tabular-nums">
+            <p className="text-sm font-medium text-[#49524b] dark:text-[#9ca59e] tabular-nums">
               {metrics.todayMinutes} / {safeDailyGoal} min today · {metrics.totalWeekMin} min last 7 days
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           {metrics.dailyGoalReached && (
             <button
               type="button"
@@ -305,9 +307,9 @@ export function ListeningRhythmCard({
                   }`
                 )
               }
-              className="folio-btn inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border-[#c89b3c]/70 bg-[#fbf4e1] px-3 py-1.5 text-xs font-semibold text-[#6a4c0e] hover:bg-[#f6ead0] dark:border-[#80652b] dark:bg-[#2a2417] dark:text-[#ebd08a] cursor-pointer whitespace-nowrap"
+              className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-[#c89b3c]/70 bg-[#fbf4e1] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#6a4c0e] hover:bg-[#f6ead0] dark:border-[#80652b] dark:bg-[#2a2417] dark:text-[#ebd08a] cursor-pointer whitespace-nowrap"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-[18px] w-[18px]" strokeWidth={2.4} />
               Goal Met
             </button>
           )}
@@ -315,13 +317,13 @@ export function ListeningRhythmCard({
           <button
             type="button"
             onClick={() => setIsEditingGoals((v) => !v)}
-            className={`folio-btn inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap ${
               isEditingGoals
                 ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                 : 'border-[#b0a99b] bg-[#f4f0e7] text-[#121614] hover:bg-[#e8e2d5] dark:border-[#353c37] dark:bg-[#151a17] dark:text-[#eae7e0] dark:hover:bg-[#232925]'
             }`}
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <SlidersHorizontal className="h-[18px] w-[18px]" strokeWidth={2.4} />
             {isEditingGoals ? 'Done' : 'Edit Goals'}
           </button>
         </div>
@@ -332,17 +334,17 @@ export function ListeningRhythmCard({
         <div
           role="status"
           aria-live="polite"
-          className="flex items-start justify-between gap-3 rounded-xl border border-[#c89b3c] bg-[#fbf4e1] p-4 dark:border-[#8b6d2e] dark:bg-[#292214]"
+          className="flex items-start justify-between gap-3.5 rounded-xl border border-[#c89b3c] bg-[#fbf4e1] p-4 sm:p-5 dark:border-[#8b6d2e] dark:bg-[#292214]"
         >
-          <div className="flex items-start gap-3 min-w-0">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#ebd08a] dark:text-[#1f180b]">
-              <Award className="h-5 w-5" />
+          <div className="flex items-start gap-3.5 min-w-0">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#ebd08a] dark:text-[#1f180b]">
+              <Award className="h-6 w-6" strokeWidth={2.35} />
             </span>
             <div className="min-w-0">
-              <p className="font-display text-base font-semibold text-[#121614] dark:text-[#f8eed2]">
+              <p className="font-display text-lg font-semibold text-[#121614] dark:text-[#f8eed2]">
                 {celebrationBanner.title}
               </p>
-              <p className="mt-0.5 text-xs font-medium text-[#4a3c1d] dark:text-[#e2cfa1]">
+              <p className="mt-0.5 text-sm font-medium text-[#4a3c1d] dark:text-[#e2cfa1]">
                 {celebrationBanner.subtitle}
               </p>
             </div>
@@ -351,22 +353,22 @@ export function ListeningRhythmCard({
             type="button"
             onClick={() => setCelebrationBanner(null)}
             aria-label="Dismiss celebration"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#6a4c0e] hover:bg-[#f0e3c0] dark:text-[#ebd08a] dark:hover:bg-[#3a301c] cursor-pointer"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#6a4c0e] hover:bg-[#f0e3c0] dark:text-[#ebd08a] dark:hover:bg-[#3a301c] cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" strokeWidth={2.4} />
           </button>
         </div>
       )}
 
       {/* Inline Goal Editor */}
       {isEditingGoals && (
-        <div className="rounded-xl border border-[#cfc9bb] bg-[#f4f0e7] p-4 sm:p-5 dark:border-[#2c322e] dark:bg-[#151a17] space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-xl border border-[#cfc9bb] bg-[#f4f0e7] p-4 sm:p-6 dark:border-[#2c322e] dark:bg-[#151a17] space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div>
-              <h3 className="font-display text-base font-semibold text-[#121614] dark:text-[#eae7e0]">
+              <h3 className="font-display text-lg font-semibold text-[#121614] dark:text-[#eae7e0]">
                 Customize Your Listening Goals
               </h3>
-              <p className="text-xs font-medium text-[#49524b] dark:text-[#9ca59e]">
+              <p className="text-sm font-medium text-[#49524b] dark:text-[#9ca59e]">
                 Starts with a balanced 30 min / 5 days baseline. Adjust freely to match your routine.
               </p>
             </div>
@@ -380,24 +382,24 @@ export function ListeningRhythmCard({
                 });
                 onNotice?.('Reset listening goals to 30 min/day · 5 days/week');
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5d2833] hover:underline dark:text-[#d4aeb4] cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#5d2833] hover:underline dark:text-[#d4aeb4] cursor-pointer"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-4 w-4" strokeWidth={2.4} />
               Reset default
             </button>
           </div>
 
-          <div className="grid gap-5 md:grid-cols-2">
+          <div className="grid gap-6 md:grid-cols-2">
             {/* Daily Target */}
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="daily-goal-input"
-                  className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]"
+                  className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]"
                 >
                   Daily Minutes Goal
                 </label>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <input
                     id="daily-goal-input"
                     type="number"
@@ -409,9 +411,9 @@ export function ListeningRhythmCard({
                       const val = Math.max(5, Math.min(480, Math.round(Number(e.target.value) || 5)));
                       onUpdateGoals({ dailyGoalMinutes: val });
                     }}
-                    className="w-16 rounded-md border border-[#b0a99b] bg-[#fcfbf8] px-2 py-1 text-right text-xs font-semibold text-[#121614] tabular-nums focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#eae7e0]"
+                    className="w-20 rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-2.5 py-1.5 text-right text-sm font-semibold text-[#121614] tabular-nums focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#eae7e0]"
                   />
-                  <span className="text-xs font-medium text-[#49524b] dark:text-[#9ca59e]">
+                  <span className="text-sm font-medium text-[#49524b] dark:text-[#9ca59e]">
                     min
                   </span>
                 </div>
@@ -427,10 +429,10 @@ export function ListeningRhythmCard({
                 onChange={(e) =>
                   onUpdateGoals({ dailyGoalMinutes: Number(e.target.value) })
                 }
-                className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[#d6d0c3] accent-[#1a3b2b] dark:bg-[#2a312c] dark:accent-[#b8cfc0]"
+                className="h-2 w-full cursor-pointer appearance-none rounded-full bg-[#d6d0c3] accent-[#1a3b2b] dark:bg-[#2a312c] dark:accent-[#b8cfc0]"
               />
 
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {DAILY_PRESETS.map((preset) => {
                   const active = safeDailyGoal === preset;
                   return (
@@ -438,7 +440,7 @@ export function ListeningRhythmCard({
                       key={preset}
                       type="button"
                       onClick={() => onUpdateGoals({ dailyGoalMinutes: preset })}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer tabular-nums transition-colors ${
+                      className={`rounded-lg border px-3 py-1.5 text-xs sm:text-sm font-semibold cursor-pointer tabular-nums transition-colors ${
                         active
                           ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                           : 'border-[#c4bdb0] bg-[#fcfbf8] text-[#353d37] hover:bg-[#eae4d8] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#b2b9b3]'
@@ -453,16 +455,16 @@ export function ListeningRhythmCard({
 
             {/* Weekly Days & Celebration Toggle */}
             <div className="space-y-4">
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                  <span className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                     Weekly Active Days Goal
                   </span>
-                  <span className="text-xs font-semibold text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
+                  <span className="text-sm font-semibold text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
                     {safeWeeklyDays} {safeWeeklyDays === 1 ? 'day' : 'days'} / week
                   </span>
                 </div>
-                <div className="grid grid-cols-7 gap-1.5">
+                <div className="grid grid-cols-7 gap-2">
                   {[1, 2, 3, 4, 5, 6, 7].map((d) => {
                     const active = safeWeeklyDays === d;
                     return (
@@ -470,7 +472,7 @@ export function ListeningRhythmCard({
                         key={d}
                         type="button"
                         onClick={() => onUpdateGoals({ weeklyGoalDays: d })}
-                        className={`rounded-md border py-1.5 text-xs font-semibold cursor-pointer tabular-nums transition-colors ${
+                        className={`rounded-lg border py-2 text-xs sm:text-sm font-semibold cursor-pointer tabular-nums transition-colors ${
                           active
                             ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                             : 'border-[#c4bdb0] bg-[#fcfbf8] text-[#353d37] hover:bg-[#eae4d8] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#b2b9b3]'
@@ -483,12 +485,12 @@ export function ListeningRhythmCard({
                 </div>
               </div>
 
-              <label className="flex items-center justify-between gap-3 rounded-lg border border-[#d6d0c3] bg-[#fcfbf8] px-3 py-2.5 cursor-pointer dark:border-[#2c322e] dark:bg-[#1c211e]">
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-[#d6d0c3] bg-[#fcfbf8] px-4 py-3 cursor-pointer dark:border-[#2c322e] dark:bg-[#1c211e]">
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                  <p className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                     Goal Celebrations
                   </p>
-                  <p className="text-[11px] font-medium text-[#5a635c] dark:text-[#98a19a]">
+                  <p className="text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
                     Celebrate with a milestone banner when you cross your goal
                   </p>
                 </div>
@@ -498,7 +500,7 @@ export function ListeningRhythmCard({
                   onChange={(e) =>
                     onUpdateGoals({ celebrateGoals: e.target.checked })
                   }
-                  className="h-4 w-4 accent-[#1a3b2b] dark:accent-[#b8cfc0] cursor-pointer"
+                  className="h-5 w-5 accent-[#1a3b2b] dark:accent-[#b8cfc0] cursor-pointer"
                 />
               </label>
             </div>
@@ -509,9 +511,9 @@ export function ListeningRhythmCard({
       {/* Main Content: Goal Ring + Metrics + 7-Day Chart */}
       <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
         {/* Left: Today's Daily Goal Ring */}
-        <div className="flex items-center gap-4 lg:col-span-5">
-          <div className="relative h-24 w-24 shrink-0">
-            <svg className="h-24 w-24 -rotate-90" viewBox="0 0 96 96">
+        <div className="flex items-center gap-5 lg:col-span-5">
+          <div className="relative h-28 w-28 shrink-0">
+            <svg className="h-28 w-28 -rotate-90" viewBox="0 0 96 96">
               <circle
                 cx="48"
                 cy="48"
@@ -538,13 +540,13 @@ export function ListeningRhythmCard({
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center tabular-nums">
               {metrics.dailyGoalReached ? (
-                <Award className="h-6 w-6 text-[#c89b3c] dark:text-[#ebd08a]" />
+                <Award className="h-7 w-7 text-[#c89b3c] dark:text-[#ebd08a]" strokeWidth={2.35} />
               ) : (
                 <>
-                  <span className="font-display text-xl font-semibold text-[#121614] dark:text-[#f2efe9]">
+                  <span className="font-display text-2xl font-semibold text-[#121614] dark:text-[#f2efe9]">
                     {metrics.dailyProgressPct}%
                   </span>
-                  <span className="text-[10px] font-medium text-[#5a635c] dark:text-[#98a19a]">
+                  <span className="text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
                     today
                   </span>
                 </>
@@ -552,18 +554,18 @@ export function ListeningRhythmCard({
             </div>
           </div>
 
-          <div className="min-w-0 space-y-2">
+          <div className="min-w-0 space-y-2.5">
             <div>
-              <p className="text-[11px] font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
+              <p className="text-xs sm:text-sm font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
                 {metrics.dailyGoalReached ? 'Daily goal crossed' : 'Daily listening goal'}
               </p>
-              <p className="font-display text-2xl font-semibold text-[#121614] dark:text-[#f2efe9] tabular-nums">
+              <p className="font-display text-3xl font-semibold text-[#121614] dark:text-[#f2efe9] tabular-nums">
                 {metrics.todayMinutes}{' '}
-                <span className="text-sm font-medium text-[#5a635c] dark:text-[#98a19a]">
+                <span className="text-base font-medium text-[#5a635c] dark:text-[#98a19a]">
                   / {safeDailyGoal} min
                 </span>
               </p>
-              <p className="text-xs font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+              <p className="text-sm font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
                 {metrics.dailyGoalReached
                   ? bonusMinutes > 0
                     ? `+${bonusMinutes} bonus min beyond your goal`
@@ -572,10 +574,10 @@ export function ListeningRhythmCard({
               </p>
             </div>
 
-            {/* Compact Habit Stat Pills */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-semibold text-[#353d37] dark:text-[#cfd4cf] tabular-nums">
-              <span className="inline-flex items-center gap-1">
-                <Flame className="h-3.5 w-3.5 text-[#b45d2a] dark:text-[#e39b6e]" />
+            {/* Compact Habit Stat Readout */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm font-semibold text-[#353d37] dark:text-[#cfd4cf] tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <Flame className="h-[18px] w-[18px] text-[#b45d2a] dark:text-[#e39b6e]" strokeWidth={2.4} />
                 {metrics.streak}-day streak
               </span>
               <span>
@@ -587,20 +589,20 @@ export function ListeningRhythmCard({
         </div>
 
         {/* Right: Upgraded 7-Day Rhythm Bar Chart with Goal Line */}
-        <div className="lg:col-span-7 space-y-2.5">
-          <div className="space-y-1.5 pt-4">
-            <div className="relative h-28">
+        <div className="lg:col-span-7 space-y-3">
+          <div className="space-y-2 pt-5">
+            <div className="relative h-32">
               {/* Horizontal Daily Goal Reference Line */}
               <div
                 className="pointer-events-none absolute right-0 left-0 border-t border-dashed border-[#b88b2e] dark:border-[#c9a555] z-10"
                 style={{ bottom: `${goalLineBottomPct}%` }}
               >
-                <span className="absolute -top-4 right-0 rounded bg-[#fbf4e1] px-1.5 py-0.5 text-[10px] font-semibold text-[#6a4c0e] dark:bg-[#2a2417] dark:text-[#ebd08a] tabular-nums">
+                <span className="absolute -top-5 right-0 rounded-md bg-[#fbf4e1] px-2 py-0.5 text-xs font-semibold text-[#6a4c0e] dark:bg-[#2a2417] dark:text-[#ebd08a] tabular-nums">
                   Goal {safeDailyGoal}m
                 </span>
               </div>
 
-              <div className="grid h-full grid-cols-7 gap-2 items-end">
+              <div className="grid h-full grid-cols-7 gap-2.5 items-end">
                 {metrics.days.map((day) => {
                   const heightPct =
                     day.minutes > 0
@@ -617,9 +619,9 @@ export function ListeningRhythmCard({
                         (day.minutes / safeDailyGoal) * 100
                       )}% of goal)`}
                     >
-                      <span className="mb-1 flex h-3.5 items-center text-[10px] font-semibold tabular-nums text-[#5a635c] dark:text-[#98a19a]">
+                      <span className="mb-1 flex h-4 items-center text-xs font-semibold tabular-nums text-[#5a635c] dark:text-[#98a19a]">
                         {day.goalMet ? (
-                          <Check className="h-3 w-3 text-[#c89b3c] dark:text-[#ebd08a]" />
+                          <Check className="h-4 w-4 text-[#c89b3c] dark:text-[#ebd08a]" strokeWidth={2.5} />
                         ) : day.minutes > 0 ? (
                           `${day.minutes}m`
                         ) : (
@@ -648,7 +650,7 @@ export function ListeningRhythmCard({
               </div>
             </div>
 
-            <div className="grid grid-cols-7 gap-2">
+            <div className="grid grid-cols-7 gap-2.5">
               {metrics.days.map((day) => {
                 const isSelected = activeDay?.key === day.key;
                 return (
@@ -656,7 +658,7 @@ export function ListeningRhythmCard({
                     key={day.key}
                     type="button"
                     onClick={() => setSelectedDayKey(day.key)}
-                    className={`text-center text-[10px] font-semibold cursor-pointer ${
+                    className={`text-center text-xs font-semibold cursor-pointer ${
                       day.isToday || isSelected
                         ? 'text-[#121614] dark:text-[#f2efe9]'
                         : 'text-[#6c746d] dark:text-[#8d968f]'
@@ -670,7 +672,7 @@ export function ListeningRhythmCard({
           </div>
 
           {/* Selected Day Readout */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e0dbd0] pt-2 text-[11px] font-medium text-[#49524b] dark:border-[#2a312c] dark:text-[#a4aba5] tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e0dbd0] pt-2.5 text-xs sm:text-sm font-medium text-[#49524b] dark:border-[#2a312c] dark:text-[#a4aba5] tabular-nums">
             <span>
               <strong className="font-semibold text-[#121614] dark:text-[#eae7e0]">
                 {activeDay?.label}

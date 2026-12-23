@@ -134,13 +134,13 @@ export function BookmarksView({
       {/* Editorial Archive Masthead */}
       <header className="flex flex-col gap-5 border-b border-[#c7c0b2] pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-[#2c322e]">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#5d2833] dark:text-[#c9a4aa]">
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#5d2833] dark:text-[#c9a4aa]">
             Commonplace Archive
           </p>
           <h1 className="mt-1.5 font-display text-3xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0] sm:text-4xl">
             Bookmarks &amp; Notes
           </h1>
-          <p className="mt-2 text-sm font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+          <p className="mt-2 text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
             {filtered.length} {filtered.length === 1 ? 'saved passage' : 'saved passages'}
             {booksWithBookmarks.length > 0 &&
               ` across ${booksWithBookmarks.length} ${booksWithBookmarks.length === 1 ? 'title' : 'titles'}`}
@@ -149,19 +149,19 @@ export function BookmarksView({
         </div>
 
         {filtered.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={handleExportMarkdown}
-              className="folio-btn inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#fcfbf8] px-3.5 py-2 text-xs font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap"
+              className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-[18px] w-[18px]" strokeWidth={2.35} />
               Export Markdown
             </button>
             <button
               type="button"
               onClick={handleExportJson}
-              className="folio-btn inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#fcfbf8] px-3.5 py-2 text-xs font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap"
+              className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap"
             >
               JSON
             </button>
@@ -174,7 +174,8 @@ export function BookmarksView({
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <div className="relative flex-1">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#49524b] dark:text-[#8d968f]"
+              className="pointer-events-none absolute top-1/2 left-3.5 h-5 w-5 -translate-y-1/2 text-[#49524b] dark:text-[#8d968f]"
+              strokeWidth={2.35}
               aria-hidden="true"
             />
             <input
@@ -182,7 +183,7 @@ export function BookmarksView({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search passages, notes, titles, authors, or chapters..."
-              className="w-full rounded-lg border border-[#b0a99b] bg-[#fcfbf8] py-2.5 pr-3 pl-10 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#2c322e] dark:bg-[#1c201d] dark:text-[#eae7e0]"
+              className="w-full rounded-xl border border-[#b0a99b] bg-[#fcfbf8] py-3 pr-3.5 pl-11 text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#2c322e] dark:bg-[#1c201d] dark:text-[#eae7e0]"
             />
           </div>
 
@@ -191,7 +192,7 @@ export function BookmarksView({
               value={filterBookId}
               onChange={(e) => setFilterBookId(e.target.value)}
               aria-label="Filter bookmarks by book"
-              className="min-h-[42px] flex-1 sm:flex-none rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-3 py-2 text-xs sm:text-sm font-semibold text-[#121614] dark:border-[#2c322e] dark:bg-[#1c201d] dark:text-[#eae7e0] sm:w-56 cursor-pointer"
+              className="min-h-[44px] flex-1 sm:flex-none rounded-xl border border-[#b0a99b] bg-[#fcfbf8] px-3.5 py-2 text-sm font-semibold text-[#121614] dark:border-[#2c322e] dark:bg-[#1c201d] dark:text-[#eae7e0] sm:w-60 cursor-pointer"
             >
               <option value="all">All Books &amp; Articles</option>
               {booksWithBookmarks.map((b) => (
@@ -206,9 +207,9 @@ export function BookmarksView({
               onClick={() =>
                 setSortMode((m) => (m === 'recent' ? 'reading-order' : 'recent'))
               }
-              className="folio-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#fcfbf8] px-3.5 py-2 text-xs font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap"
+              className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap"
             >
-              <ArrowDownUp className="h-3.5 w-3.5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+              <ArrowDownUp className="h-[18px] w-[18px] text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.35} />
               {sortMode === 'recent' ? 'Newest First' : 'Reading Order'}
             </button>
           </div>
@@ -218,13 +219,13 @@ export function BookmarksView({
       {/* Literary Folio Plates */}
       {filtered.length === 0 ? (
         <div className="folio-card rounded-2xl bg-[#fcfbf8] p-10 sm:p-14 text-center dark:bg-[#1c201d]">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#1a3b2b] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#b8cfc0]">
-            <BookOpen className="h-5 w-5" />
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[#b0a99b] bg-[#f1ede4] text-[#1a3b2b] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#b8cfc0]">
+            <BookOpen className="h-7 w-7" strokeWidth={2.3} />
           </div>
-          <h2 className="mt-4 font-display text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+          <h2 className="mt-4 font-display text-2xl sm:text-3xl font-semibold text-[#121614] dark:text-[#eae7e0]">
             {bookmarks.length === 0 ? 'Your commonplace archive is empty' : 'No matching passages'}
           </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#49524b] dark:text-[#a4aba5]">
+          <p className="mx-auto mt-2 max-w-md text-sm sm:text-base leading-relaxed text-[#49524b] dark:text-[#a4aba5]">
             {bookmarks.length === 0
               ? 'While listening or reading along, select any single line, paragraph, or multi-paragraph passage to preserve and share it here.'
               : 'Try adjusting your search keywords or clearing the book filter.'}
@@ -251,8 +252,8 @@ export function BookmarksView({
                 className="folio-card overflow-hidden rounded-2xl bg-[#fcfbf8] dark:bg-[#1c201d]"
               >
                 {/* Accession Header Strip */}
-                <div className="flex flex-col gap-2.5 border-b border-[#cfc9bb] bg-[#f3efe6] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-[#2a302c] dark:bg-[#171b18]">
-                  <div className="flex items-center gap-3 min-w-0">
+                <div className="flex flex-col gap-2.5 border-b border-[#cfc9bb] bg-[#f3efe6] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-[#2a302c] dark:bg-[#171b18]">
+                  <div className="flex items-center gap-3.5 min-w-0">
                     {book && (
                       <button
                         type="button"
@@ -263,21 +264,21 @@ export function BookmarksView({
                         <CoverArt
                           book={book}
                           showTitleOnFallback={false}
-                          className="h-12 w-9 rounded border border-[#b0a99b] dark:border-[#353c37]"
+                          className="h-14 w-11 rounded-md border border-[#b0a99b] dark:border-[#353c37]"
                         />
                       </button>
                     )}
 
                     <div className="min-w-0">
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
+                      <p className="text-xs font-semibold uppercase tracking-[0.13em] text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
                         {meta.kicker}
                         {meta.timeLabel && ` · ${meta.timeLabel}`}
                         {excerptWords > 0 && ` · ${excerptWords} ${excerptWords === 1 ? 'word' : 'words'}`}
                       </p>
-                      <h2 className="mt-0.5 font-display text-base sm:text-lg font-semibold leading-snug text-[#121614] dark:text-[#eae7e0] truncate">
+                      <h2 className="mt-0.5 font-display text-lg sm:text-xl font-semibold leading-snug text-[#121614] dark:text-[#eae7e0] truncate">
                         {meta.title}
                       </h2>
-                      <p className="text-xs font-medium text-[#49524b] dark:text-[#a4aba5] truncate">
+                      <p className="text-sm font-medium text-[#49524b] dark:text-[#a4aba5] truncate">
                         {meta.author}
                         {meta.cleanChapterTitle &&
                           meta.cleanChapterTitle.toLowerCase() !== meta.title.toLowerCase() && (
@@ -292,7 +293,7 @@ export function BookmarksView({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between sm:flex-col sm:items-end gap-0.5 shrink-0 text-[11px] font-medium text-[#49524b] dark:text-[#8d968f] tabular-nums">
+                  <div className="flex items-center justify-between sm:flex-col sm:items-end gap-0.5 shrink-0 text-xs font-medium text-[#49524b] dark:text-[#8d968f] tabular-nums">
                     <span>Entry #{String(filtered.length - index).padStart(2, '0')}</span>
                     <span>{savedDate}</span>
                   </div>
@@ -309,7 +310,7 @@ export function BookmarksView({
                         “
                       </span>
                       <blockquote
-                        className={`max-w-prose whitespace-pre-line font-editorial text-base sm:text-[17px] italic leading-[1.7] text-[#121614] dark:text-[#eae7e0] ${
+                        className={`max-w-prose whitespace-pre-line font-editorial text-base sm:text-lg italic leading-[1.7] text-[#121614] dark:text-[#eae7e0] ${
                           isLongExcerpt && !isExpanded ? 'line-clamp-4' : ''
                         }`}
                       >
@@ -320,16 +321,16 @@ export function BookmarksView({
                         <button
                           type="button"
                           onClick={() => toggleExpand(bm.id)}
-                          className="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                          className="mt-2.5 inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                         >
                           {isExpanded ? (
                             <>
-                              <ChevronUp className="h-3.5 w-3.5" />
+                              <ChevronUp className="h-4 w-4" strokeWidth={2.35} />
                               Show less
                             </>
                           ) : (
                             <>
-                              <ChevronDown className="h-3.5 w-3.5" />
+                              <ChevronDown className="h-4 w-4" strokeWidth={2.35} />
                               Read full passage ({excerptWords} words)
                             </>
                           )}
@@ -337,7 +338,7 @@ export function BookmarksView({
                       )}
                     </div>
                   ) : (
-                    <p className="font-editorial text-sm italic text-[#49524b] dark:text-[#a4aba5]">
+                    <p className="font-editorial text-sm sm:text-base italic text-[#49524b] dark:text-[#a4aba5]">
                       Timestamp bookmark at {meta.timeLabel} in {meta.compactChapter}.
                     </p>
                   )}
@@ -345,7 +346,7 @@ export function BookmarksView({
                   {/* Personal Note / Marginalia */}
                   {isEditing ? (
                     <div className="mt-4 border-t border-[#cfc9bb] pt-3.5 dark:border-[#2a302c]">
-                      <label className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-[#49524b] dark:text-[#a4aba5]">
+                      <label className="block text-xs font-semibold uppercase tracking-[0.12em] text-[#49524b] dark:text-[#a4aba5]">
                         Edit Personal Note
                       </label>
                       <textarea
@@ -354,9 +355,9 @@ export function BookmarksView({
                         onChange={(e) => setEditDraft(e.target.value)}
                         autoFocus
                         placeholder="Add your thoughts or reflections..."
-                        className="mt-2 w-full rounded-lg border border-[#b0a99b] bg-[#efece4] px-3.5 py-2.5 text-sm font-medium text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+                        className="mt-2 w-full rounded-xl border border-[#b0a99b] bg-[#efece4] px-3.5 py-2.5 text-sm sm:text-base font-medium text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
                       />
-                      <div className="mt-2.5 flex items-center gap-2">
+                      <div className="mt-3 flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
@@ -364,17 +365,17 @@ export function BookmarksView({
                             setEditingId(null);
                             onNotice?.('Note updated');
                           }}
-                          className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+                          className="folio-btn inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2 text-xs sm:text-sm font-semibold text-[#fcfbf8] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
                         >
-                          <Check className="h-3.5 w-3.5" />
+                          <Check className="h-4 w-4" strokeWidth={2.5} />
                           Save Note
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-1.5 text-xs font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <X className="h-4 w-4" strokeWidth={2.35} />
                           Cancel
                         </button>
                       </div>
@@ -382,10 +383,10 @@ export function BookmarksView({
                   ) : (
                     bm.note && (
                       <div className="mt-4 border-t border-[#cfc9bb] pt-3 dark:border-[#2a302c]">
-                        <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#c9a4aa]">
+                        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#c9a4aa]">
                           Personal Note
                         </p>
-                        <p className="mt-1 max-w-prose whitespace-pre-line text-sm font-medium leading-relaxed text-[#222824] dark:text-[#d8dcd7]">
+                        <p className="mt-1 max-w-prose whitespace-pre-line text-sm sm:text-base font-medium leading-relaxed text-[#222824] dark:text-[#d8dcd7]">
                           {bm.note}
                         </p>
                       </div>
@@ -394,15 +395,15 @@ export function BookmarksView({
                 </div>
 
                 {/* Action Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#cfc9bb] px-4 py-2.5 sm:px-6 dark:border-[#2a302c]">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#cfc9bb] px-4 py-3 sm:px-6 dark:border-[#2a302c]">
                   <div className="flex flex-wrap items-center gap-2">
                     {book && (
                       <button
                         type="button"
                         onClick={() => onJumpToBookmark(bm)}
-                        className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+                        className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2 text-xs sm:text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer whitespace-nowrap"
                       >
-                        <Play className="h-3.5 w-3.5 fill-current" />
+                        <Play className="h-[18px] w-[18px] fill-current" strokeWidth={2.35} />
                         Listen from here
                       </button>
                     )}
@@ -410,9 +411,9 @@ export function BookmarksView({
                     <button
                       type="button"
                       onClick={() => setShareTarget(bm)}
-                      className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-[#8fae9a] bg-[#dce8df] px-3.5 py-1.5 text-xs font-semibold text-[#163626] hover:bg-[#cfe0d4] dark:border-[#2c322e] dark:bg-[#1f2b24] dark:text-[#b8cfc0] dark:hover:bg-[#27362d] cursor-pointer"
+                      className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-[#8fae9a] bg-[#dce8df] px-4 py-2 text-xs sm:text-sm font-semibold text-[#163626] hover:bg-[#cfe0d4] dark:border-[#2c322e] dark:bg-[#1f2b24] dark:text-[#b8cfc0] dark:hover:bg-[#27362d] cursor-pointer whitespace-nowrap"
                     >
-                      <Share2 className="h-3.5 w-3.5" />
+                      <Share2 className="h-[18px] w-[18px]" strokeWidth={2.35} />
                       Share
                     </button>
                   </div>
@@ -424,18 +425,18 @@ export function BookmarksView({
                         setEditingId(bm.id);
                         setEditDraft(bm.note);
                       }}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-1.5 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer whitespace-nowrap"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
+                      <Pencil className="h-4 w-4" strokeWidth={2.35} />
                       {bm.note ? 'Edit Note' : 'Add Note'}
                     </button>
                     <button
                       type="button"
                       onClick={() => onDeleteBookmark(bm.id)}
                       aria-label="Delete bookmark"
-                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#49524b] hover:border-[#b57a7a] hover:bg-[#f9eded] hover:text-[#8f2e2e] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5] dark:hover:bg-[#2e1e1e] dark:hover:text-[#e4aaaa] cursor-pointer"
+                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#49524b] hover:border-[#b57a7a] hover:bg-[#f9eded] hover:text-[#8f2e2e] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5] dark:hover:bg-[#2e1e1e] dark:hover:text-[#e4aaaa] cursor-pointer"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-5 w-5" strokeWidth={2.35} />
                     </button>
                   </div>
                 </div>

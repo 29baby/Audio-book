@@ -10,6 +10,7 @@
 @layer base {
   html {
     font-family: var(--font-sans);
+    font-size: 16px;
     background-color: #ebe7de;
     color: #121614;
     -webkit-font-smoothing: antialiased;
@@ -25,6 +26,8 @@
   body {
     margin: 0;
     min-height: 100vh;
+    font-size: 1rem;
+    line-height: 1.55;
     background-color: #ebe7de;
     color: #121614;
     overflow-x: hidden;
@@ -43,8 +46,12 @@
     text-wrap: balance;
   }
 
+  svg.lucide {
+    stroke-width: 2.3;
+  }
+
   :focus-visible {
-    outline: 2px solid #1a3b2b;
+    outline: 2.5px solid #1a3b2b;
     outline-offset: 2px;
   }
 
@@ -120,11 +127,11 @@ input[type="range"].folio-range {
   appearance: none;
   background: transparent;
   cursor: pointer;
-  height: 28px;
+  height: 30px;
 }
 
 input[type="range"].folio-range::-webkit-slider-runnable-track {
-  height: 6px;
+  height: 8px;
   border-radius: 9999px;
   background: transparent;
   border: none;
@@ -133,20 +140,20 @@ input[type="range"].folio-range::-webkit-slider-runnable-track {
 input[type="range"].folio-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 9999px;
   background-color: #1a3b2b;
-  border: 2px solid #fcfbf8;
+  border: 2.5px solid #fcfbf8;
   margin-top: -6px;
-  box-shadow: 0 1px 4px rgba(18, 22, 20, 0.35);
+  box-shadow: 0 1px 5px rgba(18, 22, 20, 0.38);
   transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 html.dark input[type="range"].folio-range::-webkit-slider-thumb {
   background-color: #b8cfc0;
   border-color: #141715;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
 }
 
 input[type="range"].folio-range:hover::-webkit-slider-thumb {
@@ -154,19 +161,19 @@ input[type="range"].folio-range:hover::-webkit-slider-thumb {
 }
 
 input[type="range"].folio-range::-moz-range-track {
-  height: 6px;
+  height: 8px;
   border-radius: 9999px;
   background: transparent;
   border: none;
 }
 
 input[type="range"].folio-range::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 9999px;
   background-color: #1a3b2b;
-  border: 2px solid #fcfbf8;
-  box-shadow: 0 1px 4px rgba(18, 22, 20, 0.35);
+  border: 2.5px solid #fcfbf8;
+  box-shadow: 0 1px 5px rgba(18, 22, 20, 0.38);
 }
 
 html.dark input[type="range"].folio-range::-moz-range-thumb {
@@ -187,6 +194,21 @@ html.dark input[type="range"].folio-range::-moz-range-thumb {
 }
 html.dark .folio-scroll::-webkit-scrollbar-thumb {
   background-color: rgba(234, 231, 224, 0.18);
+}
+
+@keyframes folioWaveBar {
+  0%,
+  100% {
+    transform: scaleY(0.38);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.folio-wave-bar {
+  transform-origin: bottom;
+  animation: folioWaveBar 1.15s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

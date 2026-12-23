@@ -210,18 +210,18 @@ export function ProfileView({
               alt={profile.displayName}
               referrerPolicy="no-referrer"
               onError={() => setAvatarFailed(true)}
-              className="h-16 w-16 rounded-xl border border-[#b0a99b] object-cover dark:border-[#353c37]"
+              className="h-16 w-16 rounded-2xl border border-[#b0a99b] object-cover dark:border-[#353c37]"
             />
           ) : (
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-[#1a3b2b] bg-[#1a3b2b] font-display text-2xl font-semibold text-[#fcfbf8] dark:border-[#353c37] dark:bg-[#24342a] dark:text-[#eae7e0]">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[#1a3b2b] bg-[#1a3b2b] font-display text-2xl font-semibold text-[#fcfbf8] dark:border-[#353c37] dark:bg-[#24342a] dark:text-[#eae7e0]">
               {initials}
             </div>
           )}
           <div className="min-w-0">
-            <h1 className="font-display text-3xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0] truncate">
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0] truncate">
               {profile?.displayName || user.displayName || 'Reader Profile'}
             </h1>
-            <p className="mt-0.5 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5] truncate">
+            <p className="mt-0.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5] truncate">
               {user.email} · Signed in via {providerLabel}
             </p>
           </div>
@@ -230,9 +230,9 @@ export function ProfileView({
         <button
           type="button"
           onClick={handleSignOut}
-          className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#fcfbf8] px-4 py-2 text-xs font-semibold text-[#121614] hover:border-[#c98e8e] hover:bg-[#f9eded] hover:text-[#8c2727] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#2e1e1e] dark:hover:text-[#e4aaaa] cursor-pointer whitespace-nowrap shrink-0"
+          className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#fcfbf8] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:border-[#c98e8e] hover:bg-[#f9eded] hover:text-[#8c2727] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#2e1e1e] dark:hover:text-[#e4aaaa] cursor-pointer whitespace-nowrap shrink-0"
         >
-          <LogOut className="h-4 w-4" />
+          <LogOut className="h-[18px] w-[18px]" strokeWidth={2.35} />
           Sign Out
         </button>
       </div>
@@ -249,31 +249,31 @@ export function ProfileView({
       {/* Reading Summary Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="folio-card-sm rounded-xl border-[#c8a5ad] bg-[#f4e8eb] p-5 dark:bg-[#2a2224]">
-          <p className="text-xs font-semibold text-[#5d2833] dark:text-[#c9a4aa]">
+          <p className="text-xs sm:text-sm font-semibold text-[#5d2833] dark:text-[#c9a4aa]">
             Library Items
           </p>
-          <p className="mt-1 font-display text-3xl font-semibold text-[#121614] dark:text-[#eae7e0] tabular-nums">
+          <p className="mt-1 font-display text-3xl sm:text-4xl font-semibold text-[#121614] dark:text-[#eae7e0] tabular-nums">
             {importedCount}
           </p>
         </div>
 
         <div className="folio-card-sm rounded-xl border-[#8fae9a] bg-[#dce8df] p-5 dark:bg-[#1f2b24]">
-          <p className="text-xs font-semibold text-[#163626] dark:text-[#b8cfc0]">
+          <p className="text-xs sm:text-sm font-semibold text-[#163626] dark:text-[#b8cfc0]">
             Saved Bookmarks
           </p>
-          <p className="mt-1 font-display text-3xl font-semibold text-[#121614] dark:text-[#eae7e0] tabular-nums">
+          <p className="mt-1 font-display text-3xl sm:text-4xl font-semibold text-[#121614] dark:text-[#eae7e0] tabular-nums">
             {bookmarkCount}
           </p>
         </div>
 
         <div className="folio-card-sm rounded-xl bg-[#fcfbf8] p-5 dark:bg-[#1c201d]">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#49524b] dark:text-[#a4aba5]">
+          <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold text-[#49524b] dark:text-[#a4aba5]">
             <span>Daily Goal</span>
             <span className="tabular-nums text-[#121614] dark:text-[#eae7e0]">
               {minutesToday} / {dailyGoalMinutes} min
             </span>
           </div>
-          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
+          <div className="mt-3.5 h-2.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
             <div
               className="h-full rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
               style={{ width: `${goalPct}%` }}
@@ -285,20 +285,20 @@ export function ProfileView({
       {/* Saved Profile Form */}
       <form
         onSubmit={handleSave}
-        className="folio-card rounded-xl bg-[#fcfbf8] p-6 sm:p-7 dark:bg-[#1c201d] space-y-5"
+        className="folio-card rounded-2xl bg-[#fcfbf8] p-6 sm:p-7 dark:bg-[#1c201d] space-y-5"
       >
-        <div className="border-b border-[#cfc9bb] pb-3 dark:border-[#2c322e]">
-          <h2 className="font-display text-xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+        <div className="border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
+          <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
             Saved Profile Information
           </h2>
-          <p className="mt-0.5 text-xs font-medium text-[#49524b] dark:text-[#a4aba5]">
+          <p className="mt-1 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
             Stored privately under your account — only you can read or edit these details.
           </p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <label className="block">
-            <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
               Display Name
             </span>
             <input
@@ -306,29 +306,29 @@ export function ProfileView({
               maxLength={80}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+              className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm sm:text-base font-medium text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
             />
           </label>
 
           <label className="block">
-            <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
               Account Email
             </span>
             <input
               type="email"
               readOnly
               value={user.email || ''}
-              className="mt-1 w-full rounded-lg border border-[#cfc9bb] bg-[#e9e4d9] px-3.5 py-2.5 text-sm font-medium text-[#49524b] dark:border-[#2c322e] dark:bg-[#141715]/60 dark:text-[#8d968f]"
+              className="mt-1.5 w-full rounded-xl border border-[#cfc9bb] bg-[#e9e4d9] px-3.5 py-2.5 text-sm sm:text-base font-medium text-[#49524b] dark:border-[#2c322e] dark:bg-[#141715]/60 dark:text-[#8d968f]"
             />
           </label>
         </div>
 
         <label className="block">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
               Short Bio
             </span>
-            <span className="text-[11px] font-medium text-[#49524b] tabular-nums">
+            <span className="text-xs font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
               {bio.length}/300
             </span>
           </div>
@@ -338,19 +338,19 @@ export function ProfileView({
             value={bio}
             onChange={(e) => setBio(e.target.value)}
             placeholder="Share what kinds of books, essays, or podcasts you love listening to..."
-            className="mt-1 w-full resize-y rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+            className="mt-1.5 w-full resize-y rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm sm:text-base leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
           />
         </label>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
-            <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
               Favorite Category
             </span>
             <select
               value={favoriteGenre}
               onChange={(e) => setFavoriteGenre(e.target.value as FavoriteGenre)}
-              className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-2.5 text-xs font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
+              className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
             >
               {GENRE_OPTIONS.map((g) => (
                 <option key={g} value={g}>
@@ -361,7 +361,7 @@ export function ProfileView({
           </label>
 
           <label className="block">
-            <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
               Daily Goal (minutes)
             </span>
             <input
@@ -370,18 +370,18 @@ export function ProfileView({
               max={480}
               value={dailyGoalMinutes}
               onChange={(e) => setDailyGoalMinutes(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-2.5 text-xs font-semibold text-[#121614] tabular-nums dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+              className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-semibold text-[#121614] tabular-nums dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
             />
           </label>
 
           <label className="block">
-            <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
               Default Voice Engine
             </span>
             <select
               value={preferredVoiceEngine}
               onChange={(e) => setPreferredVoiceEngine(e.target.value as VoiceEngine)}
-              className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-2.5 text-xs font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
+              className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
             >
               <option value="deepgram">Deepgram Aura</option>
               <option value="elevenlabs">ElevenLabs</option>
@@ -390,13 +390,13 @@ export function ProfileView({
           </label>
 
           <label className="block">
-            <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
               Preferred Theme
             </span>
             <select
               value={preferredTheme}
               onChange={(e) => setPreferredTheme(e.target.value as 'light' | 'dark')}
-              className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-2.5 text-xs font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
+              className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
             >
               <option value="light">Light Paper</option>
               <option value="dark">Evening Study</option>
@@ -407,7 +407,7 @@ export function ProfileView({
         {formError && (
           <p
             role="alert"
-            className="rounded-lg border border-[#c98e8e] bg-[#f9eded] px-3.5 py-2.5 text-xs font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
+            className="rounded-xl border border-[#c98e8e] bg-[#f9eded] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
           >
             {formError}
           </p>
@@ -416,7 +416,7 @@ export function ProfileView({
         {actionNotice && (
           <p
             role="status"
-            className="rounded-lg border border-[#8fae9a] bg-[#dce8df] px-3.5 py-2.5 text-xs font-semibold text-[#163626] dark:border-[#32463a] dark:bg-[#1f2b24] dark:text-[#b8cfc0]"
+            className="rounded-xl border border-[#8fae9a] bg-[#dce8df] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#163626] dark:border-[#32463a] dark:bg-[#1f2b24] dark:text-[#b8cfc0]"
           >
             {actionNotice}
           </p>
@@ -426,14 +426,14 @@ export function ProfileView({
           <button
             type="submit"
             disabled={isSaving}
-            className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg border-transparent bg-[#1a3b2b] px-6 py-2 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+            className="folio-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-6 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
           >
             {isSaving ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.4} />
             ) : saveSuccess ? (
-              <Check className="h-4 w-4" strokeWidth={2.5} />
+              <Check className="h-5 w-5" strokeWidth={2.5} />
             ) : (
-              <Save className="h-4 w-4" />
+              <Save className="h-5 w-5" strokeWidth={2.35} />
             )}
             {saveSuccess ? 'Saved' : isSaving ? 'Saving...' : 'Save Profile'}
           </button>
@@ -441,20 +441,22 @@ export function ProfileView({
       </form>
 
       {/* Account Security */}
-      <section className="folio-card-sm rounded-xl bg-[#fcfbf8] p-6 dark:bg-[#1c201d] space-y-4">
-        <div className="flex items-center gap-2.5 border-b border-[#cfc9bb] pb-3 dark:border-[#2c322e]">
-          <ShieldCheck className="h-5 w-5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
-          <h2 className="font-display text-lg font-semibold text-[#121614] dark:text-[#eae7e0]">
+      <section className="folio-card-sm rounded-2xl bg-[#fcfbf8] p-6 dark:bg-[#1c201d] space-y-4">
+        <div className="flex items-center gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#1a3b2b] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#b8cfc0]">
+            <ShieldCheck className="h-6 w-6" strokeWidth={2.35} />
+          </span>
+          <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
             Account Security
           </h2>
         </div>
 
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <p className="text-sm sm:text-base font-semibold text-[#121614] dark:text-[#eae7e0]">
               Email verification: {user.emailVerified ? 'Verified' : 'Not verified yet'}
             </p>
-            <p className="text-xs text-[#49524b] dark:text-[#a4aba5]">
+            <p className="text-xs sm:text-sm text-[#49524b] dark:text-[#a4aba5]">
               Sign-in provider: {providerLabel}
             </p>
           </div>
@@ -463,9 +465,9 @@ export function ProfileView({
               <button
                 type="button"
                 onClick={handleResendVerification}
-                className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-[#c8a5ad] bg-[#f4e8eb] px-3.5 py-2 text-xs font-semibold text-[#5d2833] hover:bg-[#ecdbe0] dark:bg-[#2a2224] dark:text-[#c9a4aa] cursor-pointer"
+                className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-[#c8a5ad] bg-[#f4e8eb] px-4 py-2 text-xs sm:text-sm font-semibold text-[#5d2833] hover:bg-[#ecdbe0] dark:bg-[#2a2224] dark:text-[#c9a4aa] cursor-pointer"
               >
-                <Mail className="h-3.5 w-3.5" />
+                <Mail className="h-4 w-4" strokeWidth={2.35} />
                 Verify Email
               </button>
             )}
@@ -473,7 +475,7 @@ export function ProfileView({
               <button
                 type="button"
                 onClick={handleSendPasswordReset}
-                className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#f1ede4] px-3.5 py-2 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
+                className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#f1ede4] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
               >
                 Send Password Reset
               </button>

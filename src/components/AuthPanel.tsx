@@ -194,14 +194,14 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
         {/* Right authentication form */}
         <div className="p-6 sm:p-8 flex flex-col justify-center space-y-6">
           <div>
-            <h1 className="font-display text-3xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0]">
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0]">
               {mode === 'signin'
                 ? 'Sign in'
                 : mode === 'signup'
                 ? 'Create account'
                 : 'Reset password'}
             </h1>
-            <p className="mt-1.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
+            <p className="mt-1.5 text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5]">
               {mode === 'signin'
                 ? 'Access your saved profile and reading preferences.'
                 : mode === 'signup'
@@ -217,12 +217,12 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   type="button"
                   disabled={isLoading}
                   onClick={handleGoogleSignIn}
-                  className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2.5 rounded-lg bg-[#f1ede4] px-4 py-2 text-sm font-semibold text-[#121614] hover:bg-[#e6e0d3] disabled:opacity-60 dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer whitespace-nowrap"
+                  className="folio-btn inline-flex min-h-[48px] items-center justify-center gap-2.5 rounded-xl bg-[#f1ede4] px-4 py-2.5 text-sm sm:text-base font-semibold text-[#121614] hover:bg-[#e6e0d3] disabled:opacity-60 dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer whitespace-nowrap"
                 >
                   {activeProvider === 'google' ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.4} />
                   ) : (
-                    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" aria-hidden="true">
                       <path
                         fill="#4285F4"
                         d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -248,12 +248,12 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   type="button"
                   disabled={isLoading}
                   onClick={handleAppleSignIn}
-                  className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2.5 rounded-lg border-transparent bg-[#121614] px-4 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#090c0a] disabled:opacity-60 dark:bg-[#eae7e0] dark:text-[#141715] dark:hover:bg-[#ded9d0] cursor-pointer whitespace-nowrap"
+                  className="folio-btn inline-flex min-h-[48px] items-center justify-center gap-2.5 rounded-xl border-transparent bg-[#121614] px-4 py-2.5 text-sm sm:text-base font-semibold text-[#fcfbf8] hover:bg-[#090c0a] disabled:opacity-60 dark:bg-[#eae7e0] dark:text-[#141715] dark:hover:bg-[#ded9d0] cursor-pointer whitespace-nowrap"
                 >
                   {activeProvider === 'apple' ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.4} />
                   ) : (
-                    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current shrink-0" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" className="h-5 w-5 fill-current shrink-0" aria-hidden="true">
                       <path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
                     </svg>
                   )}
@@ -261,7 +261,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                 </button>
               </div>
 
-              <div className="flex items-center gap-3 text-xs font-medium text-[#49524b] dark:text-[#8d968f]">
+              <div className="flex items-center gap-3 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#8d968f]">
                 <div className="h-[1px] flex-1 bg-[#cfc9bb] dark:bg-[#2c322e]" />
                 <span>or with email</span>
                 <div className="h-[1px] flex-1 bg-[#cfc9bb] dark:bg-[#2c322e]" />
@@ -272,7 +272,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
           <form onSubmit={handleEmailSubmit} className="space-y-4">
             {mode === 'signup' && (
               <label className="block">
-                <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                   Full Name
                 </span>
                 <input
@@ -282,13 +282,13 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Ada Lovelace"
-                  className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                  className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-4 py-3 text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                 />
               </label>
             )}
 
             <label className="block">
-              <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+              <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                 Email Address
               </span>
               <input
@@ -298,14 +298,14 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-4 py-3 text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
               />
             </label>
 
             {mode !== 'forgot' && (
               <label className="block">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                  <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                     Password
                   </span>
                   {mode === 'signin' && (
@@ -316,28 +316,32 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                         setError(null);
                         setNotice(null);
                       }}
-                      className="text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                      className="text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                     >
                       Forgot password?
                     </button>
                   )}
                 </div>
-                <div className="relative mt-1">
+                <div className="relative mt-1.5">
                   <input
                     type={showPassword ? 'text' : 'password'}
                     autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter password'}
-                    className="w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] py-2.5 pr-11 pl-3.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                    className="w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] py-3 pr-12 pl-4 text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                   />
                   <button
                     type="button"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1.5 text-[#49524b] hover:text-[#121614] dark:text-[#a4aba5] dark:hover:text-[#eae7e0] cursor-pointer"
+                    className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-lg p-1.5 text-[#49524b] hover:text-[#121614] dark:text-[#a4aba5] dark:hover:text-[#eae7e0] cursor-pointer"
                   >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    {showPassword ? (
+                      <EyeOff className="h-5 w-5" strokeWidth={2.35} />
+                    ) : (
+                      <Eye className="h-5 w-5" strokeWidth={2.35} />
+                    )}
                   </button>
                 </div>
               </label>
@@ -345,7 +349,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
 
             {mode === 'signup' && (
               <label className="block">
-                <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                   Confirm Password
                 </span>
                 <input
@@ -354,7 +358,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter password"
-                  className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                  className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-4 py-3 text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                 />
               </label>
             )}
@@ -362,7 +366,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             {error && (
               <p
                 role="alert"
-                className="rounded-lg border border-[#c98e8e] bg-[#f9eded] px-3.5 py-2.5 text-xs font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
+                className="rounded-xl border border-[#c98e8e] bg-[#f9eded] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
               >
                 {error}
               </p>
@@ -371,7 +375,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             {notice && (
               <p
                 role="status"
-                className="rounded-lg border border-[#8fae9a] bg-[#dce8df] px-3.5 py-2.5 text-xs font-semibold text-[#163626] dark:border-[#354b3d] dark:bg-[#1f2b24] dark:text-[#b8cfc0]"
+                className="rounded-xl border border-[#8fae9a] bg-[#dce8df] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#163626] dark:border-[#354b3d] dark:bg-[#1f2b24] dark:text-[#b8cfc0]"
               >
                 {notice}
               </p>
@@ -380,12 +384,12 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             <button
               type="submit"
               disabled={isLoading}
-              className="folio-btn inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border-transparent bg-[#1a3b2b] px-5 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+              className="folio-btn inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-5 py-2.5 text-sm sm:text-base font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
             >
               {activeProvider === 'email' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.4} />
               ) : (
-                <Mail className="h-4 w-4" />
+                <Mail className="h-5 w-5" strokeWidth={2.35} />
               )}
               {mode === 'signin'
                 ? 'Sign in with Email'
@@ -395,7 +399,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             </button>
           </form>
 
-          <div className="text-center text-xs font-medium text-[#49524b] dark:text-[#a4aba5]">
+          <div className="text-center text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
             {mode === 'signin' && (
               <>
                 New to Folio?{' '}

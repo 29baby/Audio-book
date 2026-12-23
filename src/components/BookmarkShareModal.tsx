@@ -136,14 +136,14 @@ export function BookmarkShareModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Compact Dialog Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
+        <div className="flex items-center justify-between gap-3 border-b border-[#cfc9bb] pb-4 dark:border-[#2c322e]">
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
               {meta.kicker} · {meta.timeLabel}
             </p>
             <h2
               id="share-bookmark-title"
-              className="mt-0.5 font-display text-xl font-semibold text-[#121614] dark:text-[#eae7e0] truncate"
+              className="mt-0.5 font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0] truncate"
             >
               Share Quote Card
             </h2>
@@ -152,9 +152,9 @@ export function BookmarkShareModal({
             type="button"
             onClick={onClose}
             aria-label="Close share dialog"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" strokeWidth={2.4} />
           </button>
         </div>
 
@@ -181,14 +181,14 @@ export function BookmarkShareModal({
                   key={t.id}
                   type="button"
                   onClick={() => setThemeId(t.id)}
-                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold cursor-pointer transition-colors ${
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
                     active
                       ? 'border-[#1a3b2b] bg-[#dce8df] text-[#121614] dark:border-[#b8cfc0] dark:bg-[#1f2b24] dark:text-[#eae7e0]'
                       : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#a4aba5]'
                   }`}
                 >
                   <span
-                    className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/25"
+                    className="h-4 w-4 shrink-0 rounded-full border border-black/25"
                     style={{ backgroundColor: t.cardBg }}
                   />
                   <span className="truncate">{t.label.split(' ')[0]}</span>
@@ -198,12 +198,12 @@ export function BookmarkShareModal({
           </div>
 
           {bookmark.note.trim() && bookmark.excerpt.trim() && (
-            <label className="flex items-center gap-2 text-xs font-semibold text-[#121614] dark:text-[#eae7e0] cursor-pointer">
+            <label className="flex items-center gap-2.5 text-sm font-semibold text-[#121614] dark:text-[#eae7e0] cursor-pointer">
               <input
                 type="checkbox"
                 checked={includeNote}
                 onChange={(e) => setIncludeNote(e.target.checked)}
-                className="h-4 w-4 accent-[#1a3b2b]"
+                className="h-5 w-5 accent-[#1a3b2b]"
               />
               Include personal note on quote card
             </label>
@@ -211,30 +211,30 @@ export function BookmarkShareModal({
         </div>
 
         {/* Crisp Action Row */}
-        <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <button
             type="button"
             disabled={sharing}
             onClick={handleNativeShare}
-            className="folio-btn sm:col-span-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-2 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+            className="folio-btn sm:col-span-3 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
           >
-            <Share2 className="h-4 w-4" />
+            <Share2 className="h-5 w-5" strokeWidth={2.4} />
             {sharing ? 'Preparing...' : 'Share Card & Quote'}
           </button>
 
           <button
             type="button"
             onClick={handleCopyText}
-            className="folio-btn sm:col-span-2 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#f1ede4] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+            className="folio-btn sm:col-span-2 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+                <Check className="h-[18px] w-[18px] text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.45} />
                 Copied Text
               </>
             ) : (
               <>
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-[18px] w-[18px]" strokeWidth={2.35} />
                 Copy Citation Text
               </>
             )}
@@ -243,9 +243,9 @@ export function BookmarkShareModal({
           <button
             type="button"
             onClick={handleDownloadCard}
-            className="folio-btn inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#f1ede4] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+            className="folio-btn inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-[18px] w-[18px]" strokeWidth={2.35} />
             Save PNG
           </button>
         </div>

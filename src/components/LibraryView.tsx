@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AudioWaveform,
   Bookmark as BookmarkIcon,
   BookOpen,
   FileText,
@@ -12,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
+  Search,
   Sliders,
   Sun,
   Trash2,
@@ -144,8 +146,34 @@ export function LibraryView({
   const [noteComposerOpen, setNoteComposerOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [shelfCapacity, setShelfCapacity] = useState<number>(5);
+  const [isFinderOpen, setIsFinderOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const finderInputRef = useRef<HTMLInputElement | null>(null);
   const bookcaseRef = useRef<HTMLDivElement | null>(null);
   const deskRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable) {
+        e.preventDefault();
+        setIsFinderOpen(true);
+        requestAnimationFrame(() => finderInputRef.current?.focus());
+      } else if (e.key === 'Escape' && (isFinderOpen || searchQuery)) {
+        setSearchQuery('');
+        setIsFinderOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFinderOpen, searchQuery]);
 
   const handleGoToFullPlayer = () => {
     const el = document.getElementById('music-library-section');
@@ -201,6 +229,7 @@ export function LibraryView({
   }, [activeBookId, activeChapterIndex, deskBook?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredBooks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return [...books]
       .sort(
         (a, b) =>
@@ -209,9 +238,13 @@ export function LibraryView({
       )
       .filter((b) => {
         if (genreFilter !== 'All' && b.genre !== genreFilter) return false;
+        if (q) {
+          const hay = `${b.title} ${b.author} ${b.genre} ${b.importFormat}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
         return true;
       });
-  }, [books, genreFilter, progressByBookId]);
+  }, [books, genreFilter, progressByBookId, searchQuery]);
 
   const shelfRows = useMemo(() => {
     const rows: Audiobook[][] = [];
@@ -322,48 +355,224 @@ export function LibraryView({
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8 space-y-7 sm:space-y-8 pb-10">
-      {/* Compact Header Strip */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between border-b border-[#c7c0b2] pb-3.5 dark:border-[#2c322e]">
-        <div className="min-w-0">
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0]">
-            Your Library
-          </h1>
-          <p className="mt-1 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
-            {books.length} {books.length === 1 ? 'volume' : 'volumes'} · {minutesToday}{' '}
-            min today · {bookmarkCount} {bookmarkCount === 1 ? 'note' : 'notes'}
-          </p>
-        </div>
+      {/* ====================================================================
+          0. PRECISION ACOUSTIC STUDIO HEADER
+         ==================================================================== */}
+      <section
+        aria-label="Library studio header"
+        className="folio-card relative overflow-hidden rounded-2xl bg-[#f7f4ec] dark:bg-[#171b18]"
+      >
+        {/* Subtle engineered precision grid backdrop */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-[0.42] dark:opacity-[0.22]"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle, rgba(26, 59, 43, 0.22) 1px, transparent 1px)',
+            backgroundSize: '18px 18px',
+          }}
+        />
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenVoices}
-            className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-[#8fae9a] bg-[#dce8df] px-3 py-1.5 text-xs font-semibold text-[#163626] hover:bg-[#cfe0d4] dark:border-[#2c322e] dark:bg-[#1f2b24] dark:text-[#b8cfc0] dark:hover:bg-[#26352c] cursor-pointer whitespace-nowrap"
-          >
-            <Sliders className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate max-w-[160px] sm:max-w-none">{activeVoiceLabel}</span>
-          </button>
+        <div className="relative z-10 flex flex-col gap-5 p-5 sm:px-7 sm:py-6 lg:flex-row lg:items-center lg:justify-between lg:gap-8">
+          {/* Left Wing: Title + Live Acoustic Spectrum + Tabular Telemetry */}
+          <div className="min-w-0 space-y-3">
+            <div className="flex flex-wrap items-center gap-4">
+              <h1 className="font-display text-3xl sm:text-[38px] font-semibold tracking-tight leading-none text-[#121614] dark:text-[#f2efe9]">
+                Your Library
+              </h1>
 
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
-            className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#fcfbf8] px-3 py-1.5 text-xs font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap"
-          >
-            {theme === 'light' ? (
-              <>
-                <Moon className="h-3.5 w-3.5" />
-                Dark
-              </>
-            ) : (
-              <>
-                <Sun className="h-3.5 w-3.5" />
-                Light
-              </>
+              {/* Precision Harmonic Signal Array */}
+              <div
+                aria-hidden="true"
+                className="flex h-6 items-end gap-[3px] px-1"
+                title={isPlaying ? 'Audio active' : 'Audio idle'}
+              >
+                {[0.3, 0.58, 0.85, 0.48, 1, 0.72, 0.42, 0.88, 0.6, 0.35, 0.76, 0.46].map(
+                  (ratio, idx) => (
+                    <span
+                      key={idx}
+                      className={`w-[2.5px] rounded-full transition-colors ${
+                        isPlaying
+                          ? 'folio-wave-bar bg-[#1a3b2b] dark:bg-[#b8cfc0]'
+                          : 'bg-[#a8a193] opacity-75 dark:bg-[#3f4842]'
+                      }`}
+                      style={{
+                        height: `${Math.round(ratio * 22)}px`,
+                        animationDelay: isPlaying ? `${(idx % 6) * 115}ms` : undefined,
+                      }}
+                    />
+                  )
+                )}
+              </div>
+            </div>
+
+            {/* Calibrated Unboxed Telemetry Strip */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 tabular-nums">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-mono text-base sm:text-lg font-bold tracking-tight text-[#121614] dark:text-[#f2efe9]">
+                  {books.length}
+                </span>
+                <span className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#9ca59e]">
+                  {books.length === 1 ? 'volume' : 'volumes'}
+                </span>
+              </div>
+
+              <span aria-hidden="true" className="h-4 w-px bg-[#c2bbb0] dark:bg-[#2f3631]" />
+
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-mono text-base sm:text-lg font-bold tracking-tight text-[#1a3b2b] dark:text-[#b8cfc0]">
+                  {minutesToday}m
+                </span>
+                <span className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#9ca59e]">
+                  today
+                </span>
+              </div>
+
+              <span aria-hidden="true" className="h-4 w-px bg-[#c2bbb0] dark:bg-[#2f3631]" />
+
+              <button
+                type="button"
+                onClick={onOpenBookmarks}
+                className="group inline-flex items-baseline gap-1.5 cursor-pointer rounded-md focus-visible:outline-none"
+                title="Open bookmarks & notes"
+              >
+                <span className="font-mono text-base sm:text-lg font-bold tracking-tight text-[#121614] group-hover:text-[#1a3b2b] dark:text-[#f2efe9] dark:group-hover:text-[#b8cfc0] transition-colors">
+                  {bookmarkCount}
+                </span>
+                <span className="text-xs sm:text-sm font-medium text-[#49524b] group-hover:text-[#121614] dark:text-[#9ca59e] dark:group-hover:text-[#eae7e0] group-hover:underline underline-offset-4 transition-colors">
+                  {bookmarkCount === 1 ? 'note' : 'notes'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Right Wing: Engineered Hardware Dock */}
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 shrink-0">
+            {/* Shelf Quick-Find Trigger (/ shortcut) */}
+            {books.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={isFinderOpen}
+                onClick={() => {
+                  if (isFinderOpen) {
+                    setSearchQuery('');
+                    setIsFinderOpen(false);
+                  } else {
+                    setIsFinderOpen(true);
+                    requestAnimationFrame(() => finderInputRef.current?.focus());
+                  }
+                }}
+                className={`folio-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  isFinderOpen || searchQuery
+                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                    : 'border-[#b8b1a3] bg-[#fcfbf8] text-[#121614] hover:bg-[#efebe1] dark:border-[#353c37] dark:bg-[#1e2320] dark:text-[#eae7e0] dark:hover:bg-[#262d29]'
+                }`}
+              >
+                <Search className="h-[18px] w-[18px]" strokeWidth={2.4} />
+                <span>Find</span>
+                <kbd
+                  className={`hidden sm:inline-flex items-center justify-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-none font-semibold ${
+                    isFinderOpen || searchQuery
+                      ? 'border-current/30 opacity-85'
+                      : 'border-[#c7c0b2] bg-[#f1ede4] text-[#49524b] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#9ca59e]'
+                  }`}
+                >
+                  /
+                </kbd>
+              </button>
             )}
-          </button>
+
+            {/* Narrator Engine Module */}
+            <button
+              type="button"
+              onClick={onOpenVoices}
+              aria-label={`Open Voice Studio, active voice ${activeVoiceLabel}`}
+              className="folio-btn inline-flex min-h-[46px] items-center gap-2.5 rounded-xl border-[#8fae9a] bg-[#e1ebe4] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#163626] hover:bg-[#d2e2d7] dark:border-[#34493c] dark:bg-[#1d2922] dark:text-[#b8cfc0] dark:hover:bg-[#25352b] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <AudioWaveform className="h-5 w-5 shrink-0" strokeWidth={2.35} />
+              <span className="truncate max-w-[160px] sm:max-w-none">{activeVoiceLabel}</span>
+              <Sliders className="h-4 w-4 opacity-75 shrink-0" strokeWidth={2.35} />
+            </button>
+
+            {/* Sliding Hardware Theme Rocker */}
+            <div
+              role="group"
+              aria-label="Appearance theme"
+              className="relative inline-grid grid-cols-2 rounded-xl border border-[#b8b1a3] bg-[#eae5da] p-1 dark:border-[#353c37] dark:bg-[#111512] shrink-0"
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-[#1a3b2b] shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] dark:bg-[#b8cfc0] ${
+                  theme === 'dark' ? 'translate-x-full' : 'translate-x-0'
+                }`}
+              />
+              <button
+                type="button"
+                aria-pressed={theme === 'light'}
+                onClick={() => {
+                  if (theme !== 'light') onToggleTheme();
+                }}
+                className={`relative z-10 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  theme === 'light'
+                    ? 'text-[#fcfbf8]'
+                    : 'text-[#9ca59e] hover:text-[#eae7e0]'
+                }`}
+              >
+                <Sun className="h-[18px] w-[18px]" strokeWidth={2.4} />
+                <span>Light</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme === 'dark'}
+                onClick={() => {
+                  if (theme !== 'dark') onToggleTheme();
+                }}
+                className={`relative z-10 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  theme === 'dark'
+                    ? 'text-[#141f19]'
+                    : 'text-[#49524b] hover:text-[#121614]'
+                }`}
+              >
+                <Moon className="h-[18px] w-[18px]" strokeWidth={2.4} />
+                <span>Dark</span>
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+
+        {/* Expandable Live Shelf Filter Strip (Activated via Find button or '/' key) */}
+        {(isFinderOpen || searchQuery.length > 0) && (
+          <div className="relative z-10 flex items-center gap-3 border-t border-[#d8d2c5] bg-[#fcfbf8]/95 px-5 py-3 sm:px-7 dark:border-[#2c322e] dark:bg-[#121614]/95">
+            <Search
+              className="h-5 w-5 shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]"
+              strokeWidth={2.4}
+            />
+            <input
+              ref={finderInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter shelf by title, author, genre, or format..."
+              aria-label="Filter library shelf"
+              className="min-w-0 flex-1 bg-transparent text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#6c746d] focus:outline-none dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
+            />
+            <span className="shrink-0 font-mono text-xs font-semibold text-[#49524b] dark:text-[#8d968f] tabular-nums">
+              {filteredBooks.length}/{books.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setIsFinderOpen(false);
+              }}
+              aria-label="Close shelf finder"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#c7c0b2] bg-[#f1ede4] text-[#49524b] hover:text-[#121614] dark:border-[#353c37] dark:bg-[#1e2320] dark:text-[#a4aba5] dark:hover:text-[#eae7e0] cursor-pointer"
+            >
+              <X className="h-[18px] w-[18px]" strokeWidth={2.4} />
+            </button>
+          </div>
+        )}
+      </section>
 
       {/* ====================================================================
           1. DEEP HONEY-PINE SKEUOMORPHIC WOODEN BOOKCASE (FRONT & CENTER)
@@ -374,16 +583,16 @@ export function LibraryView({
         className="folio-bookcase"
       >
         {/* Top Wooden Cabinet Rail (Add, Collections, Title, Grid/List, Edit) */}
-        <div className="folio-bookcase-rail px-3 py-2.5 sm:px-5 sm:py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="folio-bookcase-rail px-3.5 py-3 sm:px-6 sm:py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Left: Import & Collections */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => onOpenImport('file')}
-                className="folio-wood-btn inline-flex h-8 items-center gap-1 rounded-md px-3 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                className="folio-wood-btn inline-flex h-10 items-center gap-1.5 rounded-lg px-3.5 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-[18px] w-[18px]" strokeWidth={2.5} />
                 Add
               </button>
 
@@ -391,7 +600,7 @@ export function LibraryView({
                 value={genreFilter}
                 onChange={(e) => setGenreFilter(e.target.value as Genre)}
                 aria-label="Filter collection"
-                className="folio-wood-btn h-8 rounded-md px-2.5 text-xs font-semibold cursor-pointer"
+                className="folio-wood-btn h-10 rounded-lg px-3 text-xs sm:text-sm font-semibold cursor-pointer"
               >
                 {GENRE_FILTERS.map((g) => (
                   <option
@@ -406,16 +615,16 @@ export function LibraryView({
             </div>
 
             {/* Center Label */}
-            <span className="hidden md:block font-display text-base font-bold tracking-tight text-[#2d1805] dark:text-[#e8dfd2]">
+            <span className="hidden md:block font-display text-lg font-bold tracking-tight text-[#2d1805] dark:text-[#e8dfd2]">
               {genreFilter === 'All' ? 'Bookshelf' : genreFilter}
             </span>
 
             {/* Right: Shelf / List Toggle + Edit */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <div
                 role="group"
                 aria-label="Library view mode"
-                className="inline-flex overflow-hidden rounded-md border border-[#4c2b07]/60 dark:border-white/15"
+                className="inline-flex overflow-hidden rounded-lg border border-[#4c2b07]/60 dark:border-white/15"
               >
                 <button
                   type="button"
@@ -423,9 +632,9 @@ export function LibraryView({
                   onClick={() => setLayoutMode('shelf')}
                   aria-label="Bookshelf view"
                   title="Bookshelf view"
-                  className="folio-wood-btn flex h-8 w-9 items-center justify-center border-0 rounded-none cursor-pointer"
+                  className="folio-wood-btn flex h-10 w-11 items-center justify-center border-0 rounded-none cursor-pointer"
                 >
-                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={2.4} />
                 </button>
                 <button
                   type="button"
@@ -433,9 +642,9 @@ export function LibraryView({
                   onClick={() => setLayoutMode('list')}
                   aria-label="List view"
                   title="List view"
-                  className="folio-wood-btn flex h-8 w-9 items-center justify-center border-0 border-l border-[#4c2b07]/45 dark:border-white/10 rounded-none cursor-pointer"
+                  className="folio-wood-btn flex h-10 w-11 items-center justify-center border-0 border-l border-[#4c2b07]/45 dark:border-white/10 rounded-none cursor-pointer"
                 >
-                  <List className="h-3.5 w-3.5" />
+                  <List className="h-[18px] w-[18px]" strokeWidth={2.4} />
                 </button>
               </div>
 
@@ -447,7 +656,7 @@ export function LibraryView({
                     setIsEditMode((prev) => !prev);
                     setConfirmDeleteId(null);
                   }}
-                  className="folio-wood-btn h-8 rounded-md px-3 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  className="folio-wood-btn h-10 rounded-lg px-3.5 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
                 >
                   {isEditMode ? 'Done' : 'Edit'}
                 </button>
@@ -482,18 +691,18 @@ export function LibraryView({
                         className="group relative"
                       >
                         <div className="folio-book-contact-shadow" aria-hidden="true" />
-                        <div className="folio-shelf-book flex aspect-[3/4] w-36 sm:w-44 flex-col justify-between bg-[#254636] p-4 text-left text-[#f6f4ef] cursor-pointer">
+                        <div className="folio-shelf-book flex aspect-[3/4] w-40 sm:w-48 flex-col justify-between bg-[#254636] p-4 sm:p-5 text-left text-[#f6f4ef] cursor-pointer">
                           <div className="flex items-center justify-between text-[#b8cfc0]">
-                            <Upload className="h-5 w-5" />
-                            <span className="text-[10px] font-semibold uppercase tracking-widest">
+                            <Upload className="h-6 w-6" strokeWidth={2.4} />
+                            <span className="text-xs font-semibold uppercase tracking-widest">
                               File
                             </span>
                           </div>
                           <div>
-                            <p className="font-display text-lg font-semibold leading-tight">
+                            <p className="font-display text-xl font-semibold leading-tight">
                               Upload File
                             </p>
-                            <p className="mt-1 text-[11px] text-[#cfe0d5] leading-snug">
+                            <p className="mt-1.5 text-xs sm:text-sm text-[#cfe0d5] leading-snug">
                               EPUB, PDF, TXT, or audio
                             </p>
                           </div>
@@ -506,18 +715,18 @@ export function LibraryView({
                         className="group relative"
                       >
                         <div className="folio-book-contact-shadow" aria-hidden="true" />
-                        <div className="folio-shelf-book flex aspect-[3/4] w-36 sm:w-44 flex-col justify-between bg-[#6d434b] p-4 text-left text-[#f6f4ef] cursor-pointer">
+                        <div className="folio-shelf-book flex aspect-[3/4] w-40 sm:w-48 flex-col justify-between bg-[#6d434b] p-4 sm:p-5 text-left text-[#f6f4ef] cursor-pointer">
                           <div className="flex items-center justify-between text-[#eed6da]">
-                            <FileText className="h-5 w-5" />
-                            <span className="text-[10px] font-semibold uppercase tracking-widest">
+                            <FileText className="h-6 w-6" strokeWidth={2.4} />
+                            <span className="text-xs font-semibold uppercase tracking-widest">
                               Text
                             </span>
                           </div>
                           <div>
-                            <p className="font-display text-lg font-semibold leading-tight">
+                            <p className="font-display text-xl font-semibold leading-tight">
                               Paste Text
                             </p>
-                            <p className="mt-1 text-[11px] text-[#eed6da] leading-snug">
+                            <p className="mt-1.5 text-xs sm:text-sm text-[#eed6da] leading-snug">
                               Notes, drafts, or chapters
                             </p>
                           </div>
@@ -530,18 +739,18 @@ export function LibraryView({
                         className="group relative"
                       >
                         <div className="folio-book-contact-shadow" aria-hidden="true" />
-                        <div className="folio-shelf-book flex aspect-[3/4] w-36 sm:w-44 flex-col justify-between bg-[#2e3531] p-4 text-left text-[#f6f4ef] cursor-pointer">
+                        <div className="folio-shelf-book flex aspect-[3/4] w-40 sm:w-48 flex-col justify-between bg-[#2e3531] p-4 sm:p-5 text-left text-[#f6f4ef] cursor-pointer">
                           <div className="flex items-center justify-between text-[#c8d4cc]">
-                            <Link2 className="h-5 w-5" />
-                            <span className="text-[10px] font-semibold uppercase tracking-widest">
+                            <Link2 className="h-6 w-6" strokeWidth={2.4} />
+                            <span className="text-xs font-semibold uppercase tracking-widest">
                               Web
                             </span>
                           </div>
                           <div>
-                            <p className="font-display text-lg font-semibold leading-tight">
+                            <p className="font-display text-xl font-semibold leading-tight">
                               Add Link
                             </p>
-                            <p className="mt-1 text-[11px] text-[#c8d4cc] leading-snug">
+                            <p className="mt-1.5 text-xs sm:text-sm text-[#c8d4cc] leading-snug">
                               Narrate any web article
                             </p>
                           </div>
@@ -553,7 +762,7 @@ export function LibraryView({
                   <div className="folio-shelf-unit">
                     <div className="folio-shelf-deck" />
                     <div className="folio-shelf-lip flex items-center justify-center px-3">
-                      <span className="truncate text-[10px] sm:text-[11px] font-semibold tracking-wide text-[#2d1805] dark:text-[#d1c5b6]">
+                      <span className="truncate text-xs font-semibold tracking-wide text-[#2d1805] dark:text-[#d1c5b6]">
                         Pick a volume above to place your first project on the shelf
                       </span>
                     </div>
@@ -578,15 +787,18 @@ export function LibraryView({
                 <div className="folio-bay-wall-right" aria-hidden="true" />
                 <div className="folio-bay-top-shadow" aria-hidden="true" />
                 <div className="relative z-10 py-14 px-8 text-center">
-                  <p className="font-display text-xl font-semibold text-[#2d1805] dark:text-[#eae4da]">
+                  <p className="font-display text-2xl font-semibold text-[#2d1805] dark:text-[#eae4da]">
                     No matching items on this shelf
                   </p>
                   <button
                     type="button"
-                    onClick={() => setGenreFilter('All')}
-                    className="folio-wood-btn mt-4 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                    onClick={() => {
+                      setGenreFilter('All');
+                      setSearchQuery('');
+                    }}
+                    className="folio-wood-btn mt-4 rounded-xl px-5 py-2.5 text-sm font-semibold cursor-pointer"
                   >
-                    Show All Collections
+                    Reset Filters
                   </button>
                 </div>
                 <div className="folio-shelf-unit">
@@ -683,23 +895,23 @@ export function LibraryView({
 
                                     {/* Edit / Delete Mode Overlay */}
                                     {isEditMode && (
-                                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/52 p-2 backdrop-blur-[1px]">
+                                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/52 p-2.5 backdrop-blur-[1px]">
                                         {confirmDeleteId === book.id ? (
-                                          <div className="flex flex-col gap-1.5 w-full">
+                                          <div className="flex flex-col gap-2 w-full">
                                             <button
                                               type="button"
                                               onClick={() => {
                                                 onDeleteBook(book.id);
                                                 setConfirmDeleteId(null);
                                               }}
-                                              className="w-full rounded-md bg-[#9b3a3a] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+                                              className="w-full rounded-lg bg-[#9b3a3a] px-3 py-2 text-xs font-semibold text-white cursor-pointer"
                                             >
                                               Delete
                                             </button>
                                             <button
                                               type="button"
                                               onClick={() => setConfirmDeleteId(null)}
-                                              className="w-full rounded-md bg-[#fcfbf8]/95 px-2.5 py-1 text-[11px] font-semibold text-[#121614] cursor-pointer"
+                                              className="w-full rounded-lg bg-[#fcfbf8]/95 px-3 py-1.5 text-xs font-semibold text-[#121614] cursor-pointer"
                                             >
                                               Cancel
                                             </button>
@@ -709,9 +921,9 @@ export function LibraryView({
                                             type="button"
                                             onClick={() => setConfirmDeleteId(book.id)}
                                             aria-label={`Remove ${book.title}`}
-                                            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#9b3a3a] text-white shadow-md hover:bg-[#b54444] cursor-pointer"
+                                            className="flex h-12 w-12 items-center justify-center rounded-full bg-[#9b3a3a] text-white shadow-md hover:bg-[#b54444] cursor-pointer"
                                           >
-                                            <Trash2 className="h-4 w-4" />
+                                            <Trash2 className="h-6 w-6" strokeWidth={2.4} />
                                           </button>
                                         )}
                                       </div>
@@ -767,17 +979,17 @@ export function LibraryView({
                           <button
                             type="button"
                             onClick={() => handleSelectBookForDesk(book, true)}
-                            className="w-12 shrink-0 cursor-pointer"
+                            className="w-14 shrink-0 cursor-pointer"
                           >
                             <CoverArt
                               book={book}
                               showTitleOnFallback={false}
-                              className="h-16 w-12 rounded border border-[#b0a99b] dark:border-[#353c37]"
+                              className="h-20 w-14 rounded-lg border border-[#b0a99b] dark:border-[#353c37]"
                             />
                           </button>
 
                           <div className="min-w-0 flex-1">
-                            <p className="text-[11px] font-medium text-[#5d2833] dark:text-[#c9a4aa]">
+                            <p className="text-xs font-semibold text-[#5d2833] dark:text-[#c9a4aa]">
                               {book.importFormat.toUpperCase()} · {book.genre}
                             </p>
                             <button
@@ -785,11 +997,11 @@ export function LibraryView({
                               onClick={() => handleSelectBookForDesk(book, true)}
                               className="mt-0.5 text-left cursor-pointer block w-full"
                             >
-                              <h3 className="font-display text-base sm:text-lg font-semibold text-[#121614] dark:text-[#eae7e0] truncate">
+                              <h3 className="font-display text-lg sm:text-xl font-semibold text-[#121614] dark:text-[#eae7e0] truncate">
                                 {formatCleanBookTitle(book.title, book.author)}
                               </h3>
                             </button>
-                            <p className="text-xs font-medium text-[#49524b] dark:text-[#a4aba5] truncate tabular-nums">
+                            <p className="text-sm font-medium text-[#49524b] dark:text-[#a4aba5] truncate tabular-nums">
                               {book.author}
                               {book.sourceType === 'tts' &&
                                 book.chapters.length > 0 &&
@@ -803,15 +1015,15 @@ export function LibraryView({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <div className="w-24 hidden sm:block">
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
+                        <div className="flex items-center gap-3 shrink-0">
+                          <div className="w-28 hidden sm:block">
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
                               <div
                                 className="h-full rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
-                            <p className="mt-1 text-right text-[10px] font-semibold text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+                            <p className="mt-1 text-right text-xs font-semibold text-[#49524b] dark:text-[#a4aba5] tabular-nums">
                               {prog?.finished ? 'Finished' : `${pct}%`}
                             </p>
                           </div>
@@ -822,30 +1034,30 @@ export function LibraryView({
                               setSelectedBookId(book.id);
                               onTogglePlayInline(book);
                             }}
-                            className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                            className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2 text-xs sm:text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
                           >
                             {playing ? (
                               <>
-                                <Pause className="h-3.5 w-3.5 fill-current" />
+                                <Pause className="h-[18px] w-[18px] fill-current" strokeWidth={2.4} />
                                 Pause
                               </>
                             ) : (
                               <>
-                                <Play className="h-3.5 w-3.5 fill-current" />
+                                <Play className="h-[18px] w-[18px] fill-current" strokeWidth={2.4} />
                                 {pct > 0 && !prog?.finished ? 'Resume' : 'Play'}
                               </>
                             )}
                           </button>
 
                           {confirmDeleteId === book.id ? (
-                            <div className="flex items-center gap-1">
+                            <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => {
                                   onDeleteBook(book.id);
                                   setConfirmDeleteId(null);
                                 }}
-                                className="min-h-[38px] rounded-lg bg-[#9b3a3a] px-2.5 text-xs font-semibold text-white cursor-pointer"
+                                className="min-h-[42px] rounded-xl bg-[#9b3a3a] px-3 text-xs sm:text-sm font-semibold text-white cursor-pointer"
                               >
                                 Delete
                               </button>
@@ -853,9 +1065,9 @@ export function LibraryView({
                                 type="button"
                                 onClick={() => setConfirmDeleteId(null)}
                                 aria-label="Cancel delete"
-                                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#49524b] dark:border-[#353c37] dark:bg-[#242926] cursor-pointer"
+                                className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#49524b] dark:border-[#353c37] dark:bg-[#242926] cursor-pointer"
                               >
-                                <X className="h-3.5 w-3.5" />
+                                <X className="h-[18px] w-[18px]" strokeWidth={2.4} />
                               </button>
                             </div>
                           ) : (
@@ -863,9 +1075,9 @@ export function LibraryView({
                               type="button"
                               onClick={() => setConfirmDeleteId(book.id)}
                               aria-label={`Remove ${book.title}`}
-                              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#49524b] hover:border-[#b57a7a] hover:bg-[#f9eded] hover:text-[#8f2e2e] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5] cursor-pointer"
+                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#49524b] hover:border-[#b57a7a] hover:bg-[#f9eded] hover:text-[#8f2e2e] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5] cursor-pointer"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-5 w-5" strokeWidth={2.35} />
                             </button>
                           )}
                         </div>
@@ -893,21 +1105,21 @@ export function LibraryView({
         >
           <div className="grid lg:grid-cols-[1.05fr_1fr] divide-y lg:divide-y-0 lg:divide-x divide-[#dad4c6] dark:divide-[#2c322e]">
             {/* Left Side: Book Identity + Independent Inline Playback Controls */}
-            <div className="p-5 sm:p-7 flex flex-col justify-between gap-5">
-              <div className="flex gap-4 sm:gap-5 items-start">
-                <div className="w-20 sm:w-24 shrink-0 overflow-hidden rounded-lg">
+            <div className="p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div className="flex gap-4 sm:gap-6 items-start">
+                <div className="w-24 sm:w-28 shrink-0 overflow-hidden rounded-xl">
                   <CoverArt
                     book={deskBook}
                     showTitleOnFallback={false}
                     objectFit="contain"
                     aspectClass=""
                     disableZoom={true}
-                    className="w-full rounded-lg border border-[#c7c0b2] dark:border-[#313833] shadow-sm"
+                    className="w-full rounded-xl border border-[#c7c0b2] dark:border-[#313833] shadow-sm"
                   />
                 </div>
 
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <p className="text-xs font-medium text-[#5d2833] dark:text-[#d4aeb4] tabular-nums">
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p className="text-xs sm:text-sm font-medium text-[#5d2833] dark:text-[#d4aeb4] tabular-nums">
                     {deskBook.importFormat.toUpperCase()} · {deskBook.genre}
                     {deskBook.chapters.length > 0 &&
                       ` · ${deskBook.chapters.length} ${
@@ -915,25 +1127,25 @@ export function LibraryView({
                       }`}
                   </p>
 
-                  <h2 className="font-display text-xl sm:text-2xl font-semibold leading-tight tracking-tight text-[#121614] dark:text-[#f2efe9] line-clamp-2">
+                  <h2 className="font-display text-2xl sm:text-3xl font-semibold leading-tight tracking-tight text-[#121614] dark:text-[#f2efe9] line-clamp-2">
                     {deskDisplayTitle}
                   </h2>
 
-                  <p className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5] truncate tabular-nums">
+                  <p className="text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5] truncate tabular-nums">
                     {deskBook.author}
                     {deskBook.totalDurationSeconds > 0 &&
                       ` · ${formatTotalLabel(deskBook.totalDurationSeconds)}`}
                   </p>
 
                   {/* Progress readout */}
-                  <div className="pt-2 space-y-1.5">
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#ded8ca] dark:bg-[#2a312c]">
+                  <div className="pt-2 space-y-2">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#ded8ca] dark:bg-[#2a312c]">
                       <div
                         className="h-full rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0] transition-all duration-300"
                         style={{ width: `${deskPct}%` }}
                       />
                     </div>
-                    <p className="text-[11px] font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+                    <p className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
                       {deskProgress?.finished
                         ? 'Finished'
                         : deskPct > 0
@@ -949,21 +1161,21 @@ export function LibraryView({
               </div>
 
               {/* Independent Playback & Quick Note Toolbar */}
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => onTogglePlayInline(deskBook)}
-                    className="folio-btn inline-flex min-h-[40px] items-center gap-2 rounded-lg border-transparent bg-[#1a3b2b] px-5 py-2 text-xs sm:text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer whitespace-nowrap"
+                    className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-5 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer whitespace-nowrap"
                   >
                     {deskPlaying ? (
                       <>
-                        <Pause className="h-4 w-4 fill-current" />
+                        <Pause className="h-5 w-5 fill-current" strokeWidth={2.4} />
                         Pause
                       </>
                     ) : (
                       <>
-                        <Play className="h-4 w-4 fill-current" />
+                        <Play className="h-5 w-5 fill-current" strokeWidth={2.4} />
                         {deskPct > 0 && !deskProgress?.finished
                           ? 'Resume Here'
                           : 'Play Here'}
@@ -977,19 +1189,19 @@ export function LibraryView({
                         type="button"
                         onClick={() => onSkipBy(-15)}
                         aria-label="Skip back 15 seconds"
-                        className="folio-btn inline-flex min-h-[40px] items-center gap-1 rounded-lg border-[#c7c0b2] bg-[#f4f1ea] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap tabular-nums"
+                        className="folio-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border-[#c7c0b2] bg-[#f4f1ea] px-3.5 py-2 text-sm font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap tabular-nums"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
+                        <RotateCcw className="h-[18px] w-[18px]" strokeWidth={2.4} />
                         15s
                       </button>
                       <button
                         type="button"
                         onClick={() => onSkipBy(15)}
                         aria-label="Skip forward 15 seconds"
-                        className="folio-btn inline-flex min-h-[40px] items-center gap-1 rounded-lg border-[#c7c0b2] bg-[#f4f1ea] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap tabular-nums"
+                        className="folio-btn inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border-[#c7c0b2] bg-[#f4f1ea] px-3.5 py-2 text-sm font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap tabular-nums"
                       >
                         15s
-                        <RotateCw className="h-3.5 w-3.5" />
+                        <RotateCw className="h-[18px] w-[18px]" strokeWidth={2.4} />
                       </button>
                     </>
                   )}
@@ -998,7 +1210,7 @@ export function LibraryView({
                     type="button"
                     onClick={onCycleSpeed}
                     aria-label="Change playback speed"
-                    className="folio-btn inline-flex min-h-[40px] items-center rounded-lg border-[#c7c0b2] bg-[#f4f1ea] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap tabular-nums"
+                    className="folio-btn inline-flex min-h-[44px] items-center rounded-xl border-[#c7c0b2] bg-[#f4f1ea] px-3.5 py-2 text-sm font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap tabular-nums"
                   >
                     {playbackRate}×
                   </button>
@@ -1006,38 +1218,38 @@ export function LibraryView({
                   <button
                     type="button"
                     onClick={() => setNoteComposerOpen((open) => !open)}
-                    className="folio-btn inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-[#c7c0b2] bg-[#f4f1ea] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap"
+                    className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#c7c0b2] bg-[#f4f1ea] px-3.5 py-2 text-sm font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap"
                   >
-                    <BookmarkIcon className="h-3.5 w-3.5" />
+                    <BookmarkIcon className="h-[18px] w-[18px]" strokeWidth={2.35} />
                     Note
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onPlayBook(deskBook)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 px-2 py-2 text-xs font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap sm:ml-auto"
+                    className="inline-flex min-h-[44px] items-center gap-2 px-2.5 py-2 text-sm font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap sm:ml-auto"
                   >
-                    <BookOpen className="h-3.5 w-3.5" />
+                    <BookOpen className="h-[18px] w-[18px]" strokeWidth={2.35} />
                     Open Player
                   </button>
                 </div>
 
                 {/* Inline Quick Note Composer */}
                 {noteComposerOpen && (
-                  <form onSubmit={handleSaveQuickNote} className="flex items-center gap-2 pt-1">
+                  <form onSubmit={handleSaveQuickNote} className="flex items-center gap-2.5 pt-1">
                     <input
                       type="text"
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
                       placeholder="Write a margin note for this book..."
                       aria-label="Quick note"
-                      className="flex-1 min-w-0 rounded-lg border border-[#c7c0b2] bg-[#f8f5ef] px-3 py-2 text-xs sm:text-sm text-[#121614] placeholder:text-[#6f7770] focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
+                      className="flex-1 min-w-0 rounded-xl border border-[#c7c0b2] bg-[#f8f5ef] px-3.5 py-2.5 text-sm text-[#121614] placeholder:text-[#6f7770] focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
                       autoFocus
                     />
                     <button
                       type="submit"
                       disabled={!noteDraft.trim()}
-                      className="inline-flex min-h-[38px] items-center rounded-lg bg-[#1a3b2b] px-4 py-2 text-xs font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                      className="inline-flex min-h-[42px] items-center rounded-xl bg-[#1a3b2b] px-5 py-2 text-sm font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
                     >
                       Save
                     </button>
@@ -1050,21 +1262,21 @@ export function LibraryView({
             <div
               className={`flex flex-col ${
                 deskTab === 'companion'
-                  ? 'min-h-[380px] max-h-[500px]'
-                  : 'min-h-[260px] max-h-[340px]'
+                  ? 'min-h-[410px] max-h-[540px]'
+                  : 'min-h-[290px] max-h-[380px]'
               }`}
             >
               <div
                 role="tablist"
                 aria-label="Book desk panels"
-                className="flex items-center gap-1 overflow-x-auto border-b border-[#dad4c6] px-4 py-2.5 dark:border-[#2c322e]"
+                className="flex items-center gap-1.5 overflow-x-auto border-b border-[#dad4c6] px-4 py-3 dark:border-[#2c322e]"
               >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={deskTab === 'chapters'}
                   onClick={() => setDeskTab('chapters')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     deskTab === 'chapters'
                       ? 'bg-[#e6e0d2] text-[#121614] dark:bg-[#2a332d] dark:text-[#f2efe9]'
                       : 'text-[#4f5851] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0]'
@@ -1077,7 +1289,7 @@ export function LibraryView({
                   role="tab"
                   aria-selected={deskTab === 'preview'}
                   onClick={() => setDeskTab('preview')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     deskTab === 'preview'
                       ? 'bg-[#e6e0d2] text-[#121614] dark:bg-[#2a332d] dark:text-[#f2efe9]'
                       : 'text-[#4f5851] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0]'
@@ -1090,7 +1302,7 @@ export function LibraryView({
                   role="tab"
                   aria-selected={deskTab === 'notes'}
                   onClick={() => setDeskTab('notes')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     deskTab === 'notes'
                       ? 'bg-[#e6e0d2] text-[#121614] dark:bg-[#2a332d] dark:text-[#f2efe9]'
                       : 'text-[#4f5851] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0]'
@@ -1103,7 +1315,7 @@ export function LibraryView({
                   role="tab"
                   aria-selected={deskTab === 'companion'}
                   onClick={() => setDeskTab('companion')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     deskTab === 'companion'
                       ? 'bg-[#e6e0d2] text-[#121614] dark:bg-[#2a332d] dark:text-[#f2efe9]'
                       : 'text-[#4f5851] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0]'
@@ -1116,8 +1328,8 @@ export function LibraryView({
               <div
                 className={
                   deskTab === 'companion'
-                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden p-3 sm:p-4'
-                    : 'flex-1 overflow-y-auto px-4 py-2 sm:px-5'
+                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden p-3.5 sm:p-4'
+                    : 'flex-1 overflow-y-auto px-4 py-2.5 sm:px-6'
                 }
               >
                 {deskTab === 'companion' && (
@@ -1129,7 +1341,16 @@ export function LibraryView({
                         ? activeChapterIndex
                         : deskProgress?.chapterIndex ?? 0
                     }
-                    sentenceIndex={deskIsActive ? activeSentenceIndex : undefined}
+                    sentenceIndex={
+                      deskIsActive
+                        ? activeSentenceIndex
+                        : deskProgress?.sentenceIndex ?? 0
+                    }
+                    currentTimeSeconds={
+                      deskIsActive
+                        ? activeCurrentTime
+                        : deskProgress?.currentTimeSeconds ?? 0
+                    }
                     isBookPlaying={deskPlaying}
                     playbackRate={playbackRate}
                     voiceConfig={voiceConfig}
@@ -1142,7 +1363,7 @@ export function LibraryView({
                 {deskTab === 'chapters' && (
                   <div className="divide-y divide-[#e4dfd3] dark:divide-[#262c28]">
                     {deskBook.chapters.length === 0 ? (
-                      <p className="py-8 text-center text-xs text-[#4f5851] dark:text-[#9ca59e]">
+                      <p className="py-8 text-center text-sm text-[#4f5851] dark:text-[#9ca59e]">
                         Audio file ready for playback.
                       </p>
                     ) : (
@@ -1166,10 +1387,10 @@ export function LibraryView({
                                 setPreviewChapterIdx(idx);
                                 onPlayChapterInline(deskBook, idx);
                               }}
-                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer group"
+                              className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer group"
                             >
                               <span
-                                className={`text-[11px] font-semibold tabular-nums shrink-0 ${
+                                className={`text-xs sm:text-sm font-semibold tabular-nums shrink-0 ${
                                   isCurChapter
                                     ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
                                     : 'text-[#6c746d] dark:text-[#8d968f]'
@@ -1178,7 +1399,7 @@ export function LibraryView({
                                 {String(ch.number ?? idx + 1).padStart(2, '0')}.
                               </span>
                               <span
-                                className={`truncate text-xs sm:text-sm group-hover:underline underline-offset-2 ${
+                                className={`truncate text-sm sm:text-base group-hover:underline underline-offset-2 ${
                                   isCurChapter
                                     ? 'font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]'
                                     : 'font-medium text-[#121614] dark:text-[#eae7e0]'
@@ -1188,9 +1409,9 @@ export function LibraryView({
                               </span>
                             </button>
 
-                            <div className="flex items-center gap-2.5 shrink-0">
+                            <div className="flex items-center gap-3 shrink-0">
                               {ch.durationSeconds > 0 && (
-                                <span className="text-[11px] font-medium text-[#6c746d] dark:text-[#8d968f] tabular-nums">
+                                <span className="text-xs sm:text-sm font-medium text-[#6c746d] dark:text-[#8d968f] tabular-nums">
                                   {formatDuration(ch.durationSeconds)}
                                 </span>
                               )}
@@ -1201,7 +1422,7 @@ export function LibraryView({
                                   setDeskTab('preview');
                                 }}
                                 aria-label={`Preview ${info.cleanTitle}`}
-                                className="text-[11px] font-semibold text-[#49524b] hover:text-[#1a3b2b] dark:text-[#9ca59e] dark:hover:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                                className="text-xs sm:text-sm font-semibold text-[#49524b] hover:text-[#1a3b2b] dark:text-[#9ca59e] dark:hover:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
                               >
                                 Read
                               </button>
@@ -1214,10 +1435,10 @@ export function LibraryView({
                 )}
 
                 {deskTab === 'preview' && (
-                  <div className="py-3 space-y-3 max-w-[65ch]">
+                  <div className="py-3 space-y-3.5 max-w-[65ch]">
                     {deskChapterDisplay && (
-                      <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#e4dfd3] dark:border-[#262c28]">
-                        <p className="text-xs font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
+                      <div className="flex items-baseline justify-between gap-2 pb-1.5 border-b border-[#e4dfd3] dark:border-[#262c28]">
+                        <p className="text-sm font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
                           {deskChapterDisplay.kicker}
                           {deskChapterDisplay.hasCustomTitle &&
                             ` · ${deskChapterDisplay.cleanTitle}`}
@@ -1228,7 +1449,7 @@ export function LibraryView({
                             onClick={() =>
                               onPlayChapterInline(deskBook, previewChapterIdx)
                             }
-                            className="text-[11px] font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                            className="text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
                           >
                             Listen from here
                           </button>
@@ -1237,13 +1458,13 @@ export function LibraryView({
                     )}
 
                     {previewParagraphs.length > 0 ? (
-                      <div className="space-y-3 font-editorial text-sm leading-[1.75] text-[#282f2a] dark:text-[#d3d7d3]">
+                      <div className="space-y-3.5 font-editorial text-base leading-[1.8] text-[#282f2a] dark:text-[#d3d7d3]">
                         {previewParagraphs.map((p, i) => (
                           <p key={i}>{p}</p>
                         ))}
                       </div>
                     ) : (
-                      <p className="py-4 text-xs text-[#4f5851] dark:text-[#9ca59e]">
+                      <p className="py-4 text-sm text-[#4f5851] dark:text-[#9ca59e]">
                         {deskBook.description ||
                           'No text transcript is attached to this audio file.'}
                       </p>
@@ -1254,26 +1475,26 @@ export function LibraryView({
                 {deskTab === 'notes' && (
                   <div className="divide-y divide-[#e4dfd3] dark:divide-[#262c28]">
                     {deskBookmarks.length === 0 ? (
-                      <div className="py-8 text-center space-y-2.5">
-                        <p className="text-xs text-[#4f5851] dark:text-[#9ca59e]">
+                      <div className="py-8 text-center space-y-3">
+                        <p className="text-sm text-[#4f5851] dark:text-[#9ca59e]">
                           No margin notes saved for this book yet.
                         </p>
                         <button
                           type="button"
                           onClick={() => setNoteComposerOpen(true)}
-                          className="text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                          className="text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                         >
                           Write your first note
                         </button>
                       </div>
                     ) : (
                       deskBookmarks.map((bm) => (
-                        <div key={bm.id} className="py-3 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#6c746d] dark:text-[#8d968f] tabular-nums">
+                        <div key={bm.id} className="py-3.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs text-[#6c746d] dark:text-[#8d968f] tabular-nums">
                             <span className="truncate">
                               {bm.chapterTitle} · {formatDuration(bm.timeSeconds)}
                             </span>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-2.5 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => onJumpToBookmark(bm)}
@@ -1287,17 +1508,17 @@ export function LibraryView({
                                 aria-label="Delete note"
                                 className="hover:text-[#9b3a3a] cursor-pointer"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <Trash2 className="h-4 w-4" strokeWidth={2.35} />
                               </button>
                             </div>
                           </div>
                           {bm.excerpt && (
-                            <p className="font-editorial text-xs italic leading-relaxed text-[#434c45] dark:text-[#b2b9b3] line-clamp-2">
+                            <p className="font-editorial text-sm italic leading-relaxed text-[#434c45] dark:text-[#b2b9b3] line-clamp-2">
                               “{bm.excerpt}”
                             </p>
                           )}
                           {bm.note && (
-                            <p className="text-xs font-medium text-[#121614] dark:text-[#eae7e0]">
+                            <p className="text-sm font-medium text-[#121614] dark:text-[#eae7e0]">
                               {bm.note}
                             </p>
                           )}
@@ -1313,30 +1534,30 @@ export function LibraryView({
       )}
 
       {/* Compact Quick Import Strip */}
-      <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-2.5">
+      <div className="grid grid-cols-3 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
         <button
           type="button"
           onClick={() => onOpenImport('file')}
-          className="folio-btn inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#fcfbf8] px-2.5 py-2 text-xs font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-3.5 cursor-pointer whitespace-nowrap"
+          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-3 py-2.5 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
         >
-          <Upload className="h-3.5 w-3.5 shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+          <Upload className="h-[18px] w-[18px] shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.4} />
           <span className="sm:hidden">Upload File</span>
           <span className="hidden sm:inline">Upload EPUB / PDF / Audio</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenImport('text')}
-          className="folio-btn inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#fcfbf8] px-2.5 py-2 text-xs font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-3.5 cursor-pointer whitespace-nowrap"
+          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-3 py-2.5 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
         >
-          <FileText className="h-3.5 w-3.5 shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+          <FileText className="h-[18px] w-[18px] shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.4} />
           <span>Paste Text</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenImport('link')}
-          className="folio-btn inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#fcfbf8] px-2.5 py-2 text-xs font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-3.5 cursor-pointer whitespace-nowrap"
+          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-3 py-2.5 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
         >
-          <Link2 className="h-3.5 w-3.5 shrink-0 text-[#5d2833] dark:text-[#c9a4aa]" />
+          <Link2 className="h-[18px] w-[18px] shrink-0 text-[#5d2833] dark:text-[#c9a4aa]" strokeWidth={2.4} />
           <span>Add Link</span>
         </button>
       </div>
@@ -1366,18 +1587,18 @@ export function LibraryView({
           className="grid gap-8 border-t border-[#c7c0b2] pt-7 md:grid-cols-2 dark:border-[#2c322e]"
         >
           {/* Column 1: Up Next Queue */}
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div>
-              <h3 className="font-display text-lg font-semibold text-[#121614] dark:text-[#eae7e0]">
+              <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
                 Up Next
               </h3>
-              <p className="mt-0.5 text-xs font-medium text-[#49524b] dark:text-[#a4aba5]">
+              <p className="mt-0.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
                 Pick another volume to inspect or play
               </p>
             </div>
 
             {upNextBooks.length === 0 ? (
-              <p className="pt-2 text-xs text-[#6c746d] dark:text-[#8d968f]">
+              <p className="pt-2 text-sm text-[#6c746d] dark:text-[#8d968f]">
                 Add another book, article, or audio file to build your listening queue.
               </p>
             ) : (
@@ -1387,17 +1608,17 @@ export function LibraryView({
                   const pct = prog ? Math.round(prog.completionRatio * 100) : 0;
                   const playing = activeBookId === book.id && isPlaying;
                   return (
-                    <div key={book.id} className="flex items-center gap-3 py-2.5">
+                    <div key={book.id} className="flex items-center gap-3.5 py-3">
                       <button
                         type="button"
                         onClick={() => handleSelectBookForDesk(book, true)}
-                        className="w-9 shrink-0 cursor-pointer"
+                        className="w-11 shrink-0 cursor-pointer"
                       >
                         <CoverArt
                           book={book}
                           showTitleOnFallback={false}
                           aspectClass="aspect-[2/3]"
-                          className="w-full rounded border border-[#c7c0b2] dark:border-[#353c37]"
+                          className="w-full rounded-md border border-[#c7c0b2] dark:border-[#353c37]"
                         />
                       </button>
 
@@ -1406,10 +1627,10 @@ export function LibraryView({
                         onClick={() => handleSelectBookForDesk(book, true)}
                         className="min-w-0 flex-1 text-left cursor-pointer group"
                       >
-                        <p className="truncate text-xs sm:text-sm font-semibold text-[#121614] group-hover:underline underline-offset-2 dark:text-[#eae7e0]">
+                        <p className="truncate text-sm sm:text-base font-semibold text-[#121614] group-hover:underline underline-offset-2 dark:text-[#eae7e0]">
                           {formatCleanBookTitle(book.title, book.author)}
                         </p>
-                        <p className="truncate text-[11px] font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+                        <p className="truncate text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
                           {book.author}
                           {pct > 0 ? ` · ${pct}%` : ' · Unstarted'}
                         </p>
@@ -1422,12 +1643,12 @@ export function LibraryView({
                           onTogglePlayInline(book);
                         }}
                         aria-label={playing ? `Pause ${book.title}` : `Play ${book.title}`}
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#e9e4d8] text-[#1a3b2b] hover:bg-[#dce8df] dark:bg-[#232a25] dark:text-[#b8cfc0] dark:hover:bg-[#2d3830] cursor-pointer"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#e9e4d8] text-[#1a3b2b] hover:bg-[#dce8df] dark:bg-[#232a25] dark:text-[#b8cfc0] dark:hover:bg-[#2d3830] cursor-pointer"
                       >
                         {playing ? (
-                          <Pause className="h-3.5 w-3.5 fill-current" />
+                          <Pause className="h-[18px] w-[18px] fill-current" strokeWidth={2.4} />
                         ) : (
-                          <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
+                          <Play className="h-[18px] w-[18px] fill-current translate-x-[0.5px]" strokeWidth={2.4} />
                         )}
                       </button>
                     </div>
@@ -1438,13 +1659,13 @@ export function LibraryView({
           </div>
 
           {/* Column 3: Recent Margin Notes */}
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div className="flex items-baseline justify-between gap-2">
               <div>
-                <h3 className="font-display text-lg font-semibold text-[#121614] dark:text-[#eae7e0]">
+                <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
                   Recent Notes
                 </h3>
-                <p className="mt-0.5 text-xs font-medium text-[#49524b] dark:text-[#a4aba5]">
+                <p className="mt-0.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
                   Saved passages and reflections
                 </p>
               </div>
@@ -1452,7 +1673,7 @@ export function LibraryView({
                 <button
                   type="button"
                   onClick={onOpenBookmarks}
-                  className="text-xs font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                  className="text-sm font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
                 >
                   View all
                 </button>
@@ -1460,15 +1681,15 @@ export function LibraryView({
             </div>
 
             {recentBookmarks.length === 0 ? (
-              <p className="pt-2 text-xs leading-relaxed text-[#6c746d] dark:text-[#8d968f]">
+              <p className="pt-2 text-sm leading-relaxed text-[#6c746d] dark:text-[#8d968f]">
                 Capture memorable lines or thoughts with the Note button on your reading
                 desk or press B while listening.
               </p>
             ) : (
               <div className="divide-y divide-[#dad4c6] dark:divide-[#2c322e]">
                 {recentBookmarks.map((bm) => (
-                  <div key={bm.id} className="py-2.5 space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
+                  <div key={bm.id} className="py-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
                       <span className="truncate">
                         {bm.bookTitle ? formatCleanBookTitle(bm.bookTitle, bm.bookAuthor || '') : 'Saved note'}
                         {' · '}
@@ -1483,12 +1704,12 @@ export function LibraryView({
                       </button>
                     </div>
                     {bm.excerpt && (
-                      <p className="font-editorial text-xs italic leading-relaxed text-[#353d37] dark:text-[#b8bfb9] line-clamp-2">
+                      <p className="font-editorial text-sm italic leading-relaxed text-[#353d37] dark:text-[#b8bfb9] line-clamp-2">
                         “{bm.excerpt}”
                       </p>
                     )}
                     {bm.note && (
-                      <p className="text-xs font-medium text-[#121614] dark:text-[#eae7e0] line-clamp-1">
+                      <p className="text-sm font-medium text-[#121614] dark:text-[#eae7e0] line-clamp-1">
                         {bm.note}
                       </p>
                     )}
@@ -1502,7 +1723,7 @@ export function LibraryView({
 
       {/* Quiet Archival Library Summary Footer */}
       {books.length > 0 && (
-        <footer className="flex flex-col gap-2 border-t border-[#c7c0b2] pt-5 text-xs font-medium text-[#49524b] sm:flex-row sm:items-center sm:justify-between dark:border-[#2c322e] dark:text-[#a4aba5] tabular-nums">
+        <footer className="flex flex-col gap-2 border-t border-[#c7c0b2] pt-5 text-sm font-medium text-[#49524b] sm:flex-row sm:items-center sm:justify-between dark:border-[#2c322e] dark:text-[#a4aba5] tabular-nums">
           <span>
             {books.length} {books.length === 1 ? 'volume' : 'volumes'} in your shelf
             {totalLibraryMinutes > 0 && ` · ${totalLibraryMinutes} min total listening`}

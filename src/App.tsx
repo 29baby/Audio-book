@@ -807,7 +807,7 @@ export default function App() {
 
       <main
         className={`flex-1 ${
-          showMiniPlayer ? 'pb-40 md:pb-24' : 'pb-24 md:pb-12'
+          showMiniPlayer ? 'pb-44 md:pb-28' : 'pb-28 md:pb-14'
         }`}
       >
         {activeView === 'library' && (
@@ -961,20 +961,20 @@ export default function App() {
       </main>
 
       <footer
-        className={`hidden md:block border-t border-[#c7c0b2] py-5 text-xs font-medium text-[#49524b] dark:border-[#2c322e] dark:text-[#8f9790] ${
-          showMiniPlayer ? 'mb-16' : ''
+        className={`hidden md:block border-t border-[#c7c0b2] py-6 text-sm font-medium text-[#49524b] dark:border-[#2c322e] dark:text-[#8f9790] ${
+          showMiniPlayer ? 'mb-[76px]' : ''
         }`}
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between px-8">
-          <div className="flex items-center gap-2">
-            <div className="h-6 w-6 overflow-hidden rounded-full flex items-center justify-center">
+          <div className="flex items-center gap-2.5">
+            <div className="h-7 w-7 overflow-hidden rounded-full flex items-center justify-center">
               <img
                 src="/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png"
                 alt="Folio logo"
                 className="h-full w-full object-cover scale-[2.4]"
               />
             </div>
-            <span className="font-display text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <span className="font-display text-base font-semibold text-[#121614] dark:text-[#eae7e0]">
               Folio
             </span>
           </div>
@@ -1015,7 +1015,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="folio-card-sm fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-2 text-xs font-semibold text-[#fcfbf8] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] whitespace-nowrap"
+          className="folio-card-sm fixed top-[84px] left-1/2 z-50 -translate-x-1/2 rounded-xl border-transparent bg-[#1a3b2b] px-5 py-2.5 text-sm font-semibold text-[#fcfbf8] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] whitespace-nowrap"
         >
           {toast}
         </div>

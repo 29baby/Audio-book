@@ -513,11 +513,11 @@ export function ImportModal({
           <div>
             <h2
               id="import-modal-title"
-              className="font-display text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]"
+              className="font-display text-2xl sm:text-3xl font-semibold text-[#121614] dark:text-[#eae7e0]"
             >
               Import to Folio
             </h2>
-            <p className="mt-1 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
+            <p className="mt-1 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
               EPUB, PDF, text, audio files, pasted text, or web links.
             </p>
           </div>
@@ -526,9 +526,9 @@ export function ImportModal({
             onClick={handleClose}
             disabled={isSaving}
             aria-label="Close import dialog"
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer transition-colors"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer transition-colors"
           >
-            <X className="h-5 w-5" />
+            <X className="h-5 w-5" strokeWidth={2.4} />
           </button>
         </div>
 
@@ -536,7 +536,7 @@ export function ImportModal({
         <div
           role="tablist"
           aria-label="Import source"
-          className="mt-5 grid grid-cols-3 gap-2"
+          className="mt-5 grid grid-cols-3 gap-2.5"
         >
           {(
             [
@@ -556,13 +556,13 @@ export function ImportModal({
                   setTab(id);
                   setError(null);
                 }}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${
+                className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                   active
                     ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                     : 'border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#222723]'
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className="h-5 w-5" strokeWidth={2.35} />
                 {label}
               </button>
             );
@@ -592,23 +592,23 @@ export function ImportModal({
                 className="hidden"
                 onChange={(e) => handleFilePicked(e.target.files?.[0])}
               />
-              <Upload className="h-7 w-7 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+              <Upload className="h-8 w-8 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.2} />
               {selectedFile ? (
                 <div className="mt-2.5">
-                  <p className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0] break-all">
+                  <p className="text-sm sm:text-base font-semibold text-[#121614] dark:text-[#eae7e0] break-all">
                     {selectedFile.name}
                   </p>
-                  <p className="mt-1 text-xs font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+                  <p className="mt-1 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
                     {formatLabel} · {formatFileSize(selectedFile.size)}
                     {detectedDuration > 0 && ` · ${formatDuration(detectedDuration)}`}
                   </p>
                 </div>
               ) : (
                 <div className="mt-2.5">
-                  <p className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+                  <p className="text-sm sm:text-base font-semibold text-[#121614] dark:text-[#eae7e0]">
                     Tap to pick EPUB, PDF, TXT, or audio
                   </p>
-                  <p className="mt-1 text-xs font-medium text-[#49524b] dark:text-[#8d968f]">
+                  <p className="mt-1 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#8d968f]">
                     Stored privately in your browser — handles 15+ hour books
                   </p>
                 </div>
@@ -619,11 +619,11 @@ export function ImportModal({
           {tab === 'text' && (
             <div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                   Paste Text
                 </span>
                 {wordEstimate > 0 && (
-                  <span className="text-xs font-semibold text-[#163626] dark:text-[#b8cfc0] tabular-nums">
+                  <span className="text-xs sm:text-sm font-semibold text-[#163626] dark:text-[#b8cfc0] tabular-nums">
                     {wordEstimate.toLocaleString()} words · ~{formatTotalLabel(estDurationSec)}
                   </span>
                 )}
@@ -633,7 +633,7 @@ export function ImportModal({
                 value={pastedText}
                 onChange={(e) => setPastedText(e.target.value)}
                 placeholder="Paste any article, chapter, study guide, or full book..."
-                className="mt-1.5 w-full resize-y rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                className="mt-1.5 w-full resize-y rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm sm:text-base leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
               />
             </div>
           )}
@@ -641,7 +641,7 @@ export function ImportModal({
           {tab === 'link' && (
             <div className="space-y-3">
               <label className="block">
-                <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                   Any Web Article, Docs, JS Site, PDF, EPUB, RSS, or Audio Link
                 </span>
                 <input
@@ -658,10 +658,10 @@ export function ImportModal({
                     }
                   }}
                   placeholder="https://example.com/article-or-book.pdf"
-                  className="mt-1.5 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                  className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                 />
               </label>
-              <p className="text-xs font-medium text-[#49524b] dark:text-[#8d968f]">
+              <p className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#8d968f]">
                 Automatically cascades across native Reader Mode, headless JavaScript rendering, platform feeds (Wikipedia, Reddit, Google Docs/Drive, GitHub, arXiv, RSS), and web archives.
               </p>
 
@@ -669,16 +669,16 @@ export function ImportModal({
                 <button
                   type="button"
                   onClick={() => setShowBypassDrawer((v) => !v)}
-                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold text-[#1a3b2b] hover:text-[#122a1e] dark:text-[#b8cfc0] dark:hover:text-white cursor-pointer"
+                  className="flex w-full items-center justify-between px-4 py-3 text-left text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:text-[#122a1e] dark:text-[#b8cfc0] dark:hover:text-white cursor-pointer"
                 >
                   <span>Paywalled, blocked, or login-only page? Read from your open tab</span>
-                  <span>{showBypassDrawer ? 'Hide' : 'Show workaround'}</span>
+                  <span className="shrink-0 ml-2">{showBypassDrawer ? 'Hide' : 'Show workaround'}</span>
                 </button>
 
                 {showBypassDrawer && (
-                  <div className="border-t border-[#cfc9bb] px-3.5 py-3 space-y-3 dark:border-[#2c322e]">
+                  <div className="border-t border-[#cfc9bb] px-4 py-3.5 space-y-3 dark:border-[#2c322e]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[11px] font-medium text-[#49524b] dark:text-[#a4aba5]">
+                      <div className="text-xs font-medium text-[#49524b] dark:text-[#a4aba5]">
                         Drag this button to your bookmarks bar, then click it on any logged-in page:
                       </div>
                       <div className="flex items-center gap-2">
@@ -689,24 +689,24 @@ export function ImportModal({
                             handleCopyBookmarklet();
                           }}
                           title="Drag to your bookmarks bar, or click to copy bookmarklet code"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#8fae9a] bg-[#dce8df] px-2.5 py-1.5 text-[11px] font-semibold text-[#163626] hover:bg-[#cfe0d4] dark:border-[#b8cfc0]/30 dark:bg-[#233229] dark:text-[#b8cfc0] cursor-grab active:cursor-grabbing"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#8fae9a] bg-[#dce8df] px-3 py-1.5 text-xs font-semibold text-[#163626] hover:bg-[#cfe0d4] dark:border-[#b8cfc0]/30 dark:bg-[#233229] dark:text-[#b8cfc0] cursor-grab active:cursor-grabbing"
                         >
-                          <Bookmark className="h-3.5 w-3.5" />
+                          <Bookmark className="h-4 w-4" strokeWidth={2.35} />
                           Send to Folio
                         </a>
                         <button
                           type="button"
                           onClick={handleCopyBookmarklet}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-2.5 py-1.5 text-[11px] font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-3 py-1.5 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
                         >
                           {copiedBookmarklet ? (
                             <>
-                              <Check className="h-3.5 w-3.5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+                              <Check className="h-4 w-4 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.45} />
                               Copied
                             </>
                           ) : (
                             <>
-                              <Copy className="h-3.5 w-3.5" />
+                              <Copy className="h-4 w-4" strokeWidth={2.35} />
                               Copy Code
                             </>
                           )}
@@ -715,16 +715,16 @@ export function ImportModal({
                     </div>
 
                     <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="text-[11px] font-semibold text-[#121614] dark:text-[#eae7e0]">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
                           Or paste Bookmarklet Clip, View-Source HTML, or copied page text:
                         </span>
                         <button
                           type="button"
                           onClick={handlePasteBypassClipboard}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                         >
-                          <ClipboardPaste className="h-3.5 w-3.5" />
+                          <ClipboardPaste className="h-4 w-4" strokeWidth={2.35} />
                           Paste Clipboard
                         </button>
                       </div>
@@ -733,7 +733,7 @@ export function ImportModal({
                         value={bypassContent}
                         onChange={(e) => setBypassContent(e.target.value)}
                         placeholder="Paste FOLIO_CLIP:..., Ctrl+U HTML source, or copied page text..."
-                        className="w-full resize-y rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-3 py-2 text-xs leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                        className="w-full resize-y rounded-xl border border-[#b0a99b] bg-[#fcfbf8] px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                       />
                     </div>
                   </div>
@@ -744,7 +744,7 @@ export function ImportModal({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
-              <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+              <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                 Title (optional)
               </span>
               <input
@@ -752,11 +752,11 @@ export function ImportModal({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Auto-detected"
-                className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-2 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+              <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                 Author (optional)
               </span>
               <input
@@ -764,20 +764,20 @@ export function ImportModal({
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
                 placeholder="Auto-detected"
-                className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-2 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
-              <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+              <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
                 Category
               </span>
               <select
                 value={genre}
                 onChange={(e) => setGenre(e.target.value as Exclude<Genre, 'All'>)}
-                className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3 py-2 text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
+                className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
               >
                 {GENRE_OPTIONS.map((g) => (
                   <option key={g} value={g}>
@@ -788,8 +788,8 @@ export function ImportModal({
             </label>
 
             <div>
-              <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
-                Fallback Cover Style (used if no original art exists)
+              <span className="text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+                Fallback Cover Style
               </span>
               <div className="mt-1.5 flex items-center gap-2 overflow-x-auto pb-1">
                 {ABSTRACT_COVERS.map((cover) => {
@@ -803,7 +803,7 @@ export function ImportModal({
                       onClick={() =>
                         setSelectedCoverId(selected ? '' : cover.id)
                       }
-                      className={`relative h-10 w-8 shrink-0 overflow-hidden rounded border border-[#b0a99b] cursor-pointer transition-transform dark:border-[#353c37] ${
+                      className={`relative h-11 w-9 shrink-0 overflow-hidden rounded-md border border-[#b0a99b] cursor-pointer transition-transform dark:border-[#353c37] ${
                         selected
                           ? 'scale-105 ring-2 ring-[#1a3b2b] ring-offset-1 ring-offset-[#fcfbf8] dark:ring-[#b8cfc0] dark:ring-offset-[#1c201d]'
                           : 'opacity-85 hover:opacity-100'
@@ -825,7 +825,7 @@ export function ImportModal({
           </div>
 
           {statusLabel && (
-            <p className="text-xs font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
+            <p className="text-xs sm:text-sm font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
               {statusLabel}
             </p>
           )}
@@ -833,7 +833,7 @@ export function ImportModal({
           {error && (
             <p
               role="alert"
-              className="rounded-lg border border-[#c98e8e] bg-[#f9eded] px-3 py-2 text-xs font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
+              className="rounded-xl border border-[#c98e8e] bg-[#f9eded] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
             >
               {error}
             </p>
@@ -845,7 +845,7 @@ export function ImportModal({
             type="button"
             onClick={handleClose}
             disabled={isSaving}
-            className="min-h-[44px] rounded-lg px-4 py-2 text-xs font-semibold text-[#49524b] hover:bg-[#eae5da] dark:text-[#a4aba5] dark:hover:bg-[#242926] cursor-pointer transition-colors"
+            className="min-h-[46px] rounded-xl px-4 py-2 text-sm font-semibold text-[#49524b] hover:bg-[#eae5da] dark:text-[#a4aba5] dark:hover:bg-[#242926] cursor-pointer transition-colors"
           >
             Cancel
           </button>
@@ -853,7 +853,7 @@ export function ImportModal({
             type="button"
             disabled={!canSubmit}
             onClick={() => handleSave(false)}
-            className="folio-btn min-h-[44px] rounded-lg bg-[#f1ede4] px-4 py-2 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] disabled:opacity-50 dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer"
+            className="folio-btn min-h-[46px] rounded-xl bg-[#f1ede4] px-4 py-2 text-sm font-semibold text-[#121614] hover:bg-[#e6e0d3] disabled:opacity-50 dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer"
           >
             Save Only
           </button>
@@ -861,7 +861,7 @@ export function ImportModal({
             type="button"
             disabled={!canSubmit}
             onClick={() => handleSave(true)}
-            className="folio-btn min-h-[44px] rounded-lg border-transparent bg-[#1a3b2b] px-5 py-2 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-50 dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+            className="folio-btn min-h-[46px] rounded-xl border-transparent bg-[#1a3b2b] px-5 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-50 dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
           >
             {isSaving ? 'Importing...' : 'Save & Listen'}
           </button>

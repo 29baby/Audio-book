@@ -3707,7 +3707,7 @@ async function startServer() {
             spoilerFreeTeaser: {
               type: 'string',
               description:
-                'Strictly spoiler-free 2-3 sentence intro suitable before reading (no twists, deaths, or ending).',
+                'Strictly spoiler-free 2-3 sentence intro suitable before reading Chapter 1 (premise, mood, setting only — zero twists, deaths, hidden motives, betrayals, or endings).',
             },
             mainPlotArc: {
               type: 'string',
@@ -3741,13 +3741,17 @@ async function startServer() {
                 properties: {
                   number: { type: 'integer' },
                   title: { type: 'string' },
-                  summary: { type: 'string' },
+                  summary: {
+                    type: 'string',
+                    description:
+                      'Chapter-local summary of ONLY what happens inside this chapter. Zero foreshadowing or references to later chapters.',
+                  },
                   keyEvents: { type: 'array', items: { type: 'string' } },
                   characters: { type: 'array', items: { type: 'string' } },
                 },
                 required: ['number', 'title', 'summary', 'keyEvents', 'characters'],
               },
-              description: 'Compact chapter-by-chapter guide (up to 40 chapters, grouping if longer).',
+              description: 'Compact chapter-by-chapter guide (up to 40 chapters, grouping if longer). Each entry must stay strictly self-contained to that chapter.',
             },
             keyTerms: {
               type: 'array',
@@ -3779,7 +3783,7 @@ async function startServer() {
           hasTranscript
             ? 'Extract facts strictly from the supplied book text. Look past blurbs/frontmatter noise to capture real characters, relationships, plot progression, chapter events, setting, and themes. Keep every entry crisp and dense so future Q&A can answer instantly.'
             : 'Only limited metadata (title, author, description) is available. Fill concise entries carefully without inventing unverified plot details, and keep chapterSummaries empty if no chapters are provided.',
-          'For spoilerFreeTeaser, reveal zero twists, deaths, betrayals, or endings.',
+          'STRICT SPOILER RULES FOR DIGEST: (1) spoilerFreeTeaser MUST reveal zero twists, deaths, betrayals, secret identities, or endings. (2) Every entry in chapterSummaries MUST describe ONLY events that occur within that specific chapter—NEVER add foreshadowing like "which later leads to" or mention future chapters.',
           'Return only valid JSON matching the requested schema.',
         ].join(' ');
 
@@ -3900,7 +3904,7 @@ async function startServer() {
 
   app.post(
     '/api/book-companion',
-    express.json({ limit: '512kb' }),
+    express.json({ limit: '2mb' }),
     async (req: Request, res: Response) => {
       try {
         const ai = getGeminiClient();
@@ -3925,11 +3929,11 @@ async function startServer() {
           return;
         }
 
-        const rawMode = typeof body.mode === 'string' ? body.mode : 'full_book';
+        const rawMode = typeof body.mode === 'string' ? body.mode : 'up_to_spot';
         const mode: 'before_reading' | 'up_to_spot' | 'full_book' =
-          rawMode === 'before_reading' || rawMode === 'up_to_spot'
+          rawMode === 'before_reading' || rawMode === 'up_to_spot' || rawMode === 'full_book'
             ? rawMode
-            : 'full_book';
+            : 'up_to_spot';
 
         const bookTitle =
           typeof body.bookTitle === 'string'
@@ -3943,11 +3947,19 @@ async function startServer() {
           typeof body.chapterLabel === 'string'
             ? body.chapterLabel.trim().slice(0, 180)
             : '';
+        const spotPositionLabel =
+          typeof body.spotPositionLabel === 'string'
+            ? body.spotPositionLabel.trim().slice(0, 180)
+            : '';
+        const lastSentenceText =
+          typeof body.lastSentenceText === 'string'
+            ? body.lastSentenceText.trim().slice(0, 500)
+            : '';
         const hasTranscript = body.hasTranscript !== false;
         const hasDigest = body.hasDigest === true;
         const contextText =
           typeof body.contextText === 'string'
-            ? body.contextText.trim().slice(0, 60_000)
+            ? body.contextText.trim().slice(0, 65_000)
             : '';
         const targetedExcerpts =
           typeof body.targetedExcerpts === 'string'
@@ -3973,41 +3985,56 @@ async function startServer() {
         const modeGuidance =
           mode === 'before_reading'
             ? [
-                'MODE: BEFORE READING (Strictly Spoiler-Free).',
-                'Orient the reader before they start: premise, tone, setting, early characters, and themes.',
-                'Do NOT reveal plot twists, deaths, betrayals, endings, or later chapter events.',
-              ].join(' ')
+                'MODE: BEFORE READING (STRICT ZERO-SPOILER FIREWALL).',
+                '1. PURPOSE: Give a thorough, engaging orientation before the reader starts Chapter 1—covering the core premise, world/setting, mood, narrative style, major themes to watch for, historical/background context, and surface-level introductions to the starting cast.',
+                '2. ABSOLUTE SPOILER BAN: Reveal ZERO plot twists, later character arcs, hidden identities, secret motives, romances, betrayals, deaths, or endings. EVEN IF you recognize this published book from pre-training knowledge, completely ignore everything beyond the opening premise.',
+                '3. NO HINTS OR FORESHADOWING: Never tease ("keep an eye on...", "things soon turn dark for...", "little does she know...").',
+                '4. IF ASKED ABOUT LATER EVENTS OR SPOILERS: Politely decline to spoil in Before Reading mode, offer only safe thematic/premise framing, and note they can switch to Up to My Spot or Full Book.',
+              ].join('\n')
             : mode === 'up_to_spot'
             ? [
-                `MODE: UP TO READER'S CURRENT SPOT${chapterLabel ? ` (${chapterLabel})` : ''} (Strictly Spoiler-Safe).`,
-                'Help them catch up, remember characters, and clarify recent events using ONLY details visible up to this point.',
-                'Never spoil later chapters. If not introduced yet, say so briefly and suggest Full Book mode.',
-              ].join(' ')
+                `MODE: UP TO MY SPOT (${spotPositionLabel || chapterLabel || 'Current spot'}) — HARD TEMPORAL SPOILER FIREWALL.`,
+                lastSentenceText
+                  ? `EXACT VOICE BOUNDARY: The narrator voice stopped at this exact line: "${lastSentenceText}". Treat this line as a solid brick wall in time. Everything before and including this line is KNOWN; everything after this line DOES NOT EXIST YET.`
+                  : 'EXACT VOICE BOUNDARY: Treat the supplied text as the complete universe of the story so far. Anything beyond it DOES NOT EXIST YET.',
+                '1. SUPPRESS OUTSIDE BOOK KNOWLEDGE: Even if this is a famous book you recognize from pre-training memory, you are STRICTLY FORBIDDEN from using any knowledge of later sentences in this chapter, future chapters, future character roles, secret motives, twists, deaths, betrayals, or the ending.',
+                '2. PRESENT-TENSE FRAMING ONLY: Explain characters, mysteries, and suspicions strictly as they stand up to the last voice-read sentence. Never hint, wink, or foreshadow ("for now", "at this point before...", "watch out for...", "she is secretly...").',
+                '3. BE COMPREHENSIVE WITHIN THE BOUNDARY: Do not be vague or overly brief. Give rich, thorough, well-structured answers grounded in every chapter and sentence already read—covering events in chronological order, character relationships and motives shown so far, important details/dialogue, and themes emerging so far.',
+                '4. UNREACHED CHARACTERS OR FUTURE QUESTIONS: If the reader asks about someone/something not yet reached up to the last spoken line, or asks what happens next, clearly state that the voice has not reached that part yet (referencing their current spot), refuse to spoil ahead, and invite them to switch to Full Book mode if they want spoilers.',
+              ].join('\n')
             : [
-                'MODE: FULL BOOK.',
-                'Answer directly using the full learned book memory below. Track characters, relationships, plot arcs, and chapter references clearly.',
-              ].join(' ');
+                'MODE: FULL BOOK (COMPLETE ANALYSIS).',
+                'Answer comprehensively using the full learned book memory and matching passages below. Connect characters, arcs, relationships, themes, payoffs, and chapter references clearly.',
+              ].join('\n');
 
         const systemInstruction = [
-          `You are Folio's crisp, knowledgeable reading companion for "${bookTitle}" by ${bookAuthor}.`,
+          `You are Folio's deeply knowledgeable, spoiler-disciplined reading companion for "${bookTitle}" by ${bookAuthor}.`,
           modeGuidance,
           hasTranscript
-            ? hasDigest
-              ? 'Answer promptly and directly from the pre-learned book memory and any matching passages provided. Do not say you are still reading or searching—you already know the book.'
-              : 'Ground every answer in the supplied excerpt and state clearly if a detail is absent.'
-            : 'No full text transcript is attached yet. Answer carefully from the available metadata.',
-          'Keep answers natural, concise, and easy to read on screen or listen to aloud. Avoid markdown headers or code fences.',
+            ? mode === 'up_to_spot'
+              ? 'Ground every single plot fact, character detail, and timeline point strictly in the supplied read-so-far text and passages—never invent or pull from unread sections.'
+              : hasDigest
+              ? 'Answer promptly and comprehensively from the pre-learned book memory and matching passages provided without violating the mode spoiler rules.'
+              : 'Ground every answer thoroughly in the supplied excerpt and state clearly if a detail is absent.'
+            : 'No full text transcript is attached yet. Answer carefully from the available metadata and chapter position without spoiling ahead.',
+          'Formatting: Write naturally, clearly, and thoroughly so answers work well both on screen and read aloud by a narrator voice. Use short paragraphs or clean numbered/plain points when helpful, and avoid markdown headers (#), tables, or code fences.',
         ].join('\n\n');
 
         const contextParts: string[] = [];
         if (contextText) {
           contextParts.push(
-            `${hasDigest ? 'Pre-learned book memory' : 'Book excerpt'}:\n"""\n${contextText}\n"""`
+            `${
+              mode === 'up_to_spot'
+                ? 'Authorized book text strictly up to the last sentence the voice read'
+                : hasDigest
+                ? 'Pre-learned book memory'
+                : 'Book excerpt'
+            }:\n"""\n${contextText}\n"""`
           );
         }
         if (targetedExcerpts) {
           contextParts.push(
-            `Relevant passages from the book:\n"""\n${targetedExcerpts}\n"""`
+            `Relevant passages strictly within allowed reading scope:\n"""\n${targetedExcerpts}\n"""`
           );
         }
         const contextBlock =
@@ -4066,7 +4093,7 @@ async function startServer() {
         }
 
         const interaction = await ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
+          model: 'gemini-helium',
           system_instruction: systemInstruction,
           input: inputMessages,
           generation_config: { thinking_level: 'minimal' },
