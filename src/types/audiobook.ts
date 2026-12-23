@@ -238,3 +238,43 @@ export interface SentenceSpan {
   estimatedStartSec: number;
   estimatedDurationSec: number;
 }
+
+export interface BookDigestCharacter {
+  name: string;
+  role: string;
+  summary: string;
+  relationships?: string;
+  firstChapter?: number;
+}
+
+export interface BookDigestChapter {
+  number: number;
+  title: string;
+  summary: string;
+  keyEvents: string[];
+  characters: string[];
+}
+
+export interface BookDigestKeyTerm {
+  term: string;
+  meaning: string;
+}
+
+export interface BookDigest {
+  bookId: string;
+  bookTitle: string;
+  bookAuthor: string;
+  version: number;
+  learnedAt: number;
+  chapterCount: number;
+  coverageNote: string;
+  overview: string;
+  setting: string;
+  spoilerFreeTeaser: string;
+  mainPlotArc: string;
+  themes: string[];
+  characters: BookDigestCharacter[];
+  chapterSummaries: BookDigestChapter[];
+  keyTerms: BookDigestKeyTerm[];
+}
+

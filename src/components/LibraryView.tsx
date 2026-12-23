@@ -12,7 +12,6 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
-  Search,
   Sliders,
   Sun,
   Trash2,
@@ -37,6 +36,7 @@ import {
 } from '../utils/textAndTime';
 import { CoverArt } from './CoverArt';
 import { BookCompanionPanel } from './BookCompanionPanel';
+import { BookshelfMusicBranch } from './BookshelfMusicBranch';
 import { ListeningRhythmCard } from './ListeningRhythmCard';
 import { MusicLibrarySection } from './MusicLibrarySection';
 
@@ -134,7 +134,6 @@ export function LibraryView({
   onOpenBookmarks,
   onNotice,
 }: LibraryViewProps) {
-  const [query, setQuery] = useState('');
   const [genreFilter, setGenreFilter] = useState<Genre>('All');
   const [layoutMode, setLayoutMode] = useState<LibraryLayoutMode>('shelf');
   const [isEditMode, setIsEditMode] = useState(false);
@@ -147,6 +146,13 @@ export function LibraryView({
   const [shelfCapacity, setShelfCapacity] = useState<number>(5);
   const bookcaseRef = useRef<HTMLDivElement | null>(null);
   const deskRef = useRef<HTMLElement | null>(null);
+
+  const handleGoToFullPlayer = () => {
+    const el = document.getElementById('music-library-section');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   // Adapt books-per-shelf dynamically so every row sits squarely on a real plank
   useEffect(() => {
@@ -195,7 +201,6 @@ export function LibraryView({
   }, [activeBookId, activeChapterIndex, deskBook?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredBooks = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return [...books]
       .sort(
         (a, b) =>
@@ -204,14 +209,9 @@ export function LibraryView({
       )
       .filter((b) => {
         if (genreFilter !== 'All' && b.genre !== genreFilter) return false;
-        if (!q) return true;
-        return (
-          b.title.toLowerCase().includes(q) ||
-          b.author.toLowerCase().includes(q) ||
-          b.importFormat.toLowerCase().includes(q)
-        );
+        return true;
       });
-  }, [books, genreFilter, progressByBookId, query]);
+  }, [books, genreFilter, progressByBookId]);
 
   const shelfRows = useMemo(() => {
     const rows: Audiobook[][] = [];
@@ -461,25 +461,10 @@ export function LibraryView({
           <div className="folio-bookcase-stile-left" aria-hidden="true" />
 
           <div className="folio-bookcase-interior">
-            {/* Recessed Wooden Search Fascia Header */}
-            {books.length > 0 && (
-              <div className="folio-search-beam">
-                <div className="relative mx-auto max-w-md">
-                  <Search
-                    className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2 text-[#2d1805]/75 dark:text-[#d5cabd]/60"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search bookshelf..."
-                    aria-label="Search bookshelf"
-                    className="folio-wood-search w-full rounded-full py-1.5 pr-4 pl-9 text-xs sm:text-sm font-medium focus:outline-none"
-                  />
-                </div>
-              </div>
-            )}
+            {/* Compact Music Player Extension Header (replaces Search Bookshelf) */}
+            <div className="folio-search-beam">
+              <BookshelfMusicBranch onGoToFullPlayer={handleGoToFullPlayer} />
+            </div>
 
             {books.length === 0 ? (
               /* EMPTY LIBRARY — Real wooden shelves displaying three tactile import cards */
@@ -598,13 +583,10 @@ export function LibraryView({
                   </p>
                   <button
                     type="button"
-                    onClick={() => {
-                      setQuery('');
-                      setGenreFilter('All');
-                    }}
+                    onClick={() => setGenreFilter('All')}
                     className="folio-wood-btn mt-4 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
                   >
-                    Show All Projects
+                    Show All Collections
                   </button>
                 </div>
                 <div className="folio-shelf-unit">
@@ -1360,7 +1342,7 @@ export function LibraryView({
       </div>
 
       {/* Music Library & Mix Player */}
-      <MusicLibrarySection />
+      <MusicLibrarySection id="music-library-section" />
 
       {/* Listening Rhythm & Goals */}
       <ListeningRhythmCard

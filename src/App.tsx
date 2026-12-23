@@ -12,6 +12,7 @@ import { VoiceAudioStudioView } from './components/VoiceAudioStudioView';
 import { getVoiceProfileById } from './data/voices';
 import { useAudioEngine } from './hooks/useAudioEngine';
 import { auth } from './services/firebase';
+import { bookLearner } from './services/bookLearner';
 import {
   DEFAULT_PREFERENCES,
   deleteAudioBlob,
@@ -271,6 +272,12 @@ export default function App() {
     ? state.progressByBookId[activeBook.id] ?? null
     : null;
 
+  // Automatically pre-learn every saved book in the background so Companion answers are instant
+  useEffect(() => {
+    if (books.length === 0) return;
+    void bookLearner.syncLibrary(books, activeBook?.id ?? null);
+  }, [books, activeBook?.id]);
+
   const handleUpdateProgress = useCallback(
     (bookId: string, patch: Partial<BookProgress>) => {
       setState((prev) => {
@@ -423,7 +430,9 @@ export default function App() {
         importedBooks: [book, ...prev.importedBooks],
         lastActiveBookId: startPlaying ? book.id : prev.lastActiveBookId ?? book.id,
       }));
-      showToast(`Imported “${book.title}”`);
+      // Immediately start learning the uploaded book before the user asks any question
+      bookLearner.enqueue(book, true, true);
+      showToast(`Imported “${book.title}” — learning for instant Q&A`);
       if (startPlaying) {
         engine.stopAll();
         pendingActionRef.current = { bookId: book.id, autoPlay: true };
@@ -438,6 +447,7 @@ export default function App() {
   const handleDeleteBook = useCallback(
     async (bookId: string) => {
       if (activeBook?.id === bookId) engine.stopAll();
+      bookLearner.remove(bookId);
       await Promise.all([
         deleteAudioBlob(bookId).catch(() => {}),
         deleteBookChapters(bookId).catch(() => {}),

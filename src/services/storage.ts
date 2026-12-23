@@ -1,12 +1,13 @@
 import { EQ_PRESETS, VOICE_PROFILES } from '../data/voices';
-import type { Chapter, StoredState, UserPreferences } from '../types/audiobook';
+import type { BookDigest, Chapter, StoredState, UserPreferences } from '../types/audiobook';
 
 const STORAGE_KEY = 'folio_audiobook_state_v2';
 const LEGACY_KEYS = ['folio_audiobook_state_v1'];
 const DB_NAME = 'folio_audio_blobs_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const AUDIO_STORE = 'audio_files';
 const CHAPTER_STORE = 'book_chapters';
+const DIGEST_STORE = 'book_digests';
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'light',
@@ -147,6 +148,9 @@ function openAudioDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(CHAPTER_STORE)) {
         db.createObjectStore(CHAPTER_STORE);
       }
+      if (!db.objectStoreNames.contains(DIGEST_STORE)) {
+        db.createObjectStore(DIGEST_STORE);
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -215,6 +219,40 @@ export async function deleteBookChapters(bookId: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(CHAPTER_STORE, 'readwrite');
     tx.objectStore(CHAPTER_STORE).delete(bookId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function saveBookDigest(digest: BookDigest): Promise<void> {
+  const db = await openAudioDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(DIGEST_STORE, 'readwrite');
+    tx.objectStore(DIGEST_STORE).put(digest, digest.bookId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function loadBookDigest(bookId: string): Promise<BookDigest | null> {
+  const db = await openAudioDB();
+  const result = await new Promise<BookDigest | null>((resolve, reject) => {
+    const tx = db.transaction(DIGEST_STORE, 'readonly');
+    const req = tx.objectStore(DIGEST_STORE).get(bookId);
+    req.onsuccess = () => resolve((req.result as BookDigest | undefined) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return result;
+}
+
+export async function deleteBookDigest(bookId: string): Promise<void> {
+  const db = await openAudioDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(DIGEST_STORE, 'readwrite');
+    tx.objectStore(DIGEST_STORE).delete(bookId);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

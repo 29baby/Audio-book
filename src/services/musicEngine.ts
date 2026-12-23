@@ -5,10 +5,12 @@ import {
 } from '../data/musicCatalog';
 
 export type RepeatMode = 'all' | 'one' | 'off';
+export type MusicFilter = 'All' | 'Favorites' | MusicGenre;
 
 export interface MusicPlayerState {
   currentTrack: MusicTrack | null;
-  genreFilter: 'All' | MusicGenre;
+  genreFilter: MusicFilter;
+  favoriteIds: string[];
   isPlaying: boolean;
   isLoading: boolean;
   currentTime: number;
@@ -191,7 +193,8 @@ interface SavedMusicPrefs {
   volume?: number;
   shuffle?: boolean;
   repeat?: RepeatMode;
-  genreFilter?: 'All' | MusicGenre;
+  genreFilter?: MusicFilter;
+  favoriteIds?: string[];
 }
 
 function loadSavedMusicPrefs(): SavedMusicPrefs {
@@ -224,7 +227,8 @@ function saveMusicPrefs(prefs: SavedMusicPrefs): void {
 class MusicPlayerEngine {
   private audio: HTMLAudioElement | null = null;
   private listeners = new Set<MusicListener>();
-  private genreFilter: 'All' | MusicGenre = 'All';
+  private genreFilter: MusicFilter = 'All';
+  private favoriteIds = new Set<string>();
   private queue: string[] = [];
   private currentIndex = -1;
   private currentTrack: MusicTrack | null = null;
@@ -253,9 +257,18 @@ class MusicPlayerEngine {
     if (saved.repeat === 'all' || saved.repeat === 'one' || saved.repeat === 'off') {
       this.repeat = saved.repeat;
     }
+    if (Array.isArray(saved.favoriteIds)) {
+      const validIds = new Set(MUSIC_CATALOG.map((t) => t.id));
+      for (const id of saved.favoriteIds) {
+        if (typeof id === 'string' && validIds.has(id)) {
+          this.favoriteIds.add(id);
+        }
+      }
+    }
     if (typeof saved.genreFilter === 'string') {
       const valid =
         saved.genreFilter === 'All' ||
+        saved.genreFilter === 'Favorites' ||
         MUSIC_CATALOG.some((t) => t.genre === saved.genreFilter);
       if (valid) this.genreFilter = saved.genreFilter;
     }
@@ -268,6 +281,7 @@ class MusicPlayerEngine {
       shuffle: this.shuffle,
       repeat: this.repeat,
       genreFilter: this.genreFilter,
+      favoriteIds: Array.from(this.favoriteIds),
     });
   }
 
@@ -278,8 +292,11 @@ class MusicPlayerEngine {
     return this.lockedVolumeDevice;
   }
 
-  private getFilteredTracks(genre: 'All' | MusicGenre = this.genreFilter): MusicTrack[] {
+  private getFilteredTracks(genre: MusicFilter = this.genreFilter): MusicTrack[] {
     if (genre === 'All') return MUSIC_CATALOG;
+    if (genre === 'Favorites') {
+      return MUSIC_CATALOG.filter((t) => this.favoriteIds.has(t.id));
+    }
     return MUSIC_CATALOG.filter((t) => t.genre === genre);
   }
 
@@ -313,9 +330,11 @@ class MusicPlayerEngine {
 
     if (targetPin) {
       const idx = this.queue.indexOf(targetPin);
-      this.currentIndex = idx >= 0 ? idx : 0;
+      this.currentIndex = idx >= 0 ? idx : -1;
     } else if (this.queue.length > 0 && this.currentIndex < 0) {
       this.currentIndex = 0;
+    } else if (this.queue.length === 0) {
+      this.currentIndex = -1;
     }
   }
 
@@ -429,6 +448,7 @@ class MusicPlayerEngine {
     return {
       currentTrack: this.currentTrack,
       genreFilter: this.genreFilter,
+      favoriteIds: Array.from(this.favoriteIds),
       isPlaying: this.isPlaying,
       isLoading: this.isLoading,
       currentTime: this.currentTime,
@@ -450,9 +470,27 @@ class MusicPlayerEngine {
     };
   }
 
-  public setGenreFilter(genre: 'All' | MusicGenre): void {
+  public setGenreFilter(genre: MusicFilter): void {
     this.genreFilter = genre;
     this.rebuildQueue(this.currentTrack?.id, true);
+    this.persist();
+    this.emit();
+  }
+
+  public isFavorite(trackId: string): boolean {
+    return this.favoriteIds.has(trackId);
+  }
+
+  public toggleFavorite(trackId: string): void {
+    if (!MUSIC_CATALOG.some((t) => t.id === trackId)) return;
+    if (this.favoriteIds.has(trackId)) {
+      this.favoriteIds.delete(trackId);
+    } else {
+      this.favoriteIds.add(trackId);
+    }
+    if (this.genreFilter === 'Favorites') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
     this.persist();
     this.emit();
   }
@@ -463,7 +501,10 @@ class MusicPlayerEngine {
 
     if (!options?.keepQueue) {
       const inCurrentGenre =
-        this.genreFilter === 'All' || track.genre === this.genreFilter;
+        this.genreFilter === 'All' ||
+        (this.genreFilter === 'Favorites'
+          ? this.favoriteIds.has(track.id)
+          : track.genre === this.genreFilter);
       if (!inCurrentGenre) {
         this.genreFilter = track.genre;
       }
@@ -494,14 +535,14 @@ class MusicPlayerEngine {
       });
   }
 
-  public playShuffleMix(genre?: 'All' | MusicGenre): void {
+  public playShuffleMix(genre?: MusicFilter): void {
     if (genre !== undefined) {
       this.genreFilter = genre;
     }
-    this.shuffle = true;
-    this.repeat = 'all';
     const pool = this.getFilteredTracks();
     if (pool.length === 0) return;
+    this.shuffle = true;
+    this.repeat = 'all';
     const avoid = this.getAvoidFirstSet(pool.length);
     if (this.currentTrack) avoid.add(this.currentTrack.id);
     this.queue = buildSmartShuffledIds(pool, { avoidFirstIds: avoid });

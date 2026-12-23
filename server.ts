@@ -12,7 +12,7 @@ import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { GoogleGenAI } from '@google/genai';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { MUSIC_STREAM_URLS } from './src/data/musicCatalog.ts';
 
@@ -2512,7 +2512,20 @@ function clampNumber(val: unknown, min: number, max: number, fallback: number): 
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
+  const defaultJsonParser = express.json({ limit: '64kb' });
+  const LARGE_JSON_ROUTES = new Set([
+    '/api/extract-html',
+    '/api/book-companion/learn',
+    '/api/book-companion',
+  ]);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (LARGE_JSON_ROUTES.has(normalizedPath)) {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   // ElevenLabs availability check (never exposes the key)
   app.get('/api/elevenlabs/status', (_req: Request, res: Response) => {
@@ -3640,9 +3653,254 @@ async function startServer() {
     });
   };
 
+  // Pre-learn a book once on upload / library load into a compact reusable BookDigest
+  app.post(
+    '/api/book-companion/learn',
+    express.json({ limit: '2mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const ai = getGeminiClient();
+        if (!ai) {
+          res.status(503).json({
+            error:
+              'The AI book companion needs a configured Gemini API key in Settings > Secrets.',
+          });
+          return;
+        }
+
+        const body = req.body as Record<string, unknown> | null;
+        if (!body || typeof body !== 'object') {
+          res.status(400).json({ error: 'Invalid request body.' });
+          return;
+        }
+
+        const bookTitle =
+          typeof body.bookTitle === 'string'
+            ? body.bookTitle.trim().slice(0, 240)
+            : 'Untitled Book';
+        const bookAuthor =
+          typeof body.bookAuthor === 'string'
+            ? body.bookAuthor.trim().slice(0, 160)
+            : 'Unknown author';
+        const hasTranscript = body.hasTranscript !== false;
+        const sourceText =
+          typeof body.sourceText === 'string'
+            ? body.sourceText.trim().slice(0, 260_000)
+            : '';
+
+        if (!sourceText) {
+          res.status(400).json({ error: 'No book content provided to learn.' });
+          return;
+        }
+
+        const learnSchema = {
+          type: 'object',
+          properties: {
+            overview: {
+              type: 'string',
+              description: 'Concise 2-3 sentence summary of the book.',
+            },
+            setting: {
+              type: 'string',
+              description: 'Time period, locations, atmosphere, and tone.',
+            },
+            spoilerFreeTeaser: {
+              type: 'string',
+              description:
+                'Strictly spoiler-free 2-3 sentence intro suitable before reading (no twists, deaths, or ending).',
+            },
+            mainPlotArc: {
+              type: 'string',
+              description:
+                'Clear chronological plot summary covering beginning, middle, climax, and ending (from provided text).',
+            },
+            themes: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '3 to 6 core themes or ideas.',
+            },
+            characters: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  role: { type: 'string' },
+                  summary: { type: 'string' },
+                  relationships: { type: 'string' },
+                  firstChapter: { type: 'integer' },
+                },
+                required: ['name', 'role', 'summary'],
+              },
+              description: 'Up to 22 important characters or people mentioned in the text.',
+            },
+            chapterSummaries: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  number: { type: 'integer' },
+                  title: { type: 'string' },
+                  summary: { type: 'string' },
+                  keyEvents: { type: 'array', items: { type: 'string' } },
+                  characters: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['number', 'title', 'summary', 'keyEvents', 'characters'],
+              },
+              description: 'Compact chapter-by-chapter guide (up to 40 chapters, grouping if longer).',
+            },
+            keyTerms: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  term: { type: 'string' },
+                  meaning: { type: 'string' },
+                },
+                required: ['term', 'meaning'],
+              },
+              description: 'Up to 12 notable places, concepts, or recurring terms.',
+            },
+          },
+          required: [
+            'overview',
+            'setting',
+            'spoilerFreeTeaser',
+            'mainPlotArc',
+            'themes',
+            'characters',
+            'chapterSummaries',
+            'keyTerms',
+          ],
+        };
+
+        const systemInstruction = [
+          `You are building a fast, accurate, reusable study memory for "${bookTitle}" by ${bookAuthor}.`,
+          hasTranscript
+            ? 'Extract facts strictly from the supplied book text. Look past blurbs/frontmatter noise to capture real characters, relationships, plot progression, chapter events, setting, and themes. Keep every entry crisp and dense so future Q&A can answer instantly.'
+            : 'Only limited metadata (title, author, description) is available. Fill concise entries carefully without inventing unverified plot details, and keep chapterSummaries empty if no chapters are provided.',
+          'For spoilerFreeTeaser, reveal zero twists, deaths, betrayals, or endings.',
+          'Return only valid JSON matching the requested schema.',
+        ].join(' ');
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          system_instruction: systemInstruction,
+          input: `Study this book content and produce its structured memory digest:\n\n"""\n${sourceText}\n"""`,
+          generation_config: { thinking_level: 'minimal' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: learnSchema,
+          },
+          store: false,
+        });
+
+        const rawJson = interaction.output_text?.trim();
+        if (!rawJson) {
+          res.status(502).json({
+            error: 'The learning step returned an empty summary. Please retry.',
+          });
+          return;
+        }
+
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        } catch {
+          res.status(502).json({
+            error: 'Could not parse the learned book summary. Please retry.',
+          });
+          return;
+        }
+
+        const asStr = (v: unknown, max = 1200) =>
+          typeof v === 'string' ? v.trim().slice(0, max) : '';
+        const asStrArr = (v: unknown, limit: number, maxLen = 180) =>
+          Array.isArray(v)
+            ? v
+                .map((x) => asStr(x, maxLen))
+                .filter(Boolean)
+                .slice(0, limit)
+            : [];
+
+        const digest = {
+          overview: asStr(parsed.overview, 1000) || `${bookTitle} by ${bookAuthor}.`,
+          setting: asStr(parsed.setting, 500),
+          spoilerFreeTeaser: asStr(parsed.spoilerFreeTeaser, 800),
+          mainPlotArc: asStr(parsed.mainPlotArc, 2200),
+          themes: asStrArr(parsed.themes, 8, 80),
+          characters: Array.isArray(parsed.characters)
+            ? parsed.characters
+                .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+                .slice(0, 25)
+                .map((c) => ({
+                  name: asStr(c.name, 100),
+                  role: asStr(c.role, 100) || 'Character',
+                  summary: asStr(c.summary, 420),
+                  relationships: asStr(c.relationships, 260) || undefined,
+                  firstChapter:
+                    typeof c.firstChapter === 'number' && Number.isFinite(c.firstChapter) && c.firstChapter > 0
+                      ? Math.round(c.firstChapter)
+                      : undefined,
+                }))
+                .filter((c) => Boolean(c.name && c.summary))
+            : [],
+          chapterSummaries: Array.isArray(parsed.chapterSummaries)
+            ? parsed.chapterSummaries
+                .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+                .slice(0, 45)
+                .map((c, idx) => ({
+                  number:
+                    typeof c.number === 'number' && Number.isFinite(c.number) && c.number > 0
+                      ? Math.round(c.number)
+                      : idx + 1,
+                  title: asStr(c.title, 160),
+                  summary: asStr(c.summary, 460),
+                  keyEvents: asStrArr(c.keyEvents, 5, 180),
+                  characters: asStrArr(c.characters, 10, 80),
+                }))
+                .filter((c) => Boolean(c.summary))
+            : [],
+          keyTerms: Array.isArray(parsed.keyTerms)
+            ? parsed.keyTerms
+                .filter((k): k is Record<string, unknown> => Boolean(k) && typeof k === 'object')
+                .slice(0, 14)
+                .map((k) => ({
+                  term: asStr(k.term, 80),
+                  meaning: asStr(k.meaning, 260),
+                }))
+                .filter((k) => Boolean(k.term && k.meaning))
+            : [],
+        };
+
+        res.json({ digest });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unexpected learning error.';
+        const lower = msg.toLowerCase();
+        if (lower.includes('api_key') || lower.includes('permission_denied') || lower.includes('403')) {
+          res.status(403).json({
+            error:
+              'Could not reach Gemini with the configured key. Please check Settings > Secrets.',
+          });
+          return;
+        }
+        if (lower.includes('resource_exhausted') || lower.includes('429')) {
+          res.status(429).json({
+            error:
+              'The AI companion is temporarily rate-limited. It will retry shortly.',
+          });
+          return;
+        }
+        console.error('[book-companion/learn] error:', msg);
+        res.status(500).json({ error: 'Could not learn this book right now. Please retry.' });
+      }
+    }
+  );
+
   app.post(
     '/api/book-companion',
-    express.json({ limit: '2mb' }),
+    express.json({ limit: '512kb' }),
     async (req: Request, res: Response) => {
       try {
         const ai = getGeminiClient();
@@ -3686,9 +3944,14 @@ async function startServer() {
             ? body.chapterLabel.trim().slice(0, 180)
             : '';
         const hasTranscript = body.hasTranscript !== false;
+        const hasDigest = body.hasDigest === true;
         const contextText =
           typeof body.contextText === 'string'
-            ? body.contextText.trim().slice(0, 500_000)
+            ? body.contextText.trim().slice(0, 60_000)
+            : '';
+        const targetedExcerpts =
+          typeof body.targetedExcerpts === 'string'
+            ? body.targetedExcerpts.trim().slice(0, 4_000)
             : '';
 
         const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
@@ -3711,35 +3974,46 @@ async function startServer() {
           mode === 'before_reading'
             ? [
                 'MODE: BEFORE READING (Strictly Spoiler-Free).',
-                'Help the reader get oriented before they start: look past frontmatter praise or copyright notes to focus on the premise, tone, setting, early main characters, and themes.',
+                'Orient the reader before they start: premise, tone, setting, early characters, and themes.',
                 'Do NOT reveal plot twists, deaths, betrayals, endings, or later chapter events.',
               ].join(' ')
             : mode === 'up_to_spot'
             ? [
                 `MODE: UP TO READER'S CURRENT SPOT${chapterLabel ? ` (${chapterLabel})` : ''} (Strictly Spoiler-Safe).`,
-                'Act as an attentive reading companion helping them catch up on the story, remember who each character is, and clarify what just happened.',
-                'Rely ONLY on events and character details visible in the excerpt provided below and never spoil anything that happens later in the book.',
-                'If the reader is still in frontmatter or asks about characters not yet introduced, let them know briefly and mention they can switch to Full Book mode right above to explore the entire story.',
+                'Help them catch up, remember characters, and clarify recent events using ONLY details visible up to this point.',
+                'Never spoil later chapters. If not introduced yet, say so briefly and suggest Full Book mode.',
               ].join(' ')
             : [
                 'MODE: FULL BOOK.',
-                'You have access to the full story text provided below. Help the reader learn the plot, track every character and how they connect across chapters, explain scenes, recap story arcs, and clarify anything confusing.',
-                'Mention which chapter events occur in when helpful so the reader can follow the story easily.',
+                'Answer directly using the full learned book memory below. Track characters, relationships, plot arcs, and chapter references clearly.',
               ].join(' ');
 
         const systemInstruction = [
-          `You are Folio's thoughtful reading companion for "${bookTitle}" by ${bookAuthor}.`,
+          `You are Folio's crisp, knowledgeable reading companion for "${bookTitle}" by ${bookAuthor}.`,
           modeGuidance,
           hasTranscript
-            ? 'Ground every character, plot, and concept detail in the supplied book text first. If a detail is absent from the supplied text, state that clearly rather than inventing facts.'
-            : 'No full text transcript is attached to this audio file yet. Use the book title, author, and description carefully, and remind the reader briefly that you are answering from limited metadata if specific scene details are unavailable.',
-          'Write warm, clear, natural prose in short paragraphs or concise bullet points so the answer is equally pleasant to read on screen and to listen to aloud.',
-          'Avoid markdown headers, code fences, or noisy formatting symbols.',
+            ? hasDigest
+              ? 'Answer promptly and directly from the pre-learned book memory and any matching passages provided. Do not say you are still reading or searching—you already know the book.'
+              : 'Ground every answer in the supplied excerpt and state clearly if a detail is absent.'
+            : 'No full text transcript is attached yet. Answer carefully from the available metadata.',
+          'Keep answers natural, concise, and easy to read on screen or listen to aloud. Avoid markdown headers or code fences.',
         ].join('\n\n');
 
-        const contextBlock = contextText
-          ? `Book excerpt (${mode === 'before_reading' ? 'opening & overview' : mode === 'up_to_spot' ? 'text read so far' : 'sampled across the book'}):\n"""\n${contextText}\n"""`
-          : 'No book text excerpt is available.';
+        const contextParts: string[] = [];
+        if (contextText) {
+          contextParts.push(
+            `${hasDigest ? 'Pre-learned book memory' : 'Book excerpt'}:\n"""\n${contextText}\n"""`
+          );
+        }
+        if (targetedExcerpts) {
+          contextParts.push(
+            `Relevant passages from the book:\n"""\n${targetedExcerpts}\n"""`
+          );
+        }
+        const contextBlock =
+          contextParts.length > 0
+            ? contextParts.join('\n\n')
+            : 'No book text excerpt is available.';
 
         const normalizedHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
         for (const turn of historyTurns) {
@@ -3792,10 +4066,10 @@ async function startServer() {
         }
 
         const interaction = await ai.interactions.create({
-          model: 'gemini-helium',
+          model: 'gemini-3.5-flash-lite',
           system_instruction: systemInstruction,
           input: inputMessages,
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: 'minimal' },
           store: false,
         });
 

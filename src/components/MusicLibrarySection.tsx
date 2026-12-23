@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Heart,
   Loader2,
   Music,
   Pause,
@@ -14,7 +15,11 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { MUSIC_CATALOG, MUSIC_GENRES } from '../data/musicCatalog';
-import { musicEngine, type MusicPlayerState } from '../services/musicEngine';
+import {
+  musicEngine,
+  type MusicFilter,
+  type MusicPlayerState,
+} from '../services/musicEngine';
 
 function formatClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -24,7 +29,11 @@ function formatClock(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export function MusicLibrarySection() {
+interface MusicLibrarySectionProps {
+  id?: string;
+}
+
+export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
   const [state, setState] = useState<MusicPlayerState>(() => musicEngine.getState());
   const [query, setQuery] = useState('');
 
@@ -32,10 +41,22 @@ export function MusicLibrarySection() {
     return musicEngine.subscribe(setState);
   }, []);
 
+  const favoriteIdSet = useMemo(
+    () => new Set(state.favoriteIds),
+    [state.favoriteIds]
+  );
+
+  const categories = useMemo<MusicFilter[]>(
+    () => ['All', 'Favorites', ...MUSIC_GENRES.filter((g) => g !== 'All')],
+    []
+  );
+
   const visibleTracks = useMemo(() => {
     const q = query.trim().toLowerCase();
     return MUSIC_CATALOG.filter((track) => {
-      if (state.genreFilter !== 'All' && track.genre !== state.genreFilter) {
+      if (state.genreFilter === 'Favorites') {
+        if (!favoriteIdSet.has(track.id)) return false;
+      } else if (state.genreFilter !== 'All' && track.genre !== state.genreFilter) {
         return false;
       }
       if (!q) return true;
@@ -45,15 +66,24 @@ export function MusicLibrarySection() {
         track.genre.toLowerCase().includes(q)
       );
     });
-  }, [query, state.genreFilter]);
+  }, [favoriteIdSet, query, state.genreFilter]);
 
   const genreCounts = useMemo(() => {
-    const counts: Record<string, number> = { All: MUSIC_CATALOG.length };
+    const counts: Record<string, number> = {
+      All: MUSIC_CATALOG.length,
+      Favorites: state.favoriteIds.length,
+    };
     for (const track of MUSIC_CATALOG) {
       counts[track.genre] = (counts[track.genre] ?? 0) + 1;
     }
     return counts;
-  }, []);
+  }, [state.favoriteIds.length]);
+
+  const canShuffleCurrent =
+    state.genreFilter !== 'Favorites' || favoriteIdSet.size > 0;
+  const isCurrentFavorite = state.currentTrack
+    ? favoriteIdSet.has(state.currentTrack.id)
+    : false;
 
   const progressPct =
     state.duration > 0
@@ -62,8 +92,10 @@ export function MusicLibrarySection() {
 
   return (
     <section
+      id={id}
+      tabIndex={-1}
       aria-label="Music library player"
-      className="folio-card rounded-xl bg-[#fcfbf8] p-5 sm:p-6 dark:bg-[#1c201d] space-y-5"
+      className="folio-card scroll-mt-4 rounded-xl bg-[#fcfbf8] p-5 sm:p-6 dark:bg-[#1c201d] space-y-5 focus:outline-none"
     >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
@@ -81,8 +113,9 @@ export function MusicLibrarySection() {
 
         <button
           type="button"
+          disabled={!canShuffleCurrent}
           onClick={() => musicEngine.playShuffleMix(state.genreFilter)}
-          className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+          className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 disabled:cursor-not-allowed dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
         >
           <Shuffle className="h-3.5 w-3.5" />
           Shuffle {state.genreFilter === 'All' ? 'All Mix' : state.genreFilter}
@@ -116,6 +149,28 @@ export function MusicLibrarySection() {
 
           {/* Transport Buttons */}
           <div className="flex items-center justify-start sm:justify-end gap-1.5 shrink-0">
+            {state.currentTrack && (
+              <button
+                type="button"
+                onClick={() => musicEngine.toggleFavorite(state.currentTrack!.id)}
+                aria-label={
+                  isCurrentFavorite
+                    ? `Remove ${state.currentTrack.title} from favorites`
+                    : `Add ${state.currentTrack.title} to favorites`
+                }
+                aria-pressed={isCurrentFavorite}
+                title={isCurrentFavorite ? 'Remove from favorites' : 'Save to favorites'}
+                className={`flex h-9 w-9 items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                  isCurrentFavorite
+                    ? 'border-[#b98d96] bg-[#f5e9ec] text-[#6d2c3a] dark:border-[#6a414a] dark:bg-[#332025] dark:text-[#e2b4bd]'
+                    : 'border-[#c4bdb0] bg-[#fcfbf8] text-[#49524b] hover:text-[#6d2c3a] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#a4aba5] dark:hover:text-[#e2b4bd]'
+                }`}
+              >
+                <Heart
+                  className={`h-4 w-4 ${isCurrentFavorite ? 'fill-current' : ''}`}
+                />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => musicEngine.toggleShuffle()}
@@ -259,20 +314,31 @@ export function MusicLibrarySection() {
       {/* Genre Strip & Search */}
       <div className="space-y-3">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {MUSIC_GENRES.map((genre) => {
-            const active = state.genreFilter === genre;
+          {categories.map((category) => {
+            const active = state.genreFilter === category;
+            const isFavorites = category === 'Favorites';
             return (
               <button
-                key={genre}
+                key={category}
                 type="button"
-                onClick={() => musicEngine.setGenreFilter(genre)}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                onClick={() => musicEngine.setGenreFilter(category)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                   active
-                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                    ? isFavorites
+                      ? 'border-[#6d2c3a] bg-[#6d2c3a] text-[#fcfbf8] dark:border-[#d4aeb4] dark:bg-[#d4aeb4] dark:text-[#231417]'
+                      : 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                     : 'border-[#c4bdb0] bg-[#f4f0e7] text-[#353d37] hover:bg-[#e9e3d6] dark:border-[#353c37] dark:bg-[#151a17] dark:text-[#b2b9b3] dark:hover:bg-[#222824]'
                 }`}
               >
-                {genre} ({genreCounts[genre] ?? 0})
+                {isFavorites && (
+                  <Heart
+                    className={`h-3 w-3 shrink-0 ${
+                      active || favoriteIdSet.size > 0 ? 'fill-current' : ''
+                    } ${active ? '' : 'text-[#6d2c3a] dark:text-[#d4aeb4]'}`}
+                    aria-hidden="true"
+                  />
+                )}
+                {category} ({genreCounts[category] ?? 0})
               </button>
             );
           })}
@@ -296,7 +362,29 @@ export function MusicLibrarySection() {
 
       {/* Scrollable Tracklist */}
       <div className="max-h-[320px] overflow-y-auto divide-y divide-[#e4dfd3] rounded-xl border border-[#cfc9bb] bg-[#f8f5ef] dark:divide-[#262c28] dark:border-[#2c322e] dark:bg-[#161b18]">
-        {visibleTracks.length === 0 ? (
+        {state.genreFilter === 'Favorites' && favoriteIdSet.size === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
+            <Heart
+              className="h-5 w-5 text-[#6d2c3a] dark:text-[#d4aeb4]"
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <p className="text-xs sm:text-sm font-semibold text-[#1e2620] dark:text-[#eae7e0]">
+                No favorite songs yet
+              </p>
+              <p className="text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
+                Tap the heart beside any song to save it here.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => musicEngine.setGenreFilter('All')}
+              className="mt-1 rounded-lg border border-[#c4bdb0] bg-[#fcfbf8] px-3.5 py-1.5 text-xs font-semibold text-[#1a3b2b] hover:bg-[#ece6d9] dark:border-[#353c37] dark:bg-[#1f2521] dark:text-[#b8cfc0] dark:hover:bg-[#28302b] cursor-pointer whitespace-nowrap"
+            >
+              Browse all songs
+            </button>
+          </div>
+        ) : visibleTracks.length === 0 ? (
           <p className="py-10 text-center text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
             No songs match your search.
           </p>
@@ -304,61 +392,84 @@ export function MusicLibrarySection() {
           visibleTracks.map((track, idx) => {
             const isCurrent = state.currentTrack?.id === track.id;
             const isThisPlaying = isCurrent && state.isPlaying;
+            const isFav = favoriteIdSet.has(track.id);
             return (
-              <button
+              <div
                 key={track.id}
-                type="button"
-                onClick={() => {
-                  if (isCurrent) {
-                    musicEngine.togglePlayPause();
-                  } else {
-                    musicEngine.playTrack(track);
-                  }
-                }}
-                className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left cursor-pointer transition-colors ${
+                className={`flex w-full items-center gap-2 pr-2 transition-colors ${
                   isCurrent
                     ? 'bg-[#e6efe9] dark:bg-[#202d25]'
                     : 'hover:bg-[#efebe1] dark:hover:bg-[#1f2521]'
                 }`}
               >
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#ebe6da] text-[#1a3b2b] dark:bg-[#232b26] dark:text-[#b8cfc0] text-[11px] font-semibold tabular-nums">
-                    {isCurrent && state.isLoading ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : isThisPlaying ? (
-                      <Pause className="h-3.5 w-3.5 fill-current" />
-                    ) : isCurrent ? (
-                      <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
-                    ) : (
-                      idx + 1
-                    )}
-                  </span>
-                  <div className="min-w-0">
-                    <p
-                      className={`truncate text-xs sm:text-sm ${
-                        isCurrent
-                          ? 'font-bold text-[#163626] dark:text-[#c7dfd0]'
-                          : 'font-semibold text-[#121614] dark:text-[#eae7e0]'
-                      }`}
-                    >
-                      {track.title}
-                    </p>
-                    <p className="truncate text-[11px] font-medium text-[#5a635c] dark:text-[#98a19a]">
-                      {track.artist}
-                    </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isCurrent) {
+                      musicEngine.togglePlayPause();
+                    } else {
+                      musicEngine.playTrack(track);
+                    }
+                  }}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-3 py-2.5 pl-4 pr-1 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#ebe6da] text-[#1a3b2b] dark:bg-[#232b26] dark:text-[#b8cfc0] text-[11px] font-semibold tabular-nums">
+                      {isCurrent && state.isLoading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : isThisPlaying ? (
+                        <Pause className="h-3.5 w-3.5 fill-current" />
+                      ) : isCurrent ? (
+                        <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
+                      ) : (
+                        idx + 1
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p
+                        className={`truncate text-xs sm:text-sm ${
+                          isCurrent
+                            ? 'font-bold text-[#163626] dark:text-[#c7dfd0]'
+                            : 'font-semibold text-[#121614] dark:text-[#eae7e0]'
+                        }`}
+                      >
+                        {track.title}
+                      </p>
+                      <p className="truncate text-[11px] font-medium text-[#5a635c] dark:text-[#98a19a]">
+                        {track.artist}
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <span className="shrink-0 text-[11px] font-medium text-[#5d2833] dark:text-[#d4aeb4]">
-                  {track.genre}
-                </span>
-              </button>
+                  <span className="hidden sm:inline shrink-0 text-[11px] font-medium text-[#5d2833] dark:text-[#d4aeb4]">
+                    {track.genre}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => musicEngine.toggleFavorite(track.id)}
+                  aria-label={
+                    isFav
+                      ? `Remove ${track.title} from favorites`
+                      : `Add ${track.title} to favorites`
+                  }
+                  aria-pressed={isFav}
+                  title={isFav ? 'Remove from favorites' : 'Save to favorites'}
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg cursor-pointer transition-colors ${
+                    isFav
+                      ? 'text-[#6d2c3a] hover:bg-[#efe0e4] dark:text-[#e2b4bd] dark:hover:bg-[#332025]'
+                      : 'text-[#7c837d] hover:bg-[#e5e0d4] hover:text-[#6d2c3a] dark:text-[#7e8780] dark:hover:bg-[#28302b] dark:hover:text-[#e2b4bd]'
+                  }`}
+                >
+                  <Heart className={`h-4 w-4 ${isFav ? 'fill-current' : ''}`} />
+                </button>
+              </div>
             );
           })
         )}
       </div>
 
       <p className="text-[10px] leading-relaxed text-[#626b64] dark:text-[#8e9790]">
-        Runs independently from Landscape Soundscapes and your audiobook — layer rain or fireplace right over your music. Free songs licensed via Mixkit.
+        Runs independently from Landscape Soundscapes and your audiobook — layer rain or fireplace right over your music. Free &amp; public-domain tracks via Mixkit, Musopen, and Internet Archive.
       </p>
     </section>
   );
