@@ -133,13 +133,29 @@ export interface BookProgress {
 export interface Bookmark {
   id: string;
   bookId: string;
+  bookTitle?: string;
+  bookAuthor?: string;
   chapterIndex: number;
+  chapterNumber?: number;
+  totalChapters?: number;
   chapterTitle: string;
   sentenceIndex?: number;
+  endSentenceIndex?: number;
   timeSeconds: number;
+  endTimeSeconds?: number;
   excerpt: string;
   note: string;
   createdAt: number;
+}
+
+export interface CreateBookmarkInput {
+  note: string;
+  excerpt?: string;
+  chapterIndex?: number;
+  sentenceIndex?: number;
+  endSentenceIndex?: number;
+  timeSeconds?: number;
+  endTimeSeconds?: number;
 }
 
 export interface DailyListeningLog {

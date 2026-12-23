@@ -69,6 +69,14 @@ function rewriteKnownShareUrl(raw: string): string {
   }
   const host = parsed.hostname.toLowerCase();
 
+  // Google Docs: /document/d/<ID>/edit -> plain text export
+  if (host === 'docs.google.com') {
+    const docMatch = parsed.pathname.match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
+    if (docMatch) {
+      return `https://docs.google.com/document/d/${docMatch[1]}/export?format=txt`;
+    }
+  }
+
   // Google Drive: /file/d/<ID>/view -> /uc?export=download&id=<ID>
   if (host === 'drive.google.com') {
     const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
@@ -92,6 +100,14 @@ function rewriteKnownShareUrl(raw: string): string {
     const blobMatch = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
     if (blobMatch) {
       return `https://raw.githubusercontent.com/${blobMatch[1]}/${blobMatch[2]}/${blobMatch[3]}`;
+    }
+  }
+
+  // GitHub Gist -> raw text
+  if (host === 'gist.github.com') {
+    const gistMatch = parsed.pathname.match(/^\/([^/]+)\/([a-f0-9]+)\/?$/i);
+    if (gistMatch) {
+      return `https://gist.githubusercontent.com/${gistMatch[1]}/${gistMatch[2]}/raw`;
     }
   }
 
@@ -293,12 +309,14 @@ async function safeFetchPublicUrl(rawUrl: string): Promise<{
       }
 
       if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          throw new Error(
-            'This website blocked automated access or requires sign-in. Try saving the file or pasting the text instead.'
-          );
-        }
-        throw new Error(`Could not load that link (HTTP ${res.status}).`);
+        const httpErr = new Error(
+          res.status === 401 || res.status === 403
+            ? 'This website blocked automated access or requires sign-in.'
+            : `Could not load that link (HTTP ${res.status}).`
+        ) as Error & { status?: number; finalUrl?: string };
+        httpErr.status = res.status;
+        httpErr.finalUrl = currentUrl.toString();
+        throw httpErr;
       }
 
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -517,12 +535,324 @@ function extractFirstArticleImage(fragmentHtml: string, baseUrl: string): string
   return '';
 }
 
-function extractFromJsonLd(document: Document, pageUrl: string): {
+const KNOWN_BRAND_HOSTS: Record<string, string> = {
+  'medium.com': 'Medium',
+  'towardsdatascience.com': 'Towards Data Science',
+  'betterhumans.pub': 'Better Humans',
+  'betterprogramming.pub': 'Better Programming',
+  'uxdesign.cc': 'UX Collective',
+  'uxplanet.org': 'UX Planet',
+  'levelup.gitconnected.com': 'Level Up Coding',
+  'substack.com': 'Substack',
+  'wikipedia.org': 'Wikipedia',
+  'github.com': 'GitHub',
+  'gist.github.com': 'GitHub Gist',
+  'raw.githubusercontent.com': 'GitHub',
+  'arxiv.org': 'arXiv',
+  'nytimes.com': 'The New York Times',
+  'theatlantic.com': 'The Atlantic',
+  'newyorker.com': 'The New Yorker',
+  'theguardian.com': 'The Guardian',
+  'bbc.com': 'BBC',
+  'bbc.co.uk': 'BBC',
+  'cnn.com': 'CNN',
+  'reuters.com': 'Reuters',
+  'apnews.com': 'AP News',
+  'npr.org': 'NPR',
+  'wired.com': 'WIRED',
+  'arstechnica.com': 'Ars Technica',
+  'theverge.com': 'The Verge',
+  'techcrunch.com': 'TechCrunch',
+  'hbr.org': 'Harvard Business Review',
+  'economist.com': 'The Economist',
+  'forbes.com': 'Forbes',
+  'bloomberg.com': 'Bloomberg',
+  'washingtonpost.com': 'The Washington Post',
+  'wsj.com': 'The Wall Street Journal',
+  'developer.mozilla.org': 'MDN Web Docs',
+  'docs.google.com': 'Google Docs',
+  'drive.google.com': 'Google Drive',
+  'notion.so': 'Notion',
+  'notion.site': 'Notion',
+  'wordpress.com': 'WordPress',
+  'blogspot.com': 'Blogger',
+  'paulgraham.com': 'Paul Graham',
+  'stratechery.com': 'Stratechery',
+  'aeon.co': 'Aeon',
+  'psyche.co': 'Psyche',
+  'lithub.com': 'Literary Hub',
+  'longreads.com': 'Longreads',
+  'nature.com': 'Nature',
+  'science.org': 'Science',
+};
+
+function formatHostBrand(rawHostOrUrl: string): string {
+  let host = rawHostOrUrl.trim().toLowerCase();
+  try {
+    if (host.includes('://')) {
+      host = new URL(host).hostname.toLowerCase();
+    }
+  } catch {
+    // Keep raw host
+  }
+  host = host.replace(/^(?:www|m|amp|mobile)\./, '');
+  if (!host || host === 'imported.page') return 'Web Article';
+  if (KNOWN_BRAND_HOSTS[host]) return KNOWN_BRAND_HOSTS[host];
+
+  // Check parent domain match (e.g. newsletter.substack.com -> Newsletter · Substack)
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length >= 2) {
+    const base2 = parts.slice(-2).join('.');
+    if (base2 === 'medium.com' && parts.length >= 3) {
+      const sub = parts[0].replace(/[-_]+/g, ' ');
+      return `${sub.charAt(0).toUpperCase()}${sub.slice(1)} · Medium`;
+    }
+    if (base2 === 'substack.com' && parts.length >= 3) {
+      const sub = parts[0].replace(/[-_]+/g, ' ');
+      return `${sub.charAt(0).toUpperCase()}${sub.slice(1)} · Substack`;
+    }
+    if (KNOWN_BRAND_HOSTS[base2]) return KNOWN_BRAND_HOSTS[base2];
+  }
+
+  // Fallback: turn primary domain label into clean Title Case ("my-awesome-blog.io" -> "My Awesome Blog")
+  const primary = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+  return primary
+    .replace(/[-_]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function titleFromUrlSlug(pageUrl: string): string {
+  try {
+    const u = new URL(pageUrl);
+    const segments = u.pathname
+      .split('/')
+      .map((s) => decodeURIComponent(s).trim())
+      .filter((s) => s && !/^(?:index|export|raw|download|view|edit|article|post|posts|blog|p|s|\d{4}|\d{1,2})$/i.test(s));
+    const last = segments[segments.length - 1];
+    if (!last) return '';
+    const cleaned = last
+      .replace(/\.[a-z0-9]{1,5}$/i, '')
+      .replace(/-[a-f0-9]{8,14}$/i, '')
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length < 4) return '';
+    return cleaned
+      .split(' ')
+      .map((w) => (w.length <= 3 && /^[a-z]+$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join(' ');
+  } catch {
+    return '';
+  }
+}
+
+const JUNK_PAGE_TITLE_RE =
+  /^(?:untitled|home|homepage|index|export|raw|download|article|post|page|document|read|markdown content|loading\.{0,3}|welcome)$/i;
+
+function isJunkPageTitle(title: string): boolean {
+  const t = cleanTextBlock(title);
+  if (!t || t.length < 2) return true;
+  if (JUNK_PAGE_TITLE_RE.test(t)) return true;
+  if (/^https?:\/\//i.test(t)) return true;
+  return false;
+}
+
+function cleanExtractedTitle(
+  rawTitle: string,
+  opts: {
+    siteName?: string;
+    pageUrl?: string;
+    h1Title?: string;
+    ogTitle?: string;
+  } = {}
+): string {
+  const candidates = [opts.ogTitle, rawTitle, opts.h1Title]
+    .map((c) => cleanTextBlock(c || ''))
+    .filter((c) => !isJunkPageTitle(c));
+
+  let best = candidates[0] || '';
+  if (!best) return '';
+
+  const siteBrand = cleanTextBlock(opts.siteName || '');
+  const hostBrand = opts.pageUrl ? formatHostBrand(opts.pageUrl) : '';
+  let hostname = '';
+  try {
+    hostname = opts.pageUrl ? new URL(opts.pageUrl).hostname.toLowerCase().replace(/^www\./, '') : '';
+  } catch {
+    hostname = '';
+  }
+
+  const brandTokens = new Set(
+    [siteBrand, hostBrand, hostname, hostname.split('.')[0]]
+      .filter(Boolean)
+      .flatMap((b) => [b.toLowerCase(), ...b.toLowerCase().split(/\s+/).filter((w) => w.length > 2)])
+  );
+
+  // Strip trailing SEO publication tags like "Article Title | The Atlantic" or "Title — Medium"
+  const seps = [' | ', ' — ', ' – ', ' :: ', ' · ', ' - '];
+  for (const sep of seps) {
+    if (!best.includes(sep)) continue;
+    const parts = best.split(sep).map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 2) continue;
+
+    const tail = parts[parts.length - 1];
+    const head = parts[0];
+    const tailLower = tail.toLowerCase();
+    const headLower = head.toLowerCase();
+
+    const tailLooksLikeBrand =
+      tail.length <= 42 &&
+      (Array.from(brandTokens).some((tok) => tailLower === tok || tailLower.includes(tok)) ||
+        /^(?:medium|substack|wikipedia|github|arxiv|youtube|reddit|notion|google docs|nytimes|new york times|the guardian|bbc|techcrunch|forbes|blog|news|docs|documentation)$/i.test(
+          tail
+        ) ||
+        (opts.h1Title &&
+          parts.slice(0, -1).join(sep).toLowerCase() === cleanTextBlock(opts.h1Title).toLowerCase()));
+
+    const headLooksLikeBrand =
+      head.length <= 36 &&
+      parts.length >= 2 &&
+      Array.from(brandTokens).some((tok) => headLower === tok || headLower.includes(tok)) &&
+      parts.slice(1).join(sep).length >= 8;
+
+    if (tailLooksLikeBrand && parts.slice(0, -1).join(sep).length >= 6) {
+      best = parts.slice(0, -1).join(sep).trim();
+      break;
+    }
+    if (headLooksLikeBrand) {
+      best = parts.slice(1).join(sep).trim();
+      break;
+    }
+  }
+
+  // If clean H1 matches prefix of bloated title, prefer clean H1
+  if (opts.h1Title) {
+    const cleanH1 = cleanTextBlock(opts.h1Title);
+    if (
+      cleanH1.length >= 6 &&
+      cleanH1.length < best.length - 3 &&
+      best.toLowerCase().startsWith(cleanH1.toLowerCase())
+    ) {
+      best = cleanH1;
+    }
+  }
+
+  return best.replace(/^["“]|["”]$/g, '').trim();
+}
+
+function cleanAuthorName(raw: string, pageUrl?: string): string {
+  let author = cleanTextBlock(raw || '');
+  if (!author) return '';
+
+  // Convert Medium profile URLs (`https://medium.com/@jane`) into clean handles if needed, ignore social root URLs
+  if (/^https?:\/\//i.test(author)) {
+    const atMatch = author.match(/\/(@[a-zA-Z0-9._-]+)/);
+    if (atMatch) author = atMatch[1];
+    else return '';
+  }
+
+  author = author
+    .replace(/^(?:by|written\s+by|posted\s+by|author\s*:?)\s+/i, '')
+    .replace(/\s*(?:\||·|•|—)\s*(?:\d+\s*min\s*read|updated.*|published.*|\d{4}-\d{2}-\d{2}.*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4}.*)$/i, '')
+    .replace(/,\s*(?:staff writer|senior editor|contributing writer|correspondent).*$/i, '')
+    .trim();
+
+  if (!author || author.length < 2 || author.length > 90) return '';
+  if (/^(?:admin|administrator|staff|editor|editorial|guest|unknown|null|undefined|user|www\.|http)$/i.test(author)) {
+    return '';
+  }
+  if (pageUrl) {
+    try {
+      const host = new URL(pageUrl).hostname.toLowerCase().replace(/^www\./, '');
+      if (author.toLowerCase() === host) return formatHostBrand(host);
+    } catch {
+      // Ignore
+    }
+  }
+  return author;
+}
+
+function extractMarkdownTitleAndAuthor(
+  rawText: string,
+  fallbackTitle: string
+): { title: string; author: string } {
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  let yamlTitle = '';
+  let yamlAuthor = '';
+  let idx = 0;
+
+  if (lines[0]?.trim() === '---') {
+    for (let i = 1; i < Math.min(lines.length, 30); i++) {
+      const line = lines[i].trim();
+      if (line === '---') {
+        idx = i + 1;
+        break;
+      }
+      const tm = line.match(/^title\s*:\s*(.+)$/i);
+      if (tm) yamlTitle = tm[1].replace(/^["']|["']$/g, '').trim();
+      const am = line.match(/^author\s*:\s*(.+)$/i);
+      if (am) yamlAuthor = am[1].replace(/^["']|["']$/g, '').trim();
+    }
+  }
+
+  let headingTitle = '';
+  let bylineAuthor = '';
+  const headSlice = lines.slice(idx, idx + 25);
+  for (const raw of headSlice) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (!headingTitle) {
+      const hMatch = t.match(/^#{1,2}\s+(.{3,130})$/);
+      if (hMatch) {
+        headingTitle = cleanTextBlock(hMatch[1].replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'));
+        continue;
+      }
+      if (
+        !yamlTitle &&
+        t.length >= 4 &&
+        t.length <= 120 &&
+        !/[.!?,;]$/.test(t) &&
+        !/^https?:\/\//i.test(t) &&
+        !/^(?:by|written by|author:)\s+/i.test(t)
+      ) {
+        headingTitle = cleanTextBlock(t);
+        continue;
+      }
+    }
+    if (!bylineAuthor) {
+      const bm = t.match(/^(?:by|written\s+by|author\s*:)\s+([A-Z][\w .'-]{1,70})$/i);
+      if (bm) {
+        bylineAuthor = cleanAuthorName(bm[1]);
+      }
+    }
+  }
+
+  const candidateTitle = [yamlTitle, headingTitle, fallbackTitle].find((t) => !isJunkPageTitle(t)) || fallbackTitle;
+  return {
+    title: cleanTextBlock(candidateTitle),
+    author: cleanAuthorName(yamlAuthor || bylineAuthor),
+  };
+}
+
+function extractJsonLdMetadata(
+  document: Document,
+  pageUrl: string
+): {
   title: string;
   author: string;
+  siteName: string;
   coverImage: string;
   paragraphs: string[];
-} | null {
+} {
+  let title = '';
+  let author = '';
+  let siteName = '';
+  let coverImage = '';
+  let paragraphs: string[] = [];
+
   const scripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
   for (const script of scripts) {
     try {
@@ -536,41 +866,61 @@ function extractFromJsonLd(document: Document, pageUrl: string): {
             if (g && typeof g === 'object') queue.push(g as Record<string, unknown>);
           }
         }
-        const body = node.articleBody;
-        if (typeof body === 'string' && body.trim().length > 180) {
-          const title =
-            typeof node.headline === 'string'
-              ? cleanTextBlock(node.headline)
-              : typeof node.name === 'string'
-              ? cleanTextBlock(node.name)
-              : '';
-          let author = '';
-          const rawAuthor = node.author;
-          if (typeof rawAuthor === 'string') {
-            author = cleanTextBlock(rawAuthor);
-          } else if (Array.isArray(rawAuthor) && rawAuthor[0]) {
-            const first = rawAuthor[0] as Record<string, unknown> | string;
-            author =
-              typeof first === 'string'
-                ? cleanTextBlock(first)
-                : typeof first?.name === 'string'
-                ? cleanTextBlock(first.name)
-                : '';
-          } else if (rawAuthor && typeof rawAuthor === 'object') {
-            const a = rawAuthor as Record<string, unknown>;
-            if (typeof a.name === 'string') author = cleanTextBlock(a.name);
+
+        const nodeType = String(node['@type'] || '').toLowerCase();
+        const isArticleLike =
+          !nodeType ||
+          /article|blogposting|newsarticle|scholarlyarticle|book|report|webpage|story|creativework/i.test(
+            nodeType
+          );
+
+        if (isArticleLike) {
+          if (!title) {
+            if (typeof node.headline === 'string' && !isJunkPageTitle(node.headline)) {
+              title = cleanTextBlock(node.headline);
+            } else if (typeof node.name === 'string' && !isJunkPageTitle(node.name) && /article|book|story/i.test(nodeType)) {
+              title = cleanTextBlock(node.name);
+            }
           }
+          if (!author && node.author) {
+            const rawAuthor = node.author;
+            if (typeof rawAuthor === 'string') {
+              author = cleanAuthorName(rawAuthor, pageUrl);
+            } else if (Array.isArray(rawAuthor)) {
+              const names = rawAuthor
+                .map((item) =>
+                  typeof item === 'string'
+                    ? cleanAuthorName(item, pageUrl)
+                    : item && typeof item === 'object' && typeof (item as Record<string, unknown>).name === 'string'
+                    ? cleanAuthorName(String((item as Record<string, unknown>).name), pageUrl)
+                    : ''
+                )
+                .filter(Boolean);
+              if (names.length > 0) author = names.slice(0, 3).join(', ');
+            } else if (typeof rawAuthor === 'object') {
+              const a = rawAuthor as Record<string, unknown>;
+              if (typeof a.name === 'string') author = cleanAuthorName(a.name, pageUrl);
+            }
+          }
+          if (!siteName && node.publisher && typeof node.publisher === 'object') {
+            const pub = node.publisher as Record<string, unknown>;
+            if (typeof pub.name === 'string') siteName = cleanTextBlock(pub.name);
+          }
+          if (!coverImage) {
+            coverImage =
+              extractImageUrlFromJsonLdValue(node.image, pageUrl) ||
+              extractImageUrlFromJsonLdValue(node.thumbnailUrl, pageUrl);
+          }
+        }
 
-          const coverImage =
-            extractImageUrlFromJsonLdValue(node.image, pageUrl) ||
-            extractImageUrlFromJsonLdValue(node.thumbnailUrl, pageUrl);
-
-          const paragraphs = body
+        const body = node.articleBody;
+        if (paragraphs.length === 0 && typeof body === 'string' && body.trim().length > 180) {
+          const parsedBody = body
             .split(/\r?\n\s*\r?\n|\r?\n/)
             .map(cleanTextBlock)
             .filter((p) => p.length >= 20);
-          if (paragraphs.length > 0) {
-            return { title, author, coverImage, paragraphs };
+          if (parsedBody.length > 0) {
+            paragraphs = parsedBody;
           }
         }
       }
@@ -578,7 +928,8 @@ function extractFromJsonLd(document: Document, pageUrl: string): {
       // Ignore malformed JSON-LD blocks
     }
   }
-  return null;
+
+  return { title, author, siteName, coverImage, paragraphs };
 }
 
 function extractFromFeedXml(xml: string, feedUrl: string): {
@@ -624,6 +975,920 @@ function extractFromFeedXml(xml: string, feedUrl: string): {
   };
 }
 
+function extractFromEmbeddedAppState(document: Document): {
+  title: string;
+  author: string;
+  paragraphs: string[];
+} | null {
+  const scriptSelectors = [
+    'script#__NEXT_DATA__',
+    'script#__NUXT_DATA__',
+    'script[type="application/json"]',
+  ];
+  const visited = new Set<unknown>();
+  const collectedHtml: string[] = [];
+  const collectedText: string[] = [];
+  let foundTitle = '';
+  let foundAuthor = '';
+
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 10 || visited.has(node)) return;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (const item of node.slice(0, 80)) walk(item, depth + 1);
+      return;
+    }
+
+    const obj = node as Record<string, unknown>;
+    if (!foundTitle && typeof obj.headline === 'string' && obj.headline.trim().length > 4) {
+      foundTitle = cleanTextBlock(obj.headline);
+    } else if (!foundTitle && typeof obj.title === 'string' && obj.title.trim().length > 8 && obj.title.length < 180) {
+      foundTitle = cleanTextBlock(obj.title);
+    }
+    if (!foundAuthor && typeof obj.authorName === 'string' && obj.authorName.trim()) {
+      foundAuthor = cleanTextBlock(obj.authorName);
+    }
+
+    for (const key of ['bodyHtml', 'body_html', 'articleBody', 'articleHtml', 'contentHtml', 'htmlContent']) {
+      const v = obj[key];
+      if (typeof v === 'string' && v.trim().length > 220) {
+        collectedHtml.push(v);
+      }
+    }
+
+    for (const key of ['body', 'content', 'markdown', 'story', 'fullText']) {
+      const v = obj[key];
+      if (typeof v === 'string' && v.trim().length > 280) {
+        if (/<p[\s>]|<h[1-6][\s>]|<div[\s>]/i.test(v)) collectedHtml.push(v);
+        else collectedText.push(v);
+      }
+    }
+
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+
+  for (const sel of scriptSelectors) {
+    const scripts = Array.from(document.querySelectorAll(sel));
+    for (const s of scripts.slice(0, 5)) {
+      const raw = (s.textContent || '').trim();
+      if (raw.length < 200 || raw.length > 2_500_000) continue;
+      try {
+        walk(JSON.parse(raw), 0);
+      } catch {
+        // Ignore non-JSON scripts
+      }
+    }
+  }
+
+  const paragraphs: string[] = [];
+  for (const htmlFrag of collectedHtml.slice(0, 4)) {
+    paragraphs.push(...htmlFragmentToParagraphs(htmlFrag));
+  }
+  if (paragraphs.length < 3) {
+    for (const txt of collectedText.slice(0, 4)) {
+      txt
+        .split(/\r?\n\s*\r?\n|\r?\n/)
+        .map(cleanTextBlock)
+        .filter((p) => p.length >= 30)
+        .forEach((p) => paragraphs.push(p));
+    }
+  }
+
+  const words = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+  if (words < 55) return null;
+  return {
+    title: foundTitle,
+    author: foundAuthor,
+    paragraphs,
+  };
+}
+
+function isBlockedOrGatePage(title: string, textSample: string): boolean {
+  const combinedTitle = cleanTextBlock(title || '');
+  const sample = (textSample || '').slice(0, 5000);
+
+  if (
+    /Attention Required!\s*\|\s*Cloudflare|Just a moment\.{0,3}|Access Denied|Pardon Our Interruption|Verify you are human|Are you a robot\??|403 Forbidden|Security Check/i.test(
+      combinedTitle
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /Why have I been blocked\?|This website is using a security service to protect itself from online attacks|Cloudflare Ray ID:|Sorry,\s*you have been blocked|Target URL returned error (?:401|403|406|429)|Enable JavaScript and cookies to continue|Checking if the site connection is secure|Please enable JS and disable any ad blocker|DDoS protection by|The action you just performed triggered the security solution|Please verify you are a human|Pardon Our Interruption/i.test(
+      sample
+    )
+  ) {
+    return true;
+  }
+
+  const wordCount = sample.split(/\s+/).filter(Boolean).length;
+  if (
+    wordCount < 220 &&
+    /you have been blocked|security service to protect itself|complete the security check|performing security verification|unusual traffic from your computer/i.test(
+      sample
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function isBotChallengeOrJsWall(html: string, extractedWords: number): boolean {
+  const sample = html.slice(0, 12_000);
+  if (
+    /Just a moment\.\.\.|cf-browser-verification|challenge-platform|Attention Required! \| Cloudflare|Why have I been blocked\?|Cloudflare Ray ID|Please enable JS and disable any ad blocker|Checking if the site connection is secure|Access Denied|Are you a robot|Verify you are human|Pardon Our Interruption/i.test(
+      sample
+    )
+  ) {
+    return true;
+  }
+  if (
+    extractedWords < 85 &&
+    /<div id="(?:root|app|__next|__nuxt)"|Please turn JavaScript on|JavaScript is required|Enable JavaScript|You need to enable JavaScript/i.test(
+      html.slice(0, 20_000)
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function markdownToReadableParagraphs(markdown: string): string[] {
+  const withoutCode = markdown.replace(/```[\s\S]*?```/g, ' ');
+  const lines = withoutCode.split(/\r?\n/);
+  const paragraphs: string[] = [];
+  let buffer: string[] = [];
+
+  const flush = () => {
+    if (buffer.length === 0) return;
+    const joined = buffer.join(' ').replace(/\s+/g, ' ').trim();
+    buffer = [];
+    if (joined.length < 3) return;
+    // Skip pure UI/nav/cookie boilerplate lines
+    if (
+      /^(?:skip to (?:main )?content|sign in|log in|sign up|subscribe|cookie policy|accept cookies|accept all|privacy policy|terms of service|share this|follow us|advertisement|menu|search|close|open navigation)\.?$/i.test(
+        joined
+      )
+    ) {
+      return;
+    }
+    paragraphs.push(joined);
+  };
+
+  for (let rawLine of lines) {
+    rawLine = rawLine.trim();
+    if (!rawLine) {
+      flush();
+      continue;
+    }
+    // Skip markdown images, horizontal rules, table separator rows, and bare URL lines
+    if (
+      /^!\[[^\]]*\]\([^)]*\)$/.test(rawLine) ||
+      /^[-*_]{3,}$/.test(rawLine) ||
+      /^\|?[\s:-]+\|[\s|:-]*$/.test(rawLine) ||
+      /^https?:\/\/\S+$/i.test(rawLine)
+    ) {
+      flush();
+      continue;
+    }
+
+    // Drop pure bullet navigation links like `* [Pricing](https://...)`
+    if (/^(?:[-*+]|\d+\.)\s+\[[^\]]{1,55}\]\([^)]+\)\s*$/.test(rawLine)) {
+      continue;
+    }
+
+    // Clean markdown syntax into natural spoken prose
+    let cleaned = rawLine
+      // Images inline
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      // Markdown links [label](url "opt") -> label
+      .replace(/\[([^\]]+)\]\((?:[^()]+|\([^()]*\))*\)/g, '$1')
+      // Heading markers -> clean text (flush as own paragraph)
+      .replace(/^#{1,6}\s+/, '')
+      // Blockquotes & list bullets
+      .replace(/^>\s*/, '')
+      .replace(/^(?:[-*+]|\d+\.)\s+/, '')
+      // Emphasis / inline code
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1')
+      // Pipe-separated table rows -> natural pause
+      .replace(/^\|(.*)\|$/, '$1')
+      .replace(/\s*\|\s*/g, ', ')
+      // Strip residual HTML tags and reference brackets like [1], [edit]
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\[(?:\d+|edit|citation needed)\]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!cleaned) continue;
+
+    if (/^#{1,6}\s+/.test(rawLine)) {
+      flush();
+      paragraphs.push(cleaned);
+      continue;
+    }
+
+    // Treat standalone bullet items as individual paragraphs
+    if (/^(?:[-*+]|\d+\.)\s+/.test(rawLine)) {
+      flush();
+      paragraphs.push(cleaned);
+      continue;
+    }
+
+    buffer.push(cleaned);
+  }
+  flush();
+
+  return paragraphs.filter((p) => {
+    // Filter out tiny isolated chrome words unless punctuated sentence
+    if (p.length < 18 && !/[.!?:]$/.test(p) && p.split(/\s+/).length < 3) return false;
+    return true;
+  });
+}
+
+function pickBestCoverFromJina(
+  metadata: Record<string, unknown> | undefined,
+  images: Record<string, unknown> | undefined,
+  pageUrl: string
+): string {
+  if (metadata && typeof metadata === 'object') {
+    for (const key of ['og:image:secure_url', 'og:image', 'twitter:image:src', 'twitter:image']) {
+      const val = metadata[key];
+      const url = resolveCoverImageUrl(Array.isArray(val) ? val[0] : val, pageUrl);
+      if (url) return url;
+    }
+  }
+  if (images && typeof images === 'object') {
+    for (const [label, raw] of Object.entries(images)) {
+      if (typeof raw !== 'string') continue;
+      if (/logo|wordmark|tagline|icon|avatar|badge|pixel|1x1|sprite|emoji|footer|wikimedia\.svg/i.test(`${label} ${raw}`)) {
+        continue;
+      }
+      if (/\/\d{1,2}px-/i.test(raw)) continue;
+      const resolved = resolveCoverImageUrl(raw, pageUrl);
+      if (resolved) return resolved;
+    }
+  }
+  return '';
+}
+
+interface ExtractedLinkContent {
+  title: string;
+  author: string;
+  coverImage: string;
+  paragraphs: string[];
+  finalUrl?: string;
+}
+
+const KNOWN_MEDIUM_PUBLICATION_HOSTS = new Set([
+  'towardsdatascience.com',
+  'betterhumans.pub',
+  'betterprogramming.pub',
+  'uxdesign.cc',
+  'uxplanet.org',
+  'levelup.gitconnected.com',
+  'javascript.plainenglish.io',
+  'python.plainenglish.io',
+  'blog.pragmaticengineer.com',
+  'infosecwriteups.com',
+  'proandroiddev.com',
+  'itnext.io',
+  'netflixtechblog.com',
+  'entrepreneurshandbook.co',
+  'psiloveyou.xyz',
+  'writingcooperative.com',
+  'medium.datadriveninvestor.com',
+]);
+
+function isExplicitMediumHost(host: string): boolean {
+  return host === 'medium.com' || host.endsWith('.medium.com');
+}
+
+function looksLikeMediumArticleUrl(parsedUrl: URL): boolean {
+  const host = parsedUrl.hostname.toLowerCase();
+  if (isExplicitMediumHost(host) || KNOWN_MEDIUM_PUBLICATION_HOSTS.has(host)) {
+    return true;
+  }
+  const cleanPath = parsedUrl.pathname.replace(/\/+$/, '');
+  return /-[a-f0-9]{10,12}$/i.test(cleanPath) || /^\/@[^/]+\/[^/]+/.test(cleanPath);
+}
+
+function stripMediumTrackingParams(parsedUrl: URL): string {
+  const clean = new URL(parsedUrl.toString());
+  for (const key of ['source', 'sk', 'gi', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
+    clean.searchParams.delete(key);
+  }
+  clean.hash = '';
+  return clean.toString();
+}
+
+function canonicalizeMediumCoverUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  const freediumImg = rawUrl.match(/^https?:\/\/freedium-mirror\.cfd\/img\/medium\/(\d+)\/(.+)$/i);
+  if (freediumImg) {
+    return `https://miro.medium.com/v2/resize:fit:${freediumImg[1]}/${freediumImg[2]}`;
+  }
+  return rawUrl;
+}
+
+function buildMediumFeedCandidates(parsedUrl: URL): string[] {
+  const host = parsedUrl.hostname.toLowerCase();
+  const segments = parsedUrl.pathname.split('/').filter(Boolean);
+  const candidates: string[] = [];
+
+  if (host === 'medium.com' || host === 'www.medium.com') {
+    if (segments[0]?.startsWith('@')) {
+      candidates.push(`https://medium.com/feed/${segments[0]}`);
+    } else if (segments[0] && segments.length >= 2) {
+      candidates.push(`https://medium.com/feed/${segments[0]}`);
+    }
+  } else if (host.endsWith('.medium.com')) {
+    candidates.push(`https://${host}/feed`);
+  } else {
+    candidates.push(`https://${host}/feed`);
+  }
+  return candidates;
+}
+
+async function tryExtractMediumMirror(parsedUrl: URL): Promise<ExtractedLinkContent | null> {
+  const cleanArticleUrl = stripMediumTrackingParams(parsedUrl);
+  const host = parsedUrl.hostname.toLowerCase();
+  const cleanPath = parsedUrl.pathname.replace(/\/+$/, '');
+  const hexIdMatch = cleanPath.match(/([a-f0-9]{8,12})$/i);
+  const targetHexId = hexIdMatch ? hexIdMatch[1].toLowerCase() : '';
+  const userHandleMatch = cleanPath.match(/^\/(@[^/]+)/);
+  const fallbackHandle = userHandleMatch ? userHandleMatch[1] : '';
+
+  // Tier A: Freedium mirror (renders public & paywalled Medium articles with full prose)
+  try {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), 14_000);
+    try {
+      const mirrorRes = await fetch(`https://freedium-mirror.cfd/${cleanArticleUrl}`, {
+        method: 'GET',
+        signal: ctrl.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (mirrorRes.ok) {
+        const html = await mirrorRes.text();
+        const isFreediumError =
+          /Error\.\s*Page cannot be displayed|Unable to identify the page|Invalid Medium link|Article not found/i.test(
+            html
+          );
+        if (!isFreediumError && !isBotChallengeOrJsWall(html, 0)) {
+          const { document } = parseHTML(html);
+          const rawDocTitle = cleanTextBlock(document.querySelector('title')?.textContent ?? '');
+          const isEmptyShellTitle = /^(?:Freedium\s*[-|–]\s*Freedium|Freedium)$/i.test(rawDocTitle);
+
+          if (!isEmptyShellTitle) {
+            const extracted = extractReadableTextFromHtml(html, 'https://freedium-mirror.cfd/');
+            const cleanTitle = cleanTextBlock(
+              (extracted.title || rawDocTitle).replace(/\s*[-|–]\s*Freedium\s*$/i, '')
+            );
+
+            // Extract real Medium author from Freedium header ("By <Name>")
+            let author = '';
+            const authorCandidates = Array.from(document.querySelectorAll('p, a, span'));
+            for (const el of authorCandidates.slice(0, 80)) {
+              const t = cleanTextBlock(el.textContent ?? '');
+              const byMatch = t.match(/^By\s+(.{2,70})$/i);
+              if (byMatch && !/^freedium\.?$/i.test(byMatch[1].trim())) {
+                author = cleanTextBlock(byMatch[1]);
+                break;
+              }
+            }
+            if (!author && extracted.author && !/freedium/i.test(extracted.author)) {
+              author = extracted.author;
+            }
+            if (!author && fallbackHandle) {
+              author = fallbackHandle;
+            }
+
+            // Pick genuine post cover image from Freedium (ignoring UI avatars)
+            let coverImage = '';
+            const coverEl = document.querySelector('img[alt*="cover" i]');
+            const coverRaw = coverEl?.getAttribute('src') || extracted.coverImage || '';
+            if (coverRaw && !/w-12\s+h-12/i.test(coverEl?.getAttribute('class') || '')) {
+              coverImage = canonicalizeMediumCoverUrl(
+                resolveCoverImageUrl(coverRaw, 'https://freedium-mirror.cfd/')
+              );
+            }
+
+            const paragraphs = extracted.paragraphs.filter(
+              (p) => !/^(?:Freedium|Open in app|Sign in|Get app|Browser extensions|Support Freedium)$/i.test(p)
+            );
+            const wordCount = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+            if (
+              wordCount >= 30 &&
+              cleanTitle &&
+              !isBlockedOrGatePage(cleanTitle, paragraphs.slice(0, 8).join(' '))
+            ) {
+              return {
+                title: cleanTitle,
+                author: author || host,
+                coverImage,
+                paragraphs,
+                finalUrl: cleanArticleUrl,
+              };
+            }
+          }
+        }
+      }
+    } finally {
+      clearTimeout(to);
+    }
+  } catch {
+    // Fall through to RSS feed bridge
+  }
+
+  // Tier B: Medium RSS Feed via rss2json (recovers recent Medium stories & custom-domain posts)
+  const feedCandidates = buildMediumFeedCandidates(parsedUrl);
+  for (const feedUrl of feedCandidates) {
+    try {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 9_000);
+      try {
+        const rssRes = await fetch(
+          `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feedUrl)}`,
+          { signal: ctrl.signal, headers: { Accept: 'application/json' } }
+        );
+        if (!rssRes.ok) continue;
+        const payload = (await rssRes.json()) as {
+          status?: string;
+          feed?: { title?: string; image?: string };
+          items?: Array<{
+            title?: string;
+            link?: string;
+            guid?: string;
+            author?: string;
+            thumbnail?: string;
+            content?: string;
+            description?: string;
+          }>;
+        };
+        if (payload.status !== 'ok' || !Array.isArray(payload.items)) continue;
+
+        const match = payload.items.find((item) => {
+          const link = `${item.link || ''} ${item.guid || ''}`.toLowerCase();
+          if (targetHexId && link.includes(targetHexId)) return true;
+          try {
+            if (item.link) {
+              const itemPath = new URL(item.link).pathname.replace(/\/+$/, '').toLowerCase();
+              if (itemPath && cleanPath.toLowerCase() === itemPath) return true;
+            }
+          } catch {
+            // Ignore URL parse
+          }
+          return false;
+        });
+
+        if (match) {
+          const htmlBody = match.content || match.description || '';
+          const paragraphs = htmlFragmentToParagraphs(htmlBody);
+          const wordCount = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+          const title = cleanTextBlock(match.title || '');
+          if (wordCount >= 25 && !isBlockedOrGatePage(title, paragraphs.slice(0, 8).join(' '))) {
+            const cover =
+              resolveCoverImageUrl(match.thumbnail, cleanArticleUrl) ||
+              extractFirstArticleImage(htmlBody, cleanArticleUrl);
+            return {
+              title: title || host,
+              author: cleanTextBlock(match.author || fallbackHandle || payload.feed?.title || host),
+              coverImage: cover,
+              paragraphs,
+              finalUrl: cleanArticleUrl,
+            };
+          }
+        }
+      } finally {
+        clearTimeout(to);
+      }
+    } catch {
+      // Try next feed candidate
+    }
+  }
+
+  return null;
+}
+
+async function tryExtractPlatformNative(parsedUrl: URL): Promise<ExtractedLinkContent | null> {
+  const host = parsedUrl.hostname.toLowerCase();
+
+  // 0. Medium & Medium subdomains -> direct mirror & RSS feed extractor (avoids Cloudflare 403 wall)
+  if (isExplicitMediumHost(host) && parsedUrl.pathname.length > 2 && !/^\/feed(?:\/|$)/i.test(parsedUrl.pathname)) {
+    const mediumResult = await tryExtractMediumMirror(parsedUrl);
+    if (mediumResult && mediumResult.paragraphs.length > 0) {
+      return mediumResult;
+    }
+  }
+
+  // 1. Wikipedia / Wikimedia articles -> clean REST HTML + summary thumbnail
+  if (/^[a-z-]+\.(?:m\.)?wikipedia\.org$/i.test(host) && parsedUrl.pathname.startsWith('/wiki/')) {
+    const langHost = host.replace('.m.', '.');
+    const slug = parsedUrl.pathname.slice('/wiki/'.length).split('/')[0];
+    if (slug && !slug.includes(':')) {
+      try {
+        const ctrl = new AbortController();
+        const to = setTimeout(() => ctrl.abort(), 10_000);
+        try {
+          const [sumRes, htmlRes] = await Promise.all([
+            fetch(`https://${langHost}/api/rest_v1/page/summary/${encodeURIComponent(slug)}`, {
+              signal: ctrl.signal,
+              headers: { 'User-Agent': 'FolioReader/1.0', Accept: 'application/json' },
+            }),
+            fetch(`https://${langHost}/api/rest_v1/page/html/${encodeURIComponent(slug)}`, {
+              signal: ctrl.signal,
+              headers: { 'User-Agent': 'FolioReader/1.0', Accept: 'text/html' },
+            }),
+          ]);
+          if (htmlRes.ok) {
+            const html = await htmlRes.text();
+            const sumData = sumRes.ok
+              ? ((await sumRes.json()) as {
+                  title?: string;
+                  description?: string;
+                  originalimage?: { source?: string };
+                  thumbnail?: { source?: string };
+                })
+              : null;
+            const { document } = parseHTML(html);
+            document
+              .querySelectorAll('sup.reference, .mw-editsection, .navbox, .infobox, table, style, script, .hatnote, .shortdescription, .sistersitebox, .reflist, ol.references')
+              .forEach((el: Element) => el.remove());
+            const paragraphs = htmlFragmentToParagraphs(document.body?.innerHTML || '')
+              .map((p) => p.replace(/\[\d+\]/g, '').replace(/\s+/g, ' ').trim())
+              .filter((p) => p.length >= 16);
+            if (paragraphs.length >= 3) {
+              const cover =
+                resolveCoverImageUrl(sumData?.originalimage?.source, parsedUrl.toString()) ||
+                resolveCoverImageUrl(sumData?.thumbnail?.source, parsedUrl.toString());
+              return {
+                title: cleanTextBlock(sumData?.title || decodeURIComponent(slug).replace(/_/g, ' ')),
+                author: 'Wikipedia',
+                coverImage: cover,
+                paragraphs,
+                finalUrl: parsedUrl.toString(),
+              };
+            }
+          }
+        } finally {
+          clearTimeout(to);
+        }
+      } catch {
+        // Fall through
+      }
+    }
+  }
+
+  // 2. Reddit posts & discussion -> public JSON endpoint
+  if (/(?:^|\.)reddit\.com$/i.test(host) && /\/comments\//i.test(parsedUrl.pathname)) {
+    try {
+      const jsonUrl = new URL(parsedUrl.toString());
+      jsonUrl.hostname = 'www.reddit.com';
+      jsonUrl.pathname = `${jsonUrl.pathname.replace(/\/$/, '')}.json`;
+      jsonUrl.searchParams.set('raw_json', '1');
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 10_000);
+      try {
+        const res = await fetch(jsonUrl.toString(), {
+          signal: ctrl.signal,
+          headers: {
+            'User-Agent': 'FolioReader/1.0 (https://folio.app)',
+            Accept: 'application/json',
+          },
+        });
+        if (res.ok) {
+          const payload = (await res.json()) as Array<{
+            data?: { children?: Array<{ data?: Record<string, unknown> }> };
+          }>;
+          const post = payload?.[0]?.data?.children?.[0]?.data;
+          if (post) {
+            const postTitle = cleanTextBlock(String(post.title || 'Reddit Post'));
+            const postAuthor = cleanTextBlock(
+              `${post.subreddit_name_prefixed || 'Reddit'}${post.author ? ` · u/${post.author}` : ''}`
+            );
+            const paragraphs: string[] = [postTitle];
+            if (typeof post.selftext === 'string' && post.selftext.trim()) {
+              paragraphs.push(...markdownToReadableParagraphs(post.selftext));
+            }
+            const commentNodes = payload?.[1]?.data?.children ?? [];
+            for (const c of commentNodes.slice(0, 25)) {
+              const cd = c.data;
+              if (!cd || typeof cd.body !== 'string' || cd.body === '[deleted]' || cd.body === '[removed]') {
+                continue;
+              }
+              const who = typeof cd.author === 'string' ? `${cd.author} commented: ` : '';
+              const cParas = markdownToReadableParagraphs(cd.body);
+              if (cParas.length > 0) {
+                paragraphs.push(`${who}${cParas[0]}`, ...cParas.slice(1));
+              }
+            }
+            const previewObj = post.preview as { images?: Array<{ source?: { url?: string } }> } | undefined;
+            const rawThumb =
+              previewObj?.images?.[0]?.source?.url ||
+              (typeof post.thumbnail === 'string' && post.thumbnail.startsWith('http') ? post.thumbnail : '');
+            if (paragraphs.length >= 2 || (typeof post.selftext === 'string' && post.selftext.trim().length > 40)) {
+              return {
+                title: postTitle,
+                author: postAuthor,
+                coverImage: resolveCoverImageUrl(rawThumb, parsedUrl.toString()),
+                paragraphs,
+                finalUrl: parsedUrl.toString(),
+              };
+            }
+          }
+        }
+      } finally {
+        clearTimeout(to);
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 3. GitHub repo root -> README.md
+  if (host === 'github.com') {
+    const repoMatch = parsedUrl.pathname.match(/^\/([^/]+)\/([^/]+)\/?$/);
+    if (repoMatch) {
+      const [, owner, repo] = repoMatch;
+      for (const branch of ['HEAD', 'main', 'master']) {
+        try {
+          const ctrl = new AbortController();
+          const to = setTimeout(() => ctrl.abort(), 8_000);
+          try {
+            const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/README.md`;
+            const res = await fetch(rawUrl, { signal: ctrl.signal });
+            if (res.ok) {
+              const md = await res.text();
+              const paragraphs = markdownToReadableParagraphs(md);
+              if (paragraphs.length > 0) {
+                return {
+                  title: `${owner}/${repo}`,
+                  author: owner,
+                  coverImage: '',
+                  paragraphs,
+                  finalUrl: parsedUrl.toString(),
+                };
+              }
+            }
+          } finally {
+            clearTimeout(to);
+          }
+        } catch {
+          // Try next branch
+        }
+      }
+    }
+  }
+
+  // 4. Hacker News discussion item -> HN Algolia API
+  if (host === 'news.ycombinator.com' && parsedUrl.pathname === '/item') {
+    const itemId = parsedUrl.searchParams.get('id');
+    if (itemId && /^\d+$/.test(itemId)) {
+      try {
+        const ctrl = new AbortController();
+        const to = setTimeout(() => ctrl.abort(), 8_000);
+        try {
+          const res = await fetch(`https://hn.algolia.com/api/v1/items/${itemId}`, {
+            signal: ctrl.signal,
+            headers: { Accept: 'application/json' },
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              title?: string;
+              author?: string;
+              text?: string;
+              children?: Array<{ author?: string; text?: string }>;
+            };
+            const paragraphs: string[] = [];
+            if (data.title) paragraphs.push(cleanTextBlock(data.title));
+            if (data.text) paragraphs.push(...htmlFragmentToParagraphs(data.text));
+            for (const c of (data.children || []).slice(0, 25)) {
+              if (!c.text) continue;
+              const cParas = htmlFragmentToParagraphs(c.text);
+              if (cParas.length > 0) {
+                const who = c.author ? `${c.author}: ` : '';
+                paragraphs.push(`${who}${cParas[0]}`, ...cParas.slice(1));
+              }
+            }
+            if (paragraphs.length > 0) {
+              return {
+                title: cleanTextBlock(data.title || `Hacker News #${itemId}`),
+                author: data.author ? `HN · ${data.author}` : 'Hacker News',
+                coverImage: '',
+                paragraphs,
+                finalUrl: parsedUrl.toString(),
+              };
+            }
+          }
+        } finally {
+          clearTimeout(to);
+        }
+      } catch {
+        // Fall through
+      }
+    }
+  }
+
+  return null;
+}
+
+async function extractViaJinaReader(publicUrl: string): Promise<ExtractedLinkContent | null> {
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), 18_000);
+  try {
+    const res = await fetch(`https://r.jina.ai/${publicUrl}`, {
+      method: 'GET',
+      signal: ctrl.signal,
+      headers: {
+        Accept: 'application/json',
+        'X-With-Images-Summary': 'true',
+      },
+    });
+    if (!res.ok) return null;
+
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('application/json')) {
+      const payload = (await res.json()) as {
+        data?: {
+          title?: string;
+          url?: string;
+          finalUrl?: string;
+          warning?: string;
+          content?: string;
+          images?: Record<string, unknown>;
+          metadata?: Record<string, unknown>;
+        };
+      };
+      const d = payload?.data;
+      const content = typeof d?.content === 'string' ? d.content : '';
+      if (!content) return null;
+
+      const title = cleanTextBlock(d?.title || '');
+      const warningText = typeof d?.warning === 'string' ? d.warning : '';
+      if (isBlockedOrGatePage(title, `${warningText}\n${content.slice(0, 4500)}`)) {
+        return null;
+      }
+
+      const paragraphs = markdownToReadableParagraphs(content);
+      const wordCount = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+      if (wordCount < 25) return null;
+      if (isBlockedOrGatePage(title, paragraphs.slice(0, 8).join(' '))) {
+        return null;
+      }
+
+      const resolvedUrl = d?.finalUrl || d?.url || publicUrl;
+      const metaSiteName =
+        d?.metadata && typeof d.metadata['og:site_name'] === 'string'
+          ? cleanTextBlock(d.metadata['og:site_name'])
+          : '';
+      const metaOgTitle =
+        d?.metadata && typeof d.metadata['og:title'] === 'string'
+          ? cleanTextBlock(d.metadata['og:title'])
+          : '';
+      const mdMeta = extractMarkdownTitleAndAuthor(content, title);
+
+      let author = '';
+      if (d?.metadata && typeof d.metadata === 'object') {
+        const rawAuthor = d.metadata.author || d.metadata['article:author'] || d.metadata['twitter:creator'];
+        if (typeof rawAuthor === 'string') author = cleanAuthorName(rawAuthor, resolvedUrl);
+      }
+      if (!author) author = mdMeta.author;
+
+      const cleanedTitle = cleanExtractedTitle(title || mdMeta.title, {
+        siteName: metaSiteName,
+        pageUrl: resolvedUrl,
+        h1Title: mdMeta.title,
+        ogTitle: metaOgTitle,
+      });
+
+      return {
+        title: cleanedTitle || titleFromUrlSlug(resolvedUrl) || formatHostBrand(resolvedUrl),
+        author: author || metaSiteName || formatHostBrand(resolvedUrl),
+        coverImage: pickBestCoverFromJina(d?.metadata, d?.images, resolvedUrl),
+        paragraphs,
+        finalUrl: resolvedUrl,
+      };
+    }
+
+    const rawText = await res.text();
+    const titleMatch = rawText.match(/^Title:\s*(.+)$/m);
+    const rawJinaTitle = titleMatch ? cleanTextBlock(titleMatch[1]) : '';
+    if (isBlockedOrGatePage(rawJinaTitle, rawText.slice(0, 4500))) {
+      return null;
+    }
+
+    const bodyMatch = rawText.split(/Markdown Content:\s*\r?\n/);
+    const md = bodyMatch.length > 1 ? bodyMatch.slice(1).join('\n') : rawText;
+    const paragraphs = markdownToReadableParagraphs(md);
+    if (paragraphs.length === 0) return null;
+    if (isBlockedOrGatePage(rawJinaTitle, paragraphs.slice(0, 8).join(' '))) {
+      return null;
+    }
+    const mdMeta = extractMarkdownTitleAndAuthor(md, rawJinaTitle);
+    const cleanedTitle = cleanExtractedTitle(rawJinaTitle || mdMeta.title, {
+      pageUrl: publicUrl,
+      h1Title: mdMeta.title,
+    });
+    return {
+      title: cleanedTitle || titleFromUrlSlug(publicUrl) || formatHostBrand(publicUrl),
+      author: mdMeta.author || formatHostBrand(publicUrl),
+      coverImage: '',
+      paragraphs,
+      finalUrl: publicUrl,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(to);
+  }
+}
+
+async function extractViaWaybackArchive(publicUrl: string): Promise<ExtractedLinkContent | null> {
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), 14_000);
+  try {
+    const availRes = await fetch(
+      `https://archive.org/wayback/available?url=${encodeURIComponent(publicUrl)}`,
+      { signal: ctrl.signal, headers: { Accept: 'application/json' } }
+    );
+    if (!availRes.ok) return null;
+    const availData = (await availRes.json()) as {
+      archived_snapshots?: { closest?: { available?: boolean; status?: string; url?: string } };
+    };
+    const snap = availData?.archived_snapshots?.closest;
+    if (!snap?.available || !snap.url) return null;
+
+    const snapUrl = new URL(snap.url);
+    if (snapUrl.hostname !== 'web.archive.org') return null;
+    // Use `id_` modifier so Wayback serves raw unframed page HTML without Wayback toolbar
+    snapUrl.pathname = snapUrl.pathname.replace(/^(\/web\/\d+)(\/)/, '$1id_$2');
+
+    const pageRes = await fetch(snapUrl.toString(), {
+      signal: ctrl.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+      },
+    });
+    if (!pageRes.ok) return null;
+    const html = await pageRes.text();
+    const extracted = extractReadableTextFromHtml(html, publicUrl);
+    const words = extracted.paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+    if (words < 35) return null;
+    if (
+      isBotChallengeOrJsWall(html, words) ||
+      isBlockedOrGatePage(extracted.title, extracted.paragraphs.slice(0, 8).join(' '))
+    ) {
+      return null;
+    }
+    return extracted;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(to);
+  }
+}
+
+function extractDomAuthor(document: Document, pageUrl: string): string {
+  const selectors = [
+    '[rel="author"]',
+    '[itemprop="author"] [itemprop="name"]',
+    '[itemprop="author"]',
+    '[data-testid*="author" i]',
+    '.author-name',
+    '.byline-name',
+    '.byline a',
+    '.byline',
+    'a[href*="/author/"]',
+    'a[href*="/@"]',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    if (!el) continue;
+    const cleaned = cleanAuthorName(el.textContent ?? '', pageUrl);
+    if (cleaned && cleaned.split(/\s+/).length <= 6) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
 function extractReadableTextFromHtml(
   html: string,
   pageUrl: string
@@ -633,6 +1898,7 @@ function extractReadableTextFromHtml(
   coverImage: string;
   paragraphs: string[];
   ampUrl: string;
+  rssUrl: string;
 } {
   const { document } = parseHTML(html);
 
@@ -641,10 +1907,25 @@ function extractReadableTextFromHtml(
 
   const ogTitle = metaContent('meta[property="og:title"]') || metaContent('meta[name="twitter:title"]');
   const docTitle = cleanTextBlock(document.querySelector('title')?.textContent ?? '');
-  const metaAuthor =
+  const siteName =
+    metaContent('meta[property="og:site_name"]') ||
+    metaContent('meta[name="application-name"]');
+  const h1Title = cleanTextBlock(
+    (document.querySelector('article h1, main h1, h1')?.textContent ?? '')
+  );
+  const ld = extractJsonLdMetadata(document, pageUrl);
+  const domAuthor = extractDomAuthor(document, pageUrl);
+
+  const rawMetaAuthor =
     metaContent('meta[name="author"]') ||
+    metaContent('meta[name="byl"]') ||
     metaContent('meta[property="article:author"]') ||
-    metaContent('meta[name="twitter:creator"]');
+    metaContent('meta[name="twitter:creator"]') ||
+    metaContent('meta[name="citation_author"]');
+  const metaAuthor = cleanAuthorName(rawMetaAuthor, pageUrl);
+
+  const effectiveSiteName = siteName || ld.siteName || formatHostBrand(pageUrl);
+
   const ampHref = document.querySelector('link[rel="amphtml"]')?.getAttribute('href') ?? '';
   let ampUrl = '';
   if (ampHref) {
@@ -655,6 +1936,19 @@ function extractReadableTextFromHtml(
     }
   }
 
+  const rssHref =
+    document.querySelector('link[rel="alternate"][type="application/rss+xml"]')?.getAttribute('href') ||
+    document.querySelector('link[rel="alternate"][type="application/atom+xml"]')?.getAttribute('href') ||
+    '';
+  let rssUrl = '';
+  if (rssHref) {
+    try {
+      rssUrl = new URL(rssHref, pageUrl).toString();
+    } catch {
+      rssUrl = '';
+    }
+  }
+
   const metaCoverRaw =
     metaContent('meta[property="og:image:secure_url"]') ||
     metaContent('meta[property="og:image"]') ||
@@ -662,25 +1956,44 @@ function extractReadableTextFromHtml(
     metaContent('meta[name="twitter:image"]') ||
     document.querySelector('link[rel="image_src"]')?.getAttribute('href') ||
     '';
-  const metaCoverImage = resolveCoverImageUrl(metaCoverRaw, pageUrl);
+  const metaCoverImage = resolveCoverImageUrl(metaCoverRaw, pageUrl) || ld.coverImage;
+
+  const resolveTitle = (primaryTitle: string) =>
+    cleanExtractedTitle(primaryTitle || ld.title || ogTitle || docTitle, {
+      siteName: effectiveSiteName,
+      pageUrl,
+      h1Title,
+      ogTitle: ld.title || ogTitle,
+    }) ||
+    titleFromUrlSlug(pageUrl) ||
+    effectiveSiteName;
+
+  const resolveAuthor = (readabilityByline?: string | null, readabilitySite?: string | null) =>
+    ld.author ||
+    metaAuthor ||
+    domAuthor ||
+    cleanAuthorName(readabilityByline || '', pageUrl) ||
+    cleanTextBlock(readabilitySite || '') ||
+    effectiveSiteName;
 
   // Stage 1: Mozilla Readability (Firefox Reader View engine)
   try {
     const cloned = parseHTML(html).document;
-    const reader = new Readability(cloned, { charThreshold: 120 });
+    const reader = new Readability(cloned, { charThreshold: 60 });
     const article = reader.parse();
     if (article?.content) {
       const paragraphs = htmlFragmentToParagraphs(article.content);
       const wordCount = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
-      if (wordCount >= 35) {
+      if (wordCount >= 30) {
         const coverImage =
           metaCoverImage || extractFirstArticleImage(article.content, pageUrl);
         return {
-          title: cleanTextBlock(article.title || ogTitle || docTitle),
-          author: cleanTextBlock(article.byline || metaAuthor || article.siteName || ''),
+          title: resolveTitle(article.title || ''),
+          author: resolveAuthor(article.byline, article.siteName),
           coverImage,
           paragraphs,
           ampUrl,
+          rssUrl,
         };
       }
     }
@@ -689,18 +2002,35 @@ function extractReadableTextFromHtml(
   }
 
   // Stage 2: JSON-LD structured articleBody (great for Next.js / modern news sites)
-  const ld = extractFromJsonLd(document, pageUrl);
-  if (ld && ld.paragraphs.length > 0) {
+  if (ld.paragraphs.length > 0) {
     return {
-      title: ld.title || ogTitle || docTitle,
-      author: ld.author || metaAuthor,
-      coverImage: metaCoverImage || ld.coverImage,
+      title: resolveTitle(ld.title),
+      author: resolveAuthor(),
+      coverImage: metaCoverImage,
       paragraphs: ld.paragraphs,
       ampUrl,
+      rssUrl,
     };
   }
 
-  // Stage 3: Semantic DOM fallback (docs, transcripts, Wikipedia-style references)
+  // Stage 3: Next.js / Nuxt / Hydration JSON blobs
+  const appState = extractFromEmbeddedAppState(document);
+  if (appState && appState.paragraphs.length > 0) {
+    return {
+      title: resolveTitle(appState.title),
+      author: cleanAuthorName(appState.author, pageUrl) || resolveAuthor(),
+      coverImage: metaCoverImage,
+      paragraphs: appState.paragraphs,
+      ampUrl,
+      rssUrl,
+    };
+  }
+
+  // Stage 4: Semantic DOM fallback (strip chrome/headers/footers/cookies first)
+  document
+    .querySelectorAll('header, footer, nav, aside, [role="banner"], [role="navigation"], [aria-label*="cookie" i], [id*="cookie" i], [class*="cookie" i], sup.reference')
+    .forEach((el: Element) => el.remove());
+
   const container =
     document.querySelector('article') ??
     document.querySelector('main') ??
@@ -715,16 +2045,17 @@ function extractReadableTextFromHtml(
     : [];
 
   return {
-    title: ogTitle || docTitle || '',
-    author: metaAuthor || '',
+    title: resolveTitle(''),
+    author: resolveAuthor(),
     coverImage:
       metaCoverImage || (container ? extractFirstArticleImage(container.innerHTML, pageUrl) : ''),
     paragraphs: fallbackParagraphs,
     ampUrl,
+    rssUrl,
   };
 }
 
-const MAX_TTS_CHARS = 1500;
+const MAX_TTS_CHARS = 2000;
 const VOICE_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const ALLOWED_ELEVENLABS_MODELS = new Set([
   'eleven_flash_v2_5',
@@ -907,91 +2238,16 @@ const FREE_PROFILE_TO_EDGE = new Map<string, string>(
 );
 const FREE_ALLOWED_EDGE_IDS = new Set<string>(FREE_NEURAL_VOICES.map((v) => v.voiceId));
 const MAX_FREE_AUDIO_BYTES = 5 * 1024 * 1024;
-const FREE_TTS_TIMEOUT_MS = 12_000;
-const FREE_TTS_CACHE_MAX_BYTES = 24 * 1024 * 1024; // ~24 MB LRU audio cache
-const FREE_TTS_MAX_CONCURRENT = 3;
+const FREE_TTS_FIRST_CHUNK_TIMEOUT_MS = 6_000;
+const FREE_TTS_TIMEOUT_MS = 26_000;
+const FREE_TTS_CACHE_MAX_BYTES = 32 * 1024 * 1024; // ~32 MB LRU audio cache
+const FREE_TTS_MAX_CONCURRENT = 4;
 
 const freeTtsCache = new Map<string, Buffer>();
 let freeTtsCacheBytes = 0;
 const freeTtsInFlight = new Map<string, Promise<Buffer>>();
 let freeTtsActiveCount = 0;
 const freeTtsWaiters: (() => void)[] = [];
-
-interface PooledEdgeClient {
-  voiceId: string;
-  tts: MsEdgeTTS;
-  ready: Promise<void>;
-  chain: Promise<void>;
-  lastUsed: number;
-  broken: boolean;
-  idleTimer: ReturnType<typeof setTimeout> | null;
-}
-
-const FREE_TTS_POOL_MAX = 3;
-const FREE_TTS_IDLE_CLOSE_MS = 90_000;
-const freeTtsPool = new Map<string, PooledEdgeClient>();
-
-function disposeEdgeClient(client: PooledEdgeClient): void {
-  client.broken = true;
-  if (client.idleTimer) {
-    clearTimeout(client.idleTimer);
-    client.idleTimer = null;
-  }
-  if (freeTtsPool.get(client.voiceId) === client) {
-    freeTtsPool.delete(client.voiceId);
-  }
-  try {
-    client.tts.close();
-  } catch {
-    // Ignore close errors
-  }
-}
-
-function touchEdgeClientIdleTimer(client: PooledEdgeClient): void {
-  client.lastUsed = Date.now();
-  if (client.idleTimer) clearTimeout(client.idleTimer);
-  client.idleTimer = setTimeout(() => {
-    if (!client.broken) {
-      disposeEdgeClient(client);
-    }
-  }, FREE_TTS_IDLE_CLOSE_MS);
-  client.idleTimer.unref?.();
-}
-
-function getOrCreateEdgeClient(edgeVoiceId: string): PooledEdgeClient {
-  const existing = freeTtsPool.get(edgeVoiceId);
-  if (existing && !existing.broken) {
-    touchEdgeClientIdleTimer(existing);
-    return existing;
-  }
-
-  // Evict least-recently-used socket if pool is full
-  while (freeTtsPool.size >= FREE_TTS_POOL_MAX) {
-    let oldest: PooledEdgeClient | null = null;
-    for (const c of freeTtsPool.values()) {
-      if (!oldest || c.lastUsed < oldest.lastUsed) oldest = c;
-    }
-    if (!oldest) break;
-    disposeEdgeClient(oldest);
-  }
-
-  const tts = new MsEdgeTTS();
-  const client: PooledEdgeClient = {
-    voiceId: edgeVoiceId,
-    tts,
-    ready: tts.setMetadata(edgeVoiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
-    chain: Promise.resolve(),
-    lastUsed: Date.now(),
-    broken: false,
-    idleTimer: null,
-  };
-  client.ready.catch(() => {
-    disposeEdgeClient(client);
-  });
-  touchEdgeClientIdleTimer(client);
-  freeTtsPool.set(edgeVoiceId, client);
-  return client;
-}
 
 function buildEdgeProsodyOptions(clampedPitch: number): { pitch: string } | undefined {
   // Omitting <prosody> on natural pitch avoids Microsoft's slower SSML path (3x faster TTFB).
@@ -1071,231 +2327,137 @@ async function streamFreeNeuralWithPool(
   onChunk: (buf: Buffer) => void,
   isAborted: () => boolean
 ): Promise<Buffer> {
-  const runOnce = (forceFresh: boolean): Promise<Buffer> => {
-    if (forceFresh) {
-      const stale = freeTtsPool.get(edgeVoiceId);
-      if (stale) disposeEdgeClient(stale);
-    }
-    const client = getOrCreateEdgeClient(edgeVoiceId);
-    let resolveJob!: (buf: Buffer) => void;
-    let rejectJob!: (err: Error) => void;
-    const jobPromise = new Promise<Buffer>((res, rej) => {
-      resolveJob = res;
-      rejectJob = rej;
-    });
-
-    // Serialize synthesis on the same WebSocket so concurrent calls never collide.
-    client.chain = client.chain
-      .catch(() => {})
-      .then(async () => {
-        if (isAborted()) {
-          rejectJob(new Error('Client aborted request.'));
-          return;
-        }
-        await acquireFreeTtsSlot();
-        try {
-          if (client.broken) {
-            throw new Error('Pooled voice socket closed.');
-          }
-          await client.ready;
-          if (isAborted()) {
-            throw new Error('Client aborted request.');
-          }
-          touchEdgeClientIdleTimer(client);
-
-          const prosody = buildEdgeProsodyOptions(clampedPitch);
-          const { audioStream } = client.tts.toStream(safeText, prosody);
-
-          const buf = await new Promise<Buffer>((resolve, reject) => {
-            const chunks: Buffer[] = [];
-            let total = 0;
-            let settled = false;
-
-            const finish = (err: Error | null, combined?: Buffer) => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              if (abortCheckTimer) clearInterval(abortCheckTimer);
-              if (err) reject(err);
-              else resolve(combined ?? Buffer.alloc(0));
-            };
-
-            const destroyStream = () => {
-              try {
-                audioStream.destroy();
-              } catch {
-                // Ignore
-              }
-            };
-
-            const timer = setTimeout(() => {
-              destroyStream();
-              disposeEdgeClient(client);
-              finish(new Error('Free voice narration timed out.'));
-            }, FREE_TTS_TIMEOUT_MS);
-
-            const abortCheckTimer = setInterval(() => {
-              if (isAborted()) {
-                destroyStream();
-                // Closing socket cancels server-side synthesis cleanly on disconnect.
-                disposeEdgeClient(client);
-                finish(new Error('Client aborted request.'));
-              }
-            }, 150);
-
-            audioStream.on('data', (chunk: Buffer | Uint8Array) => {
-              if (isAborted()) {
-                destroyStream();
-                disposeEdgeClient(client);
-                finish(new Error('Client aborted request.'));
-                return;
-              }
-              const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-              total += part.byteLength;
-              if (total > MAX_FREE_AUDIO_BYTES) {
-                destroyStream();
-                disposeEdgeClient(client);
-                finish(new Error('Generated audio exceeded maximum size limit.'));
-                return;
-              }
-              chunks.push(part);
-              onChunk(part);
-            });
-
-            audioStream.on('end', () => {
-              const combined = Buffer.concat(chunks);
-              if (combined.byteLength === 0) {
-                disposeEdgeClient(client);
-                finish(new Error('No audio data received from free voice engine.'));
-              } else {
-                touchEdgeClientIdleTimer(client);
-                finish(null, combined);
-              }
-            });
-
-            audioStream.on('error', (err: Error) => {
-              disposeEdgeClient(client);
-              finish(err || new Error('Free voice stream error.'));
-            });
-          });
-
-          resolveJob(buf);
-        } catch (err) {
-          if (!client.broken) {
-            disposeEdgeClient(client);
-          }
-          rejectJob(err instanceof Error ? err : new Error('Free voice stream error.'));
-        } finally {
-          releaseFreeTtsSlot();
-        }
-      });
-
-    return jobPromise;
-  };
-
   let sentAny = false;
-  const wrappedOnChunk = (buf: Buffer) => {
-    sentAny = true;
-    onChunk(buf);
+
+  const runFreshAttempt = async (): Promise<Buffer> => {
+    if (isAborted()) {
+      throw new Error('Client aborted request.');
+    }
+    await acquireFreeTtsSlot();
+    const tts = new MsEdgeTTS();
+    let audioStream: NodeJS.ReadableStream | null = null;
+    try {
+      if (isAborted()) {
+        throw new Error('Client aborted request.');
+      }
+      await Promise.race([
+        tts.setMetadata(edgeVoiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Voice connection timed out.')), FREE_TTS_FIRST_CHUNK_TIMEOUT_MS)
+        ),
+      ]);
+      if (isAborted()) {
+        throw new Error('Client aborted request.');
+      }
+
+      const prosody = buildEdgeProsodyOptions(clampedPitch);
+      const streamRes = tts.toStream(safeText, prosody);
+      audioStream = streamRes.audioStream;
+
+      return await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let gotFirstByte = false;
+        let settled = false;
+
+        const destroyStream = () => {
+          try {
+            (audioStream as { destroy?: () => void } | null)?.destroy?.();
+          } catch {
+            // Ignore
+          }
+          try {
+            tts.close();
+          } catch {
+            // Ignore
+          }
+        };
+
+        const finish = (err: Error | null, combined?: Buffer) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(firstByteTimer);
+          clearTimeout(totalTimer);
+          clearInterval(abortCheckTimer);
+          if (err) {
+            destroyStream();
+            reject(err);
+          } else {
+            try {
+              tts.close();
+            } catch {
+              // Ignore
+            }
+            resolve(combined ?? Buffer.alloc(0));
+          }
+        };
+
+        const firstByteTimer = setTimeout(() => {
+          if (!gotFirstByte) {
+            finish(new Error('Free voice stream stalled before first byte.'));
+          }
+        }, FREE_TTS_FIRST_CHUNK_TIMEOUT_MS);
+
+        const totalTimer = setTimeout(() => {
+          finish(new Error('Free voice narration timed out.'));
+        }, FREE_TTS_TIMEOUT_MS);
+
+        const abortCheckTimer = setInterval(() => {
+          if (isAborted()) {
+            finish(new Error('Client aborted request.'));
+          }
+        }, 150);
+
+        audioStream!.on('data', (chunk: Buffer | Uint8Array) => {
+          if (isAborted()) {
+            finish(new Error('Client aborted request.'));
+            return;
+          }
+          gotFirstByte = true;
+          sentAny = true;
+          const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += part.byteLength;
+          if (total > MAX_FREE_AUDIO_BYTES) {
+            finish(new Error('Generated audio exceeded maximum size limit.'));
+            return;
+          }
+          chunks.push(part);
+          onChunk(part);
+        });
+
+        audioStream!.on('end', () => {
+          const combined = Buffer.concat(chunks);
+          if (combined.byteLength === 0) {
+            finish(new Error('No audio data received from free voice engine.'));
+          } else {
+            finish(null, combined);
+          }
+        });
+
+        audioStream!.on('error', (err: Error) => {
+          finish(err || new Error('Free voice stream error.'));
+        });
+      });
+    } catch (err) {
+      try {
+        tts.close();
+      } catch {
+        // Ignore
+      }
+      throw err instanceof Error ? err : new Error('Free voice stream error.');
+    } finally {
+      releaseFreeTtsSlot();
+    }
   };
 
   try {
-    return await runOnce(false);
+    return await runFreshAttempt();
   } catch (err) {
     if (isAborted() || sentAny) {
       throw err;
     }
-    // Retry once on a brand-new WebSocket if the warm socket closed before sending audio.
-    const retryBuf = await new Promise<Buffer>((resolve, reject) => {
-      setTimeout(() => {
-        if (isAborted()) {
-          reject(new Error('Client aborted request.'));
-          return;
-        }
-        const stale = freeTtsPool.get(edgeVoiceId);
-        if (stale) disposeEdgeClient(stale);
-        const client = getOrCreateEdgeClient(edgeVoiceId);
-        client.chain = client.chain
-          .catch(() => {})
-          .then(async () => {
-            await acquireFreeTtsSlot();
-            try {
-              await client.ready;
-              if (isAborted()) throw new Error('Client aborted request.');
-              const prosody = buildEdgeProsodyOptions(clampedPitch);
-              const { audioStream } = client.tts.toStream(safeText, prosody);
-              const combined = await new Promise<Buffer>((resStream, rejStream) => {
-                const chunks: Buffer[] = [];
-                let total = 0;
-                let settled = false;
-                const finish = (streamErr: Error | null, out?: Buffer) => {
-                  if (settled) return;
-                  settled = true;
-                  clearTimeout(timer);
-                  if (streamErr) rejStream(streamErr);
-                  else resStream(out ?? Buffer.alloc(0));
-                };
-                const timer = setTimeout(() => {
-                  try {
-                    audioStream.destroy();
-                  } catch {
-                    // Ignore
-                  }
-                  disposeEdgeClient(client);
-                  finish(new Error('Free voice narration timed out.'));
-                }, FREE_TTS_TIMEOUT_MS);
-                audioStream.on('data', (chunk: Buffer | Uint8Array) => {
-                  if (isAborted()) {
-                    try {
-                      audioStream.destroy();
-                    } catch {
-                      // Ignore
-                    }
-                    disposeEdgeClient(client);
-                    finish(new Error('Client aborted request.'));
-                    return;
-                  }
-                  const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                  total += part.byteLength;
-                  if (total > MAX_FREE_AUDIO_BYTES) {
-                    try {
-                      audioStream.destroy();
-                    } catch {
-                      // Ignore
-                    }
-                    disposeEdgeClient(client);
-                    finish(new Error('Generated audio exceeded maximum size limit.'));
-                    return;
-                  }
-                  chunks.push(part);
-                  wrappedOnChunk(part);
-                });
-                audioStream.on('end', () => {
-                  const full = Buffer.concat(chunks);
-                  if (full.byteLength === 0) {
-                    disposeEdgeClient(client);
-                    finish(new Error('No audio data received from free voice engine.'));
-                  } else {
-                    touchEdgeClientIdleTimer(client);
-                    finish(null, full);
-                  }
-                });
-                audioStream.on('error', (streamErr: Error) => {
-                  disposeEdgeClient(client);
-                  finish(streamErr || new Error('Free voice stream error.'));
-                });
-              });
-              resolve(combined);
-            } catch (retryErr) {
-              disposeEdgeClient(client);
-              reject(retryErr instanceof Error ? retryErr : new Error('Free voice stream error.'));
-            } finally {
-              releaseFreeTtsSlot();
-            }
-          });
-      }, 120);
-    });
-    return retryBuf;
+    // Single clean retry on a fresh socket if stalled before first audio byte
+    return await runFreshAttempt();
   }
 }
 
@@ -1748,6 +2910,185 @@ async function startServer() {
     }
   });
 
+  const sendAudioBufferWithRange = (req: Request, res: Response, buf: Buffer) => {
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    const range = req.headers.range;
+    if (range) {
+      const match = range.match(/bytes=(\d*)-(\d*)/);
+      if (match) {
+        const total = buf.byteLength;
+        const start = match[1] ? parseInt(match[1], 10) : 0;
+        const end = match[2] ? Math.min(total - 1, parseInt(match[2], 10)) : total - 1;
+        if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < total) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          res.end(buf.subarray(start, end + 1));
+          return;
+        }
+      }
+    }
+    res.setHeader('Content-Length', String(buf.byteLength));
+    res.end(buf);
+  };
+
+  // GET stream endpoints for Deepgram & ElevenLabs so backgrounded <audio> transitions can recover synchronously
+  app.get('/api/deepgram/stream', async (req: Request, res: Response) => {
+    const apiKey = getDeepgramKey();
+    if (!apiKey) {
+      res.status(503).json({ error: 'DEEPGRAM_API_KEY is not configured in server secrets.' });
+      return;
+    }
+    const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
+    const voiceId =
+      typeof req.query?.voiceId === 'string' && req.query.voiceId.trim()
+        ? req.query.voiceId.trim()
+        : 'aura-2-draco-en';
+    if (!text || text.length > MAX_TTS_CHARS || !DEEPGRAM_ALLOWED_IDS.has(voiceId)) {
+      res.status(400).json({ error: 'Invalid Deepgram stream request.' });
+      return;
+    }
+    const cacheKey = `dg|${voiceId}|${text}`;
+    const cached = getCachedFreeTts(cacheKey);
+    if (cached) {
+      sendAudioBufferWithRange(req, res, cached);
+      return;
+    }
+    const inFlight = freeTtsInFlight.get(cacheKey);
+    if (inFlight) {
+      try {
+        const buf = await inFlight;
+        sendAudioBufferWithRange(req, res, buf);
+        return;
+      } catch {
+        // Fall through
+      }
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25_000);
+    const work = fetch(
+      `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(voiceId)}&encoding=mp3`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${apiKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({ text }),
+        signal: controller.signal,
+      }
+    )
+      .then(async (upstream) => {
+        if (!upstream.ok) {
+          throw new Error(`Deepgram narration failed (HTTP ${upstream.status}).`);
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        setCachedFreeTts(cacheKey, buf);
+        return buf;
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        freeTtsInFlight.delete(cacheKey);
+      });
+    freeTtsInFlight.set(cacheKey, work);
+    try {
+      const audioBuf = await work;
+      sendAudioBufferWithRange(req, res, audioBuf);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Could not reach Deepgram.',
+      });
+    }
+  });
+
+  app.get('/api/elevenlabs/stream', async (req: Request, res: Response) => {
+    const apiKey = getElevenLabsKey();
+    if (!apiKey) {
+      res.status(503).json({ error: 'ELEVENLABS_API_KEY is not configured in server secrets.' });
+      return;
+    }
+    const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
+    const voiceId = typeof req.query?.voiceId === 'string' ? req.query.voiceId.trim() : '';
+    const rawModel =
+      typeof req.query?.modelId === 'string' ? req.query.modelId.trim() : 'eleven_flash_v2_5';
+    const modelId = ALLOWED_ELEVENLABS_MODELS.has(rawModel) ? rawModel : 'eleven_flash_v2_5';
+    if (!text || text.length > MAX_TTS_CHARS || !VOICE_ID_RE.test(voiceId)) {
+      res.status(400).json({ error: 'Invalid ElevenLabs stream request.' });
+      return;
+    }
+    const stability = clampNumber(req.query?.stability, 0, 1, 0.5);
+    const similarityBoost = clampNumber(req.query?.similarityBoost, 0, 1, 0.75);
+    const style = clampNumber(req.query?.style, 0, 1, 0.08);
+    const speed = clampNumber(req.query?.speed, 0.7, 1.2, 1.0);
+    const cacheKey = `el|${voiceId}|${modelId}|${speed}|${stability}|${similarityBoost}|${style}|${text}`;
+    const cached = getCachedFreeTts(cacheKey);
+    if (cached) {
+      sendAudioBufferWithRange(req, res, cached);
+      return;
+    }
+    const inFlight = freeTtsInFlight.get(cacheKey);
+    if (inFlight) {
+      try {
+        const buf = await inFlight;
+        sendAudioBufferWithRange(req, res, buf);
+        return;
+      } catch {
+        // Fall through
+      }
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25_000);
+    const work = fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
+        voiceId
+      )}?output_format=mp3_44100_128`,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({
+          text,
+          model_id: modelId,
+          voice_settings: {
+            stability,
+            similarity_boost: similarityBoost,
+            style,
+            use_speaker_boost: true,
+            speed,
+          },
+        }),
+        signal: controller.signal,
+      }
+    )
+      .then(async (upstream) => {
+        if (!upstream.ok) {
+          throw new Error(`ElevenLabs narration failed (HTTP ${upstream.status}).`);
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        setCachedFreeTts(cacheKey, buf);
+        return buf;
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        freeTtsInFlight.delete(cacheKey);
+      });
+    freeTtsInFlight.set(cacheKey, work);
+    try {
+      const audioBuf = await work;
+      sendAudioBufferWithRange(req, res, audioBuf);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Could not reach ElevenLabs.',
+      });
+    }
+  });
+
   // Low-latency chunked MP3 stream for direct <audio src="..."> playback inside user tap gesture
   app.get('/api/free-tts/stream', async (req: Request, res: Response) => {
     const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
@@ -1772,33 +3113,9 @@ async function startServer() {
     const effectivePitch = Math.abs(pitchPct) <= 2 ? 0 : pitchPct;
     const cacheKey = `${edgeVoiceId}|${effectivePitch}|${text}`;
 
-    const sendBufferWithRange = (buf: Buffer) => {
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=600');
-      const range = req.headers.range;
-      if (range) {
-        const match = range.match(/bytes=(\d*)-(\d*)/);
-        if (match) {
-          const total = buf.byteLength;
-          const start = match[1] ? parseInt(match[1], 10) : 0;
-          const end = match[2] ? Math.min(total - 1, parseInt(match[2], 10)) : total - 1;
-          if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < total) {
-            res.status(206);
-            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-            res.setHeader('Content-Length', String(end - start + 1));
-            res.end(buf.subarray(start, end + 1));
-            return;
-          }
-        }
-      }
-      res.setHeader('Content-Length', String(buf.byteLength));
-      res.end(buf);
-    };
-
     const cached = getCachedFreeTts(cacheKey);
     if (cached) {
-      sendBufferWithRange(cached);
+      sendAudioBufferWithRange(req, res, cached);
       return;
     }
 
@@ -1807,11 +3124,27 @@ async function startServer() {
     if (inFlight) {
       try {
         const buf = await inFlight;
-        sendBufferWithRange(buf);
+        sendAudioBufferWithRange(req, res, buf);
         return;
       } catch {
         // Fall through to fresh stream attempt
       }
+    }
+
+    // Safari / iOS sends `Range: bytes=0-1` probe on <audio> before playback.
+    // Fulfill exact 206 Partial Content via shared buffered synthesis so Safari caches it immediately for lock-screen play.
+    if (req.headers.range) {
+      try {
+        const audioBuf = await synthesizeFreeNeuralMp3(text, edgeVoiceId, pitchPct);
+        sendAudioBufferWithRange(req, res, audioBuf);
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Could not stream free voice audio right now.';
+        res.status(502).json({ error: message });
+      }
+      return;
     }
 
     let aborted = false;
@@ -1871,130 +3204,355 @@ async function startServer() {
     }
 
     try {
-      const result = await safeFetchPublicUrl(rawUrl);
+      const publicTarget = await assertPublicHttpUrl(rawUrl);
+      const safeTargetUrl = publicTarget.toString();
 
-      if (result.kind === 'pdf' || result.kind === 'epub' || result.kind === 'audio') {
-        const mime =
-          result.kind === 'pdf'
-            ? 'application/pdf'
-            : result.kind === 'epub'
-            ? 'application/epub+zip'
-            : result.contentType.startsWith('audio/')
-            ? result.contentType.split(';')[0]
-            : 'audio/mpeg';
-        res.setHeader('Content-Type', mime);
-        res.setHeader('X-Folio-Kind', result.kind);
-        res.setHeader('X-Folio-Filename', encodeURIComponent(result.fileName));
-        res.setHeader('X-Folio-Final-Url', encodeURIComponent(result.finalUrl));
-        res.setHeader('Cache-Control', 'no-store');
-        res.send(result.buffer);
+      // Tier 1: Native APIs / Clean Endpoints for major platforms (Wikipedia, Reddit, GitHub README, Hacker News)
+      const nativeResult = await tryExtractPlatformNative(publicTarget);
+      if (nativeResult && nativeResult.paragraphs.length > 0) {
+        const finalUrl = nativeResult.finalUrl || safeTargetUrl;
+        res.json({
+          kind: 'text',
+          url: finalUrl,
+          title: nativeResult.title || titleFromUrlSlug(finalUrl) || formatHostBrand(finalUrl),
+          author: nativeResult.author || formatHostBrand(finalUrl),
+          coverImage: nativeResult.coverImage || '',
+          paragraphs: nativeResult.paragraphs,
+        });
         return;
       }
 
-      const rawText = result.buffer.toString('utf-8');
-      const isFeed =
-        result.contentType.includes('rss+xml') ||
-        result.contentType.includes('atom+xml') ||
-        /<\?xml|<rss|<feed/i.test(rawText.slice(0, 500));
+      let directResult: Awaited<ReturnType<typeof safeFetchPublicUrl>> | null = null;
+      let directErr: (Error & { status?: number; finalUrl?: string }) | null = null;
 
-      if (isFeed) {
-        const feed = extractFromFeedXml(rawText, result.finalUrl);
-        if (feed) {
+      try {
+        directResult = await safeFetchPublicUrl(safeTargetUrl);
+      } catch (err) {
+        directErr = err as Error & { status?: number; finalUrl?: string };
+      }
+
+      if (directResult) {
+        if (
+          directResult.kind === 'pdf' ||
+          directResult.kind === 'epub' ||
+          directResult.kind === 'audio'
+        ) {
+          const mime =
+            directResult.kind === 'pdf'
+              ? 'application/pdf'
+              : directResult.kind === 'epub'
+              ? 'application/epub+zip'
+              : directResult.contentType.startsWith('audio/')
+              ? directResult.contentType.split(';')[0]
+              : 'audio/mpeg';
+          res.setHeader('Content-Type', mime);
+          res.setHeader('X-Folio-Kind', directResult.kind);
+          res.setHeader('X-Folio-Filename', encodeURIComponent(directResult.fileName));
+          res.setHeader('X-Folio-Final-Url', encodeURIComponent(directResult.finalUrl));
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(directResult.buffer);
+          return;
+        }
+
+        const rawText = directResult.buffer.toString('utf-8');
+        const isFeed =
+          directResult.contentType.includes('rss+xml') ||
+          directResult.contentType.includes('atom+xml') ||
+          /<\?xml|<rss|<feed/i.test(rawText.slice(0, 500));
+
+        if (isFeed) {
+          const feed = extractFromFeedXml(rawText, directResult.finalUrl);
+          if (feed) {
+            res.json({
+              kind: 'text',
+              url: directResult.finalUrl,
+              title: feed.title,
+              author: feed.author,
+              coverImage: feed.coverImage,
+              paragraphs: feed.paragraphs,
+            });
+            return;
+          }
+        }
+
+        const isHtml =
+          directResult.contentType.includes('text/html') ||
+          directResult.contentType.includes('application/xhtml') ||
+          /<html|<body|<article|<main|<p[\s>]/i.test(rawText.slice(0, 2000));
+
+        if (!isHtml) {
+          const isMarkdown =
+            directResult.contentType.includes('markdown') ||
+            /\.md$/i.test(directResult.fileName) ||
+            /^#{1,3}\s+\S/m.test(rawText.slice(0, 1500));
+          const paragraphs = isMarkdown
+            ? markdownToReadableParagraphs(rawText)
+            : rawText
+                .split(/\r?\n\s*\r?\n/)
+                .map((p) => p.replace(/\s+/g, ' ').trim())
+                .filter(Boolean);
+          const rawStem = directResult.fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+          const stemHint = isJunkPageTitle(rawStem) ? '' : rawStem;
+          const mdMeta = extractMarkdownTitleAndAuthor(rawText, stemHint);
+          const smartTitle =
+            (!isJunkPageTitle(mdMeta.title) ? mdMeta.title : '') ||
+            titleFromUrlSlug(directResult.finalUrl) ||
+            formatHostBrand(directResult.finalUrl);
           res.json({
             kind: 'text',
-            url: result.finalUrl,
-            title: feed.title,
-            author: feed.author,
-            coverImage: feed.coverImage,
-            paragraphs: feed.paragraphs,
+            url: directResult.finalUrl,
+            title: smartTitle,
+            author: mdMeta.author || formatHostBrand(directResult.finalUrl),
+            paragraphs,
+          });
+          return;
+        }
+
+        if (
+          directResult.finalUrl.includes('drive.google.com') &&
+          /Google Drive - Virus scan warning|uc-download-link/i.test(rawText)
+        ) {
+          res.status(422).json({
+            error:
+              'This Google Drive file is too large for automatic download. Download it to your device and upload it in the File tab.',
+          });
+          return;
+        }
+
+        let extracted: ExtractedLinkContent & { ampUrl?: string; rssUrl?: string } =
+          extractReadableTextFromHtml(rawText, directResult.finalUrl);
+        let wordCount = extracted.paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+        const botOrJsWall =
+          isBotChallengeOrJsWall(rawText, wordCount) ||
+          isBlockedOrGatePage(extracted.title, extracted.paragraphs.slice(0, 8).join(' '));
+
+        // Try AMP reader URL if thin
+        if (wordCount < 75 && extracted.ampUrl && extracted.ampUrl !== directResult.finalUrl) {
+          try {
+            const ampResult = await safeFetchPublicUrl(extracted.ampUrl);
+            if (ampResult.kind === 'text') {
+              const ampHtml = ampResult.buffer.toString('utf-8');
+              const ampExtracted = extractReadableTextFromHtml(ampHtml, ampResult.finalUrl);
+              const ampWords = ampExtracted.paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+              if (
+                ampWords > wordCount &&
+                !isBotChallengeOrJsWall(ampHtml, ampWords) &&
+                !isBlockedOrGatePage(ampExtracted.title, ampExtracted.paragraphs.slice(0, 8).join(' '))
+              ) {
+                extracted = ampExtracted;
+                wordCount = ampWords;
+              }
+            }
+          } catch {
+            // Keep original extraction
+          }
+        }
+
+        // If direct HTML succeeded cleanly and isn't a bot wall or thin JS shell, return immediately
+        if (!botOrJsWall && wordCount >= 85) {
+          res.json({
+            kind: 'text',
+            url: directResult.finalUrl,
+            title: extracted.title || titleFromUrlSlug(directResult.finalUrl) || formatHostBrand(directResult.finalUrl),
+            author: extracted.author || formatHostBrand(directResult.finalUrl),
+            coverImage: extracted.coverImage || '',
+            paragraphs: extracted.paragraphs,
+          });
+          return;
+        }
+
+        // Custom-domain Medium publication fallback when blocked or thin
+        const finalUrlObj = new URL(directResult.finalUrl);
+        if ((botOrJsWall || wordCount < 45) && looksLikeMediumArticleUrl(finalUrlObj)) {
+          const mediumFallback = await tryExtractMediumMirror(finalUrlObj);
+          if (mediumFallback) {
+            const resolved = mediumFallback.finalUrl || directResult.finalUrl;
+            res.json({
+              kind: 'text',
+              url: resolved,
+              title: mediumFallback.title || titleFromUrlSlug(resolved) || formatHostBrand(resolved),
+              author: mediumFallback.author || formatHostBrand(resolved),
+              coverImage: mediumFallback.coverImage || extracted.coverImage || '',
+              paragraphs: mediumFallback.paragraphs,
+            });
+            return;
+          }
+        }
+
+        // Tier 2: Headless JS Browser Renderer (Jina Reader) for SPAs, Notion, Substack, JS-rendered docs, bot walls
+        const jinaResult = await extractViaJinaReader(directResult.finalUrl);
+        if (jinaResult) {
+          const jinaWords = jinaResult.paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+          if (botOrJsWall || jinaWords > wordCount + 25) {
+            const resolved = jinaResult.finalUrl || directResult.finalUrl;
+            res.json({
+              kind: 'text',
+              url: resolved,
+              title: jinaResult.title || extracted.title || titleFromUrlSlug(resolved) || formatHostBrand(resolved),
+              author: jinaResult.author || extracted.author || formatHostBrand(resolved),
+              coverImage: extracted.coverImage || jinaResult.coverImage || '',
+              paragraphs: jinaResult.paragraphs,
+            });
+            return;
+          }
+        }
+
+        // Tier 3: Wayback Machine snapshot if page was blocked or empty
+        if (botOrJsWall || wordCount < 45) {
+          const archiveResult = await extractViaWaybackArchive(directResult.finalUrl);
+          if (archiveResult) {
+            res.json({
+              kind: 'text',
+              url: directResult.finalUrl,
+              title:
+                archiveResult.title ||
+                extracted.title ||
+                titleFromUrlSlug(directResult.finalUrl) ||
+                formatHostBrand(directResult.finalUrl),
+              author: archiveResult.author || extracted.author || formatHostBrand(directResult.finalUrl),
+              coverImage: archiveResult.coverImage || extracted.coverImage || '',
+              paragraphs: archiveResult.paragraphs,
+            });
+            return;
+          }
+        }
+
+        // Return thin direct extraction if it still had readable sentences (e.g. short poem/note)
+        if (!botOrJsWall && extracted.paragraphs.length > 0 && wordCount >= 12) {
+          res.json({
+            kind: 'text',
+            url: directResult.finalUrl,
+            title: extracted.title || titleFromUrlSlug(directResult.finalUrl) || formatHostBrand(directResult.finalUrl),
+            author: extracted.author || formatHostBrand(directResult.finalUrl),
+            coverImage: extracted.coverImage || '',
+            paragraphs: extracted.paragraphs,
+          });
+          return;
+        }
+
+        res.status(422).json({
+          blockedBySite: true,
+          error:
+            'This page requires sign-in or strict bot verification. Use the "Copy from Open Tab" bookmarklet or paste the page HTML below to read it anyway.',
+        });
+        return;
+      }
+
+      // Direct fetch threw (e.g. HTTP 401/403/406/429 or timeout): automatically try Medium Mirror (if Medium-shaped), Headless Reader, and Wayback Archive
+      const targetAfterRedirects = directErr?.finalUrl || safeTargetUrl;
+      const redirectedUrlObj = new URL(targetAfterRedirects);
+      if (looksLikeMediumArticleUrl(redirectedUrlObj)) {
+        const mediumFallback = await tryExtractMediumMirror(redirectedUrlObj);
+        if (mediumFallback) {
+          const resolved = mediumFallback.finalUrl || targetAfterRedirects;
+          res.json({
+            kind: 'text',
+            url: resolved,
+            title: mediumFallback.title || titleFromUrlSlug(resolved) || formatHostBrand(resolved),
+            author: mediumFallback.author || formatHostBrand(resolved),
+            coverImage: mediumFallback.coverImage || '',
+            paragraphs: mediumFallback.paragraphs,
           });
           return;
         }
       }
 
-      const isHtml =
-        result.contentType.includes('text/html') ||
-        result.contentType.includes('application/xhtml') ||
-        /<html|<body|<article|<main|<p[\s>]/i.test(rawText.slice(0, 2000));
-
-      if (!isHtml) {
-        const paragraphs = rawText
-          .split(/\r?\n\s*\r?\n/)
-          .map((p) => p.replace(/\s+/g, ' ').trim())
-          .filter(Boolean);
-        const urlObj = new URL(result.finalUrl);
-        const fallbackTitle =
-          result.fileName.replace(/\.[^.]+$/, '') || urlObj.hostname;
+      const jinaFallback = await extractViaJinaReader(targetAfterRedirects);
+      if (jinaFallback) {
+        const resolved = jinaFallback.finalUrl || targetAfterRedirects;
         res.json({
           kind: 'text',
-          url: result.finalUrl,
-          title: fallbackTitle,
-          author: urlObj.hostname,
-          paragraphs,
+          url: resolved,
+          title: jinaFallback.title || titleFromUrlSlug(resolved) || formatHostBrand(resolved),
+          author: jinaFallback.author || formatHostBrand(resolved),
+          coverImage: jinaFallback.coverImage || '',
+          paragraphs: jinaFallback.paragraphs,
         });
         return;
       }
 
-      // Check for Google Drive virus-scan confirmation page on large files
-      if (
-        result.finalUrl.includes('drive.google.com') &&
-        /Google Drive - Virus scan warning|uc-download-link/i.test(rawText)
-      ) {
+      const waybackFallback = await extractViaWaybackArchive(targetAfterRedirects);
+      if (waybackFallback) {
+        res.json({
+          kind: 'text',
+          url: targetAfterRedirects,
+          title:
+            waybackFallback.title ||
+            titleFromUrlSlug(targetAfterRedirects) ||
+            formatHostBrand(targetAfterRedirects),
+          author: waybackFallback.author || formatHostBrand(targetAfterRedirects),
+          coverImage: waybackFallback.coverImage || '',
+          paragraphs: waybackFallback.paragraphs,
+        });
+        return;
+      }
+
+      const errStatus = directErr?.status;
+      if (errStatus === 401 || errStatus === 403 || errStatus === 406 || errStatus === 429) {
         res.status(422).json({
+          blockedBySite: true,
           error:
-            'This Google Drive file is too large for automatic download. Download it to your device and upload it in the File tab.',
+            'This website blocks automated readers or requires you to be signed in. Use the "Copy from Open Tab" bookmarklet or paste the page source below to read it in Folio.',
         });
         return;
       }
 
-      let extracted = extractReadableTextFromHtml(rawText, result.finalUrl);
-
-      // Stage 3b: Try the page's AMP reader URL if the main page was a thin JS shell
-      const wordCount = extracted.paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
-      if (wordCount < 60 && extracted.ampUrl && extracted.ampUrl !== result.finalUrl) {
-        try {
-          const ampResult = await safeFetchPublicUrl(extracted.ampUrl);
-          if (ampResult.kind === 'text') {
-            const ampExtracted = extractReadableTextFromHtml(
-              ampResult.buffer.toString('utf-8'),
-              ampResult.finalUrl
-            );
-            const ampWords = ampExtracted.paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
-            if (ampWords > wordCount) {
-              extracted = ampExtracted;
-            }
-          }
-        } catch {
-          // Keep original extraction
-        }
-      }
-
-      const urlObj = new URL(result.finalUrl);
-      if (extracted.paragraphs.length === 0) {
-        res.status(422).json({
-          error:
-            'No readable text was found at that link. The page may require JavaScript rendering or sign-in.',
-        });
-        return;
-      }
-
-      res.json({
-        kind: 'text',
-        url: result.finalUrl,
-        title: extracted.title || urlObj.hostname,
-        author: extracted.author || urlObj.hostname,
-        coverImage: extracted.coverImage || '',
-        paragraphs: extracted.paragraphs,
-      });
+      throw directErr ?? new Error('Unable to load that link.');
     } catch (err) {
       const message =
         err instanceof Error && err.name === 'AbortError'
-          ? 'The website took too long to respond. Try pasting the text directly instead.'
+          ? 'The website took too long to respond. Try pasting the page content below instead.'
           : err instanceof Error
           ? err.message
           : 'Unable to load that link.';
       res.status(400).json({ error: message });
     }
+  });
+
+  // Extract clean readable article from raw HTML pasted by the user (logged-in/paywalled bypass)
+  app.post('/api/extract-html', express.json({ limit: '4mb' }), (req: Request, res: Response) => {
+    const html = typeof req.body?.html === 'string' ? req.body.html : '';
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!html.trim()) {
+      res.status(400).json({ error: 'Please paste HTML or webpage content first.' });
+      return;
+    }
+
+    let safeBase = 'https://imported.page/';
+    if (rawUrl) {
+      try {
+        const parsed = new URL(/^[a-z]+:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          safeBase = parsed.toString();
+        }
+      } catch {
+        // Use fallback base
+      }
+    }
+
+    const extracted = extractReadableTextFromHtml(html, safeBase);
+    if (extracted.paragraphs.length === 0) {
+      res.status(422).json({
+        error: 'No readable article text was found in that HTML snippet.',
+      });
+      return;
+    }
+
+    const urlObj = new URL(safeBase);
+    res.json({
+      kind: 'text',
+      url: rawUrl ? safeBase : '',
+      title:
+        extracted.title ||
+        (urlObj.hostname !== 'imported.page'
+          ? titleFromUrlSlug(safeBase) || formatHostBrand(safeBase)
+          : 'Web Page Reading'),
+      author:
+        extracted.author ||
+        (urlObj.hostname !== 'imported.page' ? formatHostBrand(safeBase) : 'Web Page'),
+      coverImage: extracted.coverImage || '',
+      paragraphs: extracted.paragraphs,
+    });
   });
 
   // SSRF-safe cover image proxy fallback for hotlink-protected OG/article images

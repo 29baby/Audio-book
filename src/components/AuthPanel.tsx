@@ -159,7 +159,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-8 sm:py-12">
-      <div className="folio-card overflow-hidden rounded-2xl bg-white dark:bg-[#1c201d] grid grid-cols-1 md:grid-cols-[0.9fr_1.1fr] items-stretch">
+      <div className="folio-card overflow-hidden rounded-2xl bg-[#fcfbf8] dark:bg-[#1c201d] grid grid-cols-1 md:grid-cols-[0.9fr_1.1fr] items-stretch">
         {/* Left editorial abstract panel (pink & dark green theme) */}
         <div
           className="relative hidden md:flex flex-col justify-between p-8 text-white overflow-hidden"
@@ -194,14 +194,14 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
         {/* Right authentication form */}
         <div className="p-6 sm:p-8 flex flex-col justify-center space-y-6">
           <div>
-            <h1 className="font-display text-3xl font-semibold tracking-tight text-[#1f2421] dark:text-[#eae7e0]">
+            <h1 className="font-display text-3xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0]">
               {mode === 'signin'
                 ? 'Sign in'
                 : mode === 'signup'
                 ? 'Create account'
                 : 'Reset password'}
             </h1>
-            <p className="mt-1.5 text-sm font-medium text-[#5e655f] dark:text-[#a4aba5]">
+            <p className="mt-1.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
               {mode === 'signin'
                 ? 'Access your saved profile and reading preferences.'
                 : mode === 'signup'
@@ -217,7 +217,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   type="button"
                   disabled={isLoading}
                   onClick={handleGoogleSignIn}
-                  className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2.5 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-[#1f2421] hover:bg-[#f6f4ef] disabled:opacity-60 dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer whitespace-nowrap"
+                  className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2.5 rounded-lg bg-[#f1ede4] px-4 py-2 text-sm font-semibold text-[#121614] hover:bg-[#e6e0d3] disabled:opacity-60 dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530] cursor-pointer whitespace-nowrap"
                 >
                   {activeProvider === 'google' ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -248,7 +248,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   type="button"
                   disabled={isLoading}
                   onClick={handleAppleSignIn}
-                  className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2.5 rounded-lg border-transparent bg-[#1f2421] px-4 py-2 text-sm font-semibold text-[#f6f4ef] hover:bg-[#141715] disabled:opacity-60 dark:bg-[#eae7e0] dark:text-[#141715] dark:hover:bg-[#ded9d0] cursor-pointer whitespace-nowrap"
+                  className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2.5 rounded-lg border-transparent bg-[#121614] px-4 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#090c0a] disabled:opacity-60 dark:bg-[#eae7e0] dark:text-[#141715] dark:hover:bg-[#ded9d0] cursor-pointer whitespace-nowrap"
                 >
                   {activeProvider === 'apple' ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -261,10 +261,10 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                 </button>
               </div>
 
-              <div className="flex items-center gap-3 text-xs font-medium text-[#767c76] dark:text-[#8d968f]">
-                <div className="h-[1px] flex-1 bg-[#e0dbd1] dark:bg-[#2c322e]" />
+              <div className="flex items-center gap-3 text-xs font-medium text-[#49524b] dark:text-[#8d968f]">
+                <div className="h-[1px] flex-1 bg-[#cfc9bb] dark:bg-[#2c322e]" />
                 <span>or with email</span>
-                <div className="h-[1px] flex-1 bg-[#e0dbd1] dark:bg-[#2c322e]" />
+                <div className="h-[1px] flex-1 bg-[#cfc9bb] dark:bg-[#2c322e]" />
               </div>
             </>
           )}
@@ -272,7 +272,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
           <form onSubmit={handleEmailSubmit} className="space-y-4">
             {mode === 'signup' && (
               <label className="block">
-                <span className="text-xs font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+                <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
                   Full Name
                 </span>
                 <input
@@ -282,13 +282,13 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Ada Lovelace"
-                  className="mt-1 w-full rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-3.5 py-2.5 text-sm font-medium text-[#1f2421] placeholder:text-[#767c76] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                  className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                 />
               </label>
             )}
 
             <label className="block">
-              <span className="text-xs font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+              <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
                 Email Address
               </span>
               <input
@@ -298,14 +298,14 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="mt-1 w-full rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-3.5 py-2.5 text-sm font-medium text-[#1f2421] placeholder:text-[#767c76] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
               />
             </label>
 
             {mode !== 'forgot' && (
               <label className="block">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+                  <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
                     Password
                   </span>
                   {mode === 'signin' && (
@@ -316,7 +316,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                         setError(null);
                         setNotice(null);
                       }}
-                      className="text-xs font-semibold text-[#254636] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                      className="text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                     >
                       Forgot password?
                     </button>
@@ -329,13 +329,13 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter password'}
-                    className="w-full rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] py-2.5 pr-11 pl-3.5 text-sm font-medium text-[#1f2421] placeholder:text-[#767c76] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                    className="w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] py-2.5 pr-11 pl-3.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                   />
                   <button
                     type="button"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1.5 text-[#5e655f] hover:text-[#1f2421] dark:text-[#a4aba5] dark:hover:text-[#eae7e0] cursor-pointer"
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1.5 text-[#49524b] hover:text-[#121614] dark:text-[#a4aba5] dark:hover:text-[#eae7e0] cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
@@ -345,7 +345,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
 
             {mode === 'signup' && (
               <label className="block">
-                <span className="text-xs font-semibold text-[#1f2421] dark:text-[#eae7e0]">
+                <span className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
                   Confirm Password
                 </span>
                 <input
@@ -354,7 +354,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter password"
-                  className="mt-1 w-full rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] px-3.5 py-2.5 text-sm font-medium text-[#1f2421] placeholder:text-[#767c76] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
+                  className="mt-1 w-full rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#8d968f]"
                 />
               </label>
             )}
@@ -362,7 +362,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             {error && (
               <p
                 role="alert"
-                className="rounded-lg border border-[#e4c5c5] bg-[#f9eded] px-3.5 py-2.5 text-xs font-semibold text-[#9b3a3a] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
+                className="rounded-lg border border-[#c98e8e] bg-[#f9eded] px-3.5 py-2.5 text-xs font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
               >
                 {error}
               </p>
@@ -371,7 +371,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             {notice && (
               <p
                 role="status"
-                className="rounded-lg border border-[#c7d6ca] bg-[#e8eee9] px-3.5 py-2.5 text-xs font-semibold text-[#254636] dark:border-[#354b3d] dark:bg-[#1f2b24] dark:text-[#b8cfc0]"
+                className="rounded-lg border border-[#8fae9a] bg-[#dce8df] px-3.5 py-2.5 text-xs font-semibold text-[#163626] dark:border-[#354b3d] dark:bg-[#1f2b24] dark:text-[#b8cfc0]"
               >
                 {notice}
               </p>
@@ -380,7 +380,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             <button
               type="submit"
               disabled={isLoading}
-              className="folio-btn inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border-transparent bg-[#254636] px-5 py-2.5 text-sm font-semibold text-[#f6f4ef] hover:bg-[#1b3529] disabled:opacity-60 dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+              className="folio-btn inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border-transparent bg-[#1a3b2b] px-5 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
             >
               {activeProvider === 'email' ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -395,7 +395,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             </button>
           </form>
 
-          <div className="text-center text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
+          <div className="text-center text-xs font-medium text-[#49524b] dark:text-[#a4aba5]">
             {mode === 'signin' && (
               <>
                 New to Folio?{' '}
@@ -406,7 +406,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                     setError(null);
                     setNotice(null);
                   }}
-                  className="font-semibold text-[#254636] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                  className="font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                 >
                   Create an account
                 </button>
@@ -422,7 +422,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                     setError(null);
                     setNotice(null);
                   }}
-                  className="font-semibold text-[#254636] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                  className="font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                 >
                   Sign in
                 </button>
@@ -436,7 +436,7 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
                   setError(null);
                   setNotice(null);
                 }}
-                className="font-semibold text-[#254636] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                className="font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
               >
                 Back to sign in
               </button>

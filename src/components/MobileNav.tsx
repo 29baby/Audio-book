@@ -18,7 +18,7 @@ export function MobileNav({ activeView, onNavigate }: MobileNavProps) {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="fixed right-0 bottom-0 left-0 z-40 grid h-16 grid-cols-5 border-t border-[#e0dbd1] bg-[#f6f4ef]/95 backdrop-blur-sm md:hidden dark:border-[#2c322e] dark:bg-[#141715]/95"
+      className="fixed right-0 bottom-0 left-0 z-40 grid h-16 grid-cols-5 border-t border-[#bfb8a8] bg-[#f8f6f1]/95 backdrop-blur-sm md:hidden dark:border-[#2c322e] dark:bg-[#141715]/95"
     >
       {ITEMS.map(({ id, label, icon: Icon }) => {
         const isActive = activeView === id;
@@ -29,8 +29,8 @@ export function MobileNav({ activeView, onNavigate }: MobileNavProps) {
             onClick={() => onNavigate(id)}
             className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
               isActive
-                ? 'bg-[#e8eee9] text-[#254636] font-semibold dark:bg-[#1f2b24] dark:text-[#b8cfc0]'
-                : 'text-[#666d67] dark:text-[#969e97]'
+                ? 'bg-[#dce8df] text-[#163626] font-semibold dark:bg-[#1f2b24] dark:text-[#b8cfc0]'
+                : 'text-[#4c544e] dark:text-[#969e97]'
             }`}
           >
             <Icon className="h-5 w-5" strokeWidth={isActive ? 2.25 : 1.75} />

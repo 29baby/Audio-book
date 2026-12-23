@@ -28,6 +28,7 @@ import type {
   Audiobook,
   BookProgress,
   Bookmark,
+  CreateBookmarkInput,
   DeepgramVoice,
   ElevenLabsVoice,
   SleepTimerOption,
@@ -421,24 +422,53 @@ export default function App() {
   );
 
   const handleAddBookmark = useCallback(
-    (note: string) => {
+    (input: string | CreateBookmarkInput = '') => {
       if (!activeBook) return;
+      const payload: CreateBookmarkInput =
+        typeof input === 'string' ? { note: input } : input;
+
+      const targetChapterIdx =
+        typeof payload.chapterIndex === 'number'
+          ? payload.chapterIndex
+          : engine.chapterIndex;
+      const totalChapters =
+        engine.effectiveChapters.length > 0
+          ? engine.effectiveChapters.length
+          : activeBook.chapters.length;
       const chapter =
-        engine.effectiveChapters[engine.chapterIndex] ?? activeBook.chapters[0];
-      const excerpt =
+        engine.effectiveChapters[targetChapterIdx] ??
+        activeBook.chapters[targetChapterIdx] ??
+        activeBook.chapters[0];
+      const defaultExcerpt =
         activeBook.sourceType === 'tts'
           ? engine.chapterSentences[engine.sentenceIndex]?.text ?? ''
           : '';
+      const excerpt =
+        payload.excerpt !== undefined ? payload.excerpt.trim() : defaultExcerpt;
+
       const bm: Bookmark = {
         id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         bookId: activeBook.id,
-        chapterIndex: engine.chapterIndex,
+        bookTitle: activeBook.title,
+        bookAuthor: activeBook.author,
+        chapterIndex: targetChapterIdx,
+        chapterNumber: chapter?.number ?? targetChapterIdx + 1,
+        totalChapters,
         chapterTitle: chapter?.title ?? activeBook.title,
         sentenceIndex:
-          activeBook.sourceType === 'tts' ? engine.sentenceIndex : undefined,
-        timeSeconds: engine.currentTime,
+          payload.sentenceIndex !== undefined
+            ? payload.sentenceIndex
+            : activeBook.sourceType === 'tts'
+            ? engine.sentenceIndex
+            : undefined,
+        endSentenceIndex: payload.endSentenceIndex,
+        timeSeconds:
+          payload.timeSeconds !== undefined
+            ? payload.timeSeconds
+            : engine.currentTime,
+        endTimeSeconds: payload.endTimeSeconds,
         excerpt,
-        note,
+        note: payload.note.trim(),
         createdAt: Date.now(),
       };
       setState((prev) => ({ ...prev, bookmarks: [bm, ...prev.bookmarks] }));
@@ -646,8 +676,14 @@ export default function App() {
         state.preferences.elevenLabsVoiceId
       ? `${state.preferences.elevenLabsVoiceName || 'Narrator'} · ElevenLabs`
       : `${activeProfile.name} · ${activeProfile.accent}`;
-  const currentChapterTitle =
-    engine.effectiveChapters[engine.chapterIndex]?.title ?? activeBook?.title ?? '';
+  const currentChapterObj =
+    engine.effectiveChapters[engine.chapterIndex] ?? activeBook?.chapters[0];
+  const currentChapterTitle = currentChapterObj?.title ?? activeBook?.title ?? '';
+  const currentChapterNumber = currentChapterObj?.number ?? engine.chapterIndex + 1;
+  const totalChaptersCount =
+    engine.effectiveChapters.length > 0
+      ? engine.effectiveChapters.length
+      : activeBook?.chapters.length ?? 1;
   const activeBookBookmarks = useMemo(() => {
     if (!activeBook) return [];
     return state.bookmarks
@@ -663,7 +699,7 @@ export default function App() {
     : 'Sign In';
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#f6f4ef] text-[#1f2421] dark:bg-[#141715] dark:text-[#eae7e0]">
+    <div className="flex min-h-screen flex-col bg-[#ebe7de] text-[#121614] dark:bg-[#141715] dark:text-[#eae7e0]">
       <audio
         ref={engine.audioRef}
         preload="auto"
@@ -671,6 +707,8 @@ export default function App() {
         aria-hidden="true"
         onLoadedMetadata={engine.onAudioLoadedMetadata}
         onTimeUpdate={engine.onAudioTimeUpdate}
+        onPlay={engine.onAudioPlay}
+        onPause={engine.onAudioPause}
         onPlaying={engine.onAudioPlaying}
         onWaiting={engine.onAudioWaiting}
         onEnded={engine.onAudioEnded}
@@ -755,6 +793,7 @@ export default function App() {
             onAddBookmark={handleAddBookmark}
             onJumpToBookmark={handleJumpToBookmark}
             onDeleteBookmark={handleDeleteBookmark}
+            onNotice={showToast}
           />
         )}
 
@@ -787,6 +826,7 @@ export default function App() {
             onJumpToBookmark={handleJumpToBookmark}
             onUpdateBookmarkNote={handleUpdateBookmarkNote}
             onDeleteBookmark={handleDeleteBookmark}
+            onNotice={showToast}
           />
         )}
 
@@ -812,14 +852,23 @@ export default function App() {
       </main>
 
       <footer
-        className={`hidden md:block border-t border-[#e0dbd1] py-5 text-xs font-medium text-[#5e655f] dark:border-[#2c322e] dark:text-[#8f9790] ${
+        className={`hidden md:block border-t border-[#c7c0b2] py-5 text-xs font-medium text-[#49524b] dark:border-[#2c322e] dark:text-[#8f9790] ${
           showMiniPlayer ? 'mb-16' : ''
         }`}
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between px-8">
-          <span className="font-display text-sm font-semibold text-[#1f2421] dark:text-[#eae7e0]">
-            Folio
-          </span>
+          <div className="flex items-center gap-2">
+            <div className="h-6 w-6 overflow-hidden rounded-full flex items-center justify-center">
+              <img
+                src="/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png"
+                alt="Folio logo"
+                className="h-full w-full object-cover scale-[2.4]"
+              />
+            </div>
+            <span className="font-display text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+              Folio
+            </span>
+          </div>
           <span>Only your imported books. Everything stays privately in this browser.</span>
         </div>
       </footer>
@@ -827,6 +876,8 @@ export default function App() {
       {showMiniPlayer && activeBook && (
         <MiniPlayer
           book={activeBook}
+          chapterNumber={currentChapterNumber}
+          totalChapters={totalChaptersCount}
           chapterTitle={currentChapterTitle}
           isPlaying={engine.isPlaying}
           isBuffering={engine.isBuffering}
@@ -855,7 +906,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="folio-card-sm fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-[#254636] px-4 py-2 text-xs font-semibold text-[#f6f4ef] dark:bg-[#b8cfc0] dark:text-[#141f19] whitespace-nowrap"
+          className="folio-card-sm fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-2 text-xs font-semibold text-[#fcfbf8] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] whitespace-nowrap"
         >
           {toast}
         </div>

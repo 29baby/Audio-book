@@ -25,7 +25,108 @@ export interface ParsedDocument {
 
 const TARGET_WORDS_PER_CHAPTER = 2600;
 const CHAPTER_HEADING_RE =
-  /^(?:chapter|part|book|section|act)\s+(?:\d+|[ivxlcdm]+)\b.{0,80}$|^#{1,3}\s+.{1,90}$/i;
+  /^(?:chapter|ch\.?|part|book|section|act)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b.{0,80}$|^(?:prologue|epilogue|introduction|preface|foreword|afterword|conclusion|appendix(?:\s+[a-z0-9]+)?)\b.{0,60}$|^#{1,3}\s+.{1,90}$|^(?:[ivxlcdm]+|\d{1,2})\.\s+[A-Z][\w\s,'’"-]{2,70}$/i;
+
+const JUNK_DOC_TITLE_RE =
+  /^(?:untitled|document\s*\d*|microsoft\s+word(?:\s*-\s*.*)?|powerpoint\s+presentation|slide\s*\d*|unknown|adobe\s+.*|pages\s+document|google\s+docs?)$/i;
+
+const JUNK_DOC_AUTHOR_RE =
+  /^(?:unknown|owner|admin|administrator|user|default|microsoft|adobe|latex|calibre|google|author)$/i;
+
+function isJunkDocTitle(title: string): boolean {
+  const t = title.replace(/\s+/g, ' ').trim();
+  if (!t || t.length < 2) return true;
+  if (JUNK_DOC_TITLE_RE.test(t)) return true;
+  if (/^\d{6,}$/.test(t)) return true;
+  return false;
+}
+
+function isJunkDocAuthor(author: string): boolean {
+  const a = author.replace(/\s+/g, ' ').trim();
+  if (!a || a.length < 2) return true;
+  return JUNK_DOC_AUTHOR_RE.test(a);
+}
+
+function inferTitleAndAuthorFromText(
+  rawText: string,
+  paragraphs: string[],
+  titleHint: string,
+  authorHint: string
+): { title: string; author: string; consumedHeadLines: number } {
+  let detectedTitle = '';
+  let detectedAuthor = '';
+  let consumedHeadLines = 0;
+
+  const lines = rawText
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trim());
+
+  // 1. YAML frontmatter check
+  let bodyStartLine = 0;
+  if (lines[0] === '---') {
+    for (let i = 1; i < Math.min(lines.length, 30); i++) {
+      if (lines[i] === '---') {
+        bodyStartLine = i + 1;
+        break;
+      }
+      const tm = lines[i].match(/^title\s*:\s*(.+)$/i);
+      if (tm) detectedTitle = tm[1].replace(/^["']|["']$/g, '').trim();
+      const am = lines[i].match(/^author\s*:\s*(.+)$/i);
+      if (am) detectedAuthor = am[1].replace(/^["']|["']$/g, '').trim();
+    }
+  }
+
+  // 2. Opening heading / byline lines in text or first 6 paragraphs
+  const probeLines =
+    lines.slice(bodyStartLine, bodyStartLine + 12).filter(Boolean).length >= 2
+      ? lines.slice(bodyStartLine, bodyStartLine + 10).filter(Boolean)
+      : paragraphs.slice(0, 6);
+
+  for (let i = 0; i < Math.min(probeLines.length, 5); i++) {
+    const line = normalizeSpeechText(probeLines[i].replace(/^#{1,3}\s+/, ''));
+    if (!line) continue;
+
+    const byMatch = line.match(/^(?:by|written\s+by|author\s*:)\s+(.{2,75})$/i);
+    if (byMatch && !detectedAuthor) {
+      const candidate = byMatch[1].trim();
+      if (!isJunkDocAuthor(candidate)) {
+        detectedAuthor = candidate;
+        continue;
+      }
+    }
+
+    const rawIsMarkdownHeading = /^#{1,2}\s+/.test(probeLines[i]);
+    const looksLikeStandaloneTitle =
+      line.length >= 4 &&
+      line.length <= 115 &&
+      line.split(/\s+/).length <= 16 &&
+      !/[.!?,;]$/.test(line) &&
+      !CHAPTER_HEADING_RE.test(probeLines[i]) &&
+      !/^https?:\/\//i.test(line);
+
+    if (!detectedTitle && (rawIsMarkdownHeading || (i === 0 && looksLikeStandaloneTitle))) {
+      if (!isJunkDocTitle(line)) {
+        detectedTitle = line;
+        if (i === 0 && paragraphs[0] && normalizeSpeechText(paragraphs[0]) === line && paragraphs.length > 1) {
+          consumedHeadLines = 1;
+        }
+      }
+    }
+  }
+
+  const finalTitle =
+    titleHint.trim() ||
+    detectedTitle ||
+    'Untitled Reading';
+  const finalAuthor =
+    authorHint.trim() ||
+    detectedAuthor ||
+    'Personal Text';
+
+  return { title: finalTitle, author: finalAuthor, consumedHeadLines };
+}
 
 function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
@@ -61,7 +162,7 @@ function finalizeChapters(
     return {
       id: `${idPrefix}-ch-${idx + 1}`,
       number: idx + 1,
-      title: sec.title || `Section ${idx + 1}`,
+      title: sec.title || `Chapter ${idx + 1}`,
       durationSeconds,
       paragraphs: sec.paragraphs,
     };
@@ -76,7 +177,7 @@ function finalizeChapters(
  */
 export function segmentParagraphsIntoChapters(
   paragraphs: string[],
-  defaultTitlePrefix = 'Part'
+  defaultTitlePrefix = 'Chapter'
 ): { title: string; paragraphs: string[] }[] {
   const sections: { title: string; paragraphs: string[] }[] = [];
   let currentTitle = `${defaultTitlePrefix} 1`;
@@ -96,7 +197,7 @@ export function segmentParagraphsIntoChapters(
     if (!p) continue;
 
     if (p.length <= 100 && CHAPTER_HEADING_RE.test(p)) {
-      if (currentWords > 120) {
+      if (currentWords > 90) {
         flush();
       }
       currentTitle = p.replace(/^#{1,3}\s+/, '').trim();
@@ -299,8 +400,11 @@ export async function parseEpubBuffer(
     const wordTotal = paragraphs.reduce((s, p) => s + countWords(p), 0);
     if (wordTotal < 12) continue; // Skip blank title/cover pages
 
+    const cleanHeading =
+      heading && heading.toLowerCase() !== title.toLowerCase() ? heading : '';
+
     rawSections.push({
-      title: heading || `Chapter ${rawSections.length + 1}`,
+      title: cleanHeading || `Chapter ${rawSections.length + 1}`,
       paragraphs,
     });
   }
@@ -452,15 +556,24 @@ export async function parsePdfBuffer(
     }
   }
 
-  const rawSections = segmentParagraphsIntoChapters(paragraphs, 'Part');
+  const rawSections = segmentParagraphsIntoChapters(paragraphs, 'Chapter');
   const { chapters, totalDurationSeconds, totalWords } = finalizeChapters(
     idPrefix,
     rawSections
   );
 
+  const validMetaTitle = !isJunkDocTitle(metaTitle) ? normalizeSpeechText(metaTitle) : '';
+  const validMetaAuthor = !isJunkDocAuthor(metaAuthor) ? normalizeSpeechText(metaAuthor) : '';
+  const inferred = inferTitleAndAuthorFromText(
+    '',
+    paragraphs,
+    validMetaTitle || extractTitleFromFilename(fileName),
+    validMetaAuthor || 'PDF Document'
+  );
+
   return {
-    title: metaTitle || extractTitleFromFilename(fileName),
-    author: metaAuthor || 'PDF Document',
+    title: validMetaTitle || inferred.title || extractTitleFromFilename(fileName),
+    author: validMetaAuthor || (inferred.author !== 'PDF Document' ? inferred.author : 'PDF Document'),
     description: `Imported PDF (${pdf.numPages} pages, ${totalWords.toLocaleString()} words). Stored privately in your browser.`,
     chapters,
     totalDurationSeconds,
@@ -481,26 +594,41 @@ export function parsePlainText(
     throw new Error('Please provide some text to read aloud.');
   }
 
-  const paragraphs = normalized
+  // Strip YAML frontmatter block from spoken body
+  const bodyWithoutYaml = normalized.replace(/^---\n[\s\S]{1,1200}?\n---\n*/, '');
+
+  const paragraphs = bodyWithoutYaml
     .split(/\n{2,}/)
-    .map((p) => normalizeSpeechText(p))
+    .map((p) => normalizeSpeechText(p.replace(/^#{1,4}\s+/, '')))
     .filter(Boolean);
 
   // If the pasted text had single newlines instead of blank lines, merge/split cleanly
   const effectiveParagraphs =
-    paragraphs.length === 1 && normalized.includes('\n') && paragraphs[0].length > 900
-      ? mergeBrokenParagraphs(normalized.split('\n'))
+    paragraphs.length === 1 && bodyWithoutYaml.includes('\n') && paragraphs[0].length > 900
+      ? mergeBrokenParagraphs(bodyWithoutYaml.split('\n'))
       : paragraphs;
 
-  const rawSections = segmentParagraphsIntoChapters(effectiveParagraphs, 'Part');
+  const inferred = inferTitleAndAuthorFromText(
+    normalized,
+    effectiveParagraphs,
+    title,
+    author
+  );
+
+  const rawSections = segmentParagraphsIntoChapters(effectiveParagraphs, 'Chapter');
+  // If single-section document and first chapter still says "Chapter 1", give it the inferred title
+  if (rawSections.length === 1 && rawSections[0].title === 'Chapter 1' && inferred.title !== 'Untitled Reading') {
+    rawSections[0].title = inferred.title;
+  }
+
   const { chapters, totalDurationSeconds, totalWords } = finalizeChapters(
     idPrefix,
     rawSections
   );
 
   return {
-    title: title.trim() || 'Untitled Reading',
-    author: author.trim() || 'Personal Text',
+    title: inferred.title,
+    author: inferred.author,
     description: `${sourceNote} (${totalWords.toLocaleString()} words, ${chapters.length} ${
       chapters.length === 1 ? 'chapter' : 'chapters'
     }).`,
@@ -551,10 +679,15 @@ export async function parseDocumentFromUrl(
   });
 
   if (!res.ok) {
-    const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(
+    const errBody = (await res.json().catch(() => null)) as {
+      error?: string;
+      blockedBySite?: boolean;
+    } | null;
+    const err = new Error(
       errBody?.error || `Could not read content from that link (HTTP ${res.status}).`
-    );
+    ) as Error & { blockedBySite?: boolean };
+    if (errBody?.blockedBySite) err.blockedBySite = true;
+    throw err;
   }
 
   const kind = res.headers.get('X-Folio-Kind');
@@ -608,7 +741,11 @@ export async function parseDocumentFromUrl(
     throw new Error('No readable text was found at that link.');
   }
 
+  const resolvedTitle = payload.title?.trim() || 'Linked Article';
   const rawSections = segmentParagraphsIntoChapters(payload.paragraphs, 'Section');
+  if (rawSections.length === 1 && rawSections[0].title === 'Section 1') {
+    rawSections[0].title = resolvedTitle;
+  }
   const { chapters, totalDurationSeconds, totalWords } = finalizeChapters(
     idPrefix,
     rawSections
@@ -618,8 +755,8 @@ export async function parseDocumentFromUrl(
     kind: 'document',
     sourceFormat: 'link',
     doc: {
-      title: payload.title?.trim() || 'Linked Article',
-      author: payload.author?.trim() || 'Web Link',
+      title: resolvedTitle,
+      author: payload.author?.trim() || 'Web Article',
       description: `Imported from link (${totalWords.toLocaleString()} words, ${chapters.length} ${
         chapters.length === 1 ? 'section' : 'sections'
       }).`,
@@ -630,4 +767,113 @@ export async function parseDocumentFromUrl(
       coverUrl: payload.coverImage?.trim() || undefined,
     },
   };
+}
+
+/**
+ * Bookmarklet that users can drag to their bookmarks bar once and click on ANY open tab
+ * (even logged-in, intranet, or paywalled articles) to copy clean readable JSON for Folio.
+ */
+export const FOLIO_BOOKMARKLET_CODE =
+  "javascript:(function(){try{var d=document,m=function(s){var e=d.querySelector(s);return e?e.getAttribute('content')||'':''},r=d.querySelector('article,main,[role=\"main\"]')||d.body,c=r.cloneNode(true);c.querySelectorAll('script,style,nav,header,footer,aside,form,noscript,svg').forEach(function(n){n.remove()});var p=[];c.querySelectorAll('h1,h2,h3,p,blockquote,li').forEach(function(el){if(el.tagName!=='P'&&el.querySelector('p'))return;var t=(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim();if(t.length>15)p.push(t)});if(!p.length){p=(c.innerText||'').split(/\\n{2,}/).map(function(s){return s.replace(/\\s+/g,' ').trim()}).filter(function(s){return s.length>15})}var out='FOLIO_CLIP:'+JSON.stringify({v:1,title:m('meta[property=\"og:title\"]')||d.title||location.hostname,author:m('meta[name=\"author\"]')||m('meta[property=\"article:author\"]')||location.hostname,url:location.href,coverImage:m('meta[property=\"og:image:secure_url\"]')||m('meta[property=\"og:image\"]')||m('meta[name=\"twitter:image\"]')||'',paragraphs:p.slice(0,800)});var done=function(){var b=d.createElement('div');b.textContent='Copied page for Folio ('+p.length+' sections). Switch to Folio and tap Paste Clipboard.';b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#254636;color:#f6f4ef;padding:12px 16px;border-radius:10px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28)';d.body.appendChild(b);setTimeout(function(){b.remove()},4500)};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(out).then(done).catch(function(){var ta=d.createElement('textarea');ta.value=out;d.body.appendChild(ta);ta.select();d.execCommand('copy');ta.remove();done()})}else{var ta=d.createElement('textarea');ta.value=out;d.body.appendChild(ta);ta.select();d.execCommand('copy');ta.remove();done()}}catch(e){console.error(e)}})();";
+
+export async function parseSmartPageInput(
+  rawInput: string,
+  baseUrl: string,
+  titleHint: string,
+  authorHint: string,
+  idPrefix: string,
+  onProgress?: (label: string) => void
+): Promise<ParsedDocument> {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error('Please paste article text, HTML source, or a Folio browser clip.');
+  }
+
+  if (trimmed.startsWith('FOLIO_CLIP:')) {
+    onProgress?.('Reading Folio browser clip...');
+    let parsed: {
+      title?: string;
+      author?: string;
+      url?: string;
+      coverImage?: string;
+      paragraphs?: string[];
+    };
+    try {
+      parsed = JSON.parse(trimmed.slice('FOLIO_CLIP:'.length));
+    } catch {
+      throw new Error('That Folio browser clip appears incomplete. Try running the bookmarklet again.');
+    }
+    const paras = Array.isArray(parsed.paragraphs)
+      ? parsed.paragraphs.map((p) => normalizeSpeechText(String(p))).filter(Boolean)
+      : [];
+    if (paras.length === 0) {
+      throw new Error('No readable text was found inside that browser clip.');
+    }
+    const rawSections = segmentParagraphsIntoChapters(paras, 'Section');
+    const { chapters, totalDurationSeconds, totalWords } = finalizeChapters(
+      idPrefix,
+      rawSections
+    );
+    return {
+      title: titleHint.trim() || parsed.title?.trim() || 'Captured Page',
+      author: authorHint.trim() || parsed.author?.trim() || 'Web Tab',
+      description: `Captured from open browser tab (${totalWords.toLocaleString()} words, ${chapters.length} ${
+        chapters.length === 1 ? 'section' : 'sections'
+      }).`,
+      chapters,
+      totalDurationSeconds,
+      totalWords,
+      sourceUrl: parsed.url?.trim() || baseUrl || undefined,
+      coverUrl: parsed.coverImage?.trim() || undefined,
+    };
+  }
+
+  if (/<!doctype\s+html|<html[\s>]|<article[\s>]|<body[\s>]|<main[\s>]/i.test(trimmed.slice(0, 2500))) {
+    onProgress?.('Extracting article from pasted HTML...');
+    const res = await fetch('/api/extract-html', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ html: trimmed, url: baseUrl }),
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(errBody?.error || 'Could not extract readable text from that HTML.');
+    }
+    const payload = (await res.json()) as {
+      title?: string;
+      author?: string;
+      url?: string;
+      coverImage?: string;
+      paragraphs?: string[];
+    };
+    const paras = payload.paragraphs ?? [];
+    if (paras.length === 0) {
+      throw new Error('No readable article text was found in that HTML.');
+    }
+    const rawSections = segmentParagraphsIntoChapters(paras, 'Section');
+    const { chapters, totalDurationSeconds, totalWords } = finalizeChapters(
+      idPrefix,
+      rawSections
+    );
+    return {
+      title: titleHint.trim() || payload.title?.trim() || 'Web Page Reading',
+      author: authorHint.trim() || payload.author?.trim() || 'Web Page',
+      description: `Imported from page source (${totalWords.toLocaleString()} words, ${chapters.length} ${
+        chapters.length === 1 ? 'section' : 'sections'
+      }).`,
+      chapters,
+      totalDurationSeconds,
+      totalWords,
+      sourceUrl: payload.url || baseUrl || undefined,
+      coverUrl: payload.coverImage?.trim() || undefined,
+    };
+  }
+
+  return parsePlainText(
+    trimmed,
+    titleHint,
+    authorHint,
+    idPrefix,
+    'Added from pasted content'
+  );
 }

@@ -1,10 +1,12 @@
 import { BookmarkPlus, Loader2, Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
 import type { Audiobook } from '../types/audiobook';
-import { formatDuration } from '../utils/textAndTime';
+import { formatChapterDisplay, formatCleanBookTitle, formatDuration } from '../utils/textAndTime';
 import { CoverArt } from './CoverArt';
 
 interface MiniPlayerProps {
   book: Audiobook;
+  chapterNumber?: number;
+  totalChapters?: number;
   chapterTitle: string;
   isPlaying: boolean;
   isBuffering?: boolean;
@@ -21,6 +23,8 @@ interface MiniPlayerProps {
 
 export function MiniPlayer({
   book,
+  chapterNumber = 1,
+  totalChapters,
   chapterTitle,
   isPlaying,
   isBuffering = false,
@@ -36,17 +40,22 @@ export function MiniPlayer({
 }: MiniPlayerProps) {
   const pct =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const chapterDisplay = formatChapterDisplay(
+    chapterNumber,
+    chapterTitle,
+    totalChapters ?? book.chapters.length
+  );
 
   return (
     <div
       role="region"
       aria-label="Audio playback controls"
-      className="fixed right-0 bottom-16 left-0 z-30 border-t border-[#e0dbd1] bg-[#ffffff]/95 backdrop-blur-sm md:bottom-0 dark:border-[#2c322e] dark:bg-[#1c201d]/95"
+      className="fixed right-0 bottom-16 left-0 z-30 border-t border-[#bfb8a8] bg-[#fcfbf8]/95 backdrop-blur-sm md:bottom-0 dark:border-[#2c322e] dark:bg-[#1c201d]/95"
     >
       {/* Subtle progress strip */}
-      <div className="h-[3px] w-full bg-[#e8e3d9] dark:bg-[#2a302c]">
+      <div className="h-[3px] w-full bg-[#d6d0c3] dark:bg-[#2a302c]">
         <div
-          className="h-full bg-[#254636] transition-[width] duration-200 dark:bg-[#b8cfc0]"
+          className="h-full bg-[#1a3b2b] transition-[width] duration-200 dark:bg-[#b8cfc0]"
           style={{ width: `${pct}%` }}
         />
       </div>
@@ -61,14 +70,16 @@ export function MiniPlayer({
             book={book}
             aspectClass="aspect-[3/4]"
             showTitleOnFallback={false}
-            className="h-11 w-9 shrink-0 rounded-md border border-[#d5cfc4] dark:border-[#353c37]"
+            className="h-11 w-9 shrink-0 rounded-md border border-[#b0a99b] dark:border-[#353c37]"
           />
           <div className="min-w-0">
-            <p className="truncate font-display text-sm font-semibold text-[#1f2421] group-hover:text-[#254636] dark:text-[#eae7e0] dark:group-hover:text-[#b8cfc0]">
-              {book.title}
+            <p className="truncate font-display text-sm font-semibold text-[#121614] group-hover:text-[#1a3b2b] dark:text-[#eae7e0] dark:group-hover:text-[#b8cfc0]">
+              {formatCleanBookTitle(book.title, book.author)}
             </p>
-            <p className="truncate text-xs font-medium text-[#5e655f] dark:text-[#a4aba5]">
-              {chapterTitle}
+            <p className="truncate text-xs font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+              {book.sourceType === 'audio'
+                ? book.author
+                : `${chapterDisplay.compact} · ${book.author}`}
             </p>
           </div>
         </button>
@@ -78,7 +89,7 @@ export function MiniPlayer({
             type="button"
             onClick={onSkipBack}
             aria-label="Skip back 15 seconds"
-            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] text-[#1f2421] hover:bg-[#eae5dc] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e7e1d5] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
           >
             <RotateCcw className="h-4 w-4" />
           </button>
@@ -89,7 +100,7 @@ export function MiniPlayer({
             aria-label={
               isBuffering ? 'Loading audio — tap to pause' : isPlaying ? 'Pause audiobook' : 'Play audiobook'
             }
-            className="folio-btn flex h-10 w-10 items-center justify-center rounded-lg border-transparent bg-[#254636] text-[#f6f4ef] hover:bg-[#1b3529] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+            className="folio-btn flex h-10 w-10 items-center justify-center rounded-lg border-transparent bg-[#1a3b2b] text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
           >
             {isBuffering ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -104,21 +115,21 @@ export function MiniPlayer({
             type="button"
             onClick={onSkipForward}
             aria-label="Skip forward 15 seconds"
-            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] text-[#1f2421] hover:bg-[#eae5dc] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e7e1d5] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
           >
             <RotateCw className="h-4 w-4" />
           </button>
         </div>
 
         <div className="hidden md:flex items-center gap-2.5 shrink-0">
-          <span className="text-xs font-medium text-[#5e655f] dark:text-[#a4aba5] tabular-nums whitespace-nowrap">
+          <span className="text-xs font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums whitespace-nowrap">
             {formatDuration(currentTime)} / {formatDuration(duration)}
           </span>
           <button
             type="button"
             onClick={onCycleSpeed}
             aria-label={`Playback speed ${playbackRate}x`}
-            className="rounded-lg border border-[#d5cfc4] bg-[#eeebe4] px-2.5 py-1.5 text-xs font-semibold text-[#1f2421] hover:bg-[#e5e0d7] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] tabular-nums cursor-pointer"
+            className="rounded-lg border border-[#b0a99b] bg-[#f1ede4] px-2.5 py-1.5 text-xs font-semibold text-[#121614] hover:bg-[#e7e1d5] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] tabular-nums cursor-pointer"
           >
             {playbackRate.toFixed(playbackRate % 1 === 0 ? 0 : 2).replace(/0$/, '')}×
           </button>
@@ -126,7 +137,7 @@ export function MiniPlayer({
             type="button"
             onClick={onQuickBookmark}
             aria-label="Save bookmark"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#d5cfc4] bg-[#f6f4ef] text-[#1f2421] hover:bg-[#eae5dc] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e7e1d5] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
           >
             <BookmarkPlus className="h-4 w-4" />
           </button>

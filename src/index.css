@@ -10,8 +10,8 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #f6f4ef;
-    color: #1f2421;
+    background-color: #ebe7de;
+    color: #121614;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
@@ -25,8 +25,8 @@
   body {
     margin: 0;
     min-height: 100vh;
-    background-color: #f6f4ef;
-    color: #1f2421;
+    background-color: #ebe7de;
+    color: #121614;
     overflow-x: hidden;
     transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
       color 180ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -44,7 +44,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid #254636;
+    outline: 2px solid #1a3b2b;
     outline-offset: 2px;
   }
 
@@ -65,49 +65,53 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Soft, cozy editorial surfaces with quiet hairlines */
-.folio-card {
-  border: 1px solid #e0dbd1;
-  box-shadow: 0 1px 2px rgba(24, 33, 27, 0.04), 0 4px 16px rgba(24, 33, 27, 0.03);
-}
+@layer components {
+  /* Crisp editorial surfaces with architectural hairline outlines matching dark mode discipline */
+  .folio-card {
+    border: 1px solid #b8b1a3;
+    box-shadow: 0 1px 2px rgba(18, 22, 20, 0.06), 0 8px 22px rgba(18, 22, 20, 0.055);
+  }
 
-html.dark .folio-card {
-  border: 1px solid #2c322e;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
-}
+  html.dark .folio-card {
+    border: 1px solid #2c322e;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  }
 
-.folio-card-sm {
-  border: 1px solid #e0dbd1;
-  box-shadow: 0 1px 2px rgba(24, 33, 27, 0.035);
-}
+  .folio-card-sm {
+    border: 1px solid #b8b1a3;
+    box-shadow: 0 1px 3px rgba(18, 22, 20, 0.055);
+  }
 
-html.dark .folio-card-sm {
-  border: 1px solid #2c322e;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
-}
+  html.dark .folio-card-sm {
+    border: 1px solid #2c322e;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+  }
 
-.folio-btn {
-  border: 1px solid #d5cfc4;
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 150ms ease,
-    border-color 150ms ease;
-}
+  .folio-btn {
+    border: 1px solid #b0a99b;
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
 
-.folio-btn:hover:not(:disabled) {
-  box-shadow: 0 2px 6px rgba(24, 33, 27, 0.08);
-}
+  .folio-btn:hover:not(:disabled) {
+    border-color: #7c857e;
+    box-shadow: 0 2px 8px rgba(18, 22, 20, 0.11);
+  }
 
-.folio-btn:active:not(:disabled) {
-  transform: translateY(1px);
-}
+  .folio-btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
 
-html.dark .folio-btn {
-  border: 1px solid #353c37;
-}
+  html.dark .folio-btn {
+    border: 1px solid #353c37;
+  }
 
-html.dark .folio-btn:hover:not(:disabled) {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  html.dark .folio-btn:hover:not(:disabled) {
+    border-color: #4a544d;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
 }
 
 /* Soft, tactile range sliders */
@@ -132,10 +136,10 @@ input[type="range"].folio-range::-webkit-slider-thumb {
   width: 18px;
   height: 18px;
   border-radius: 9999px;
-  background-color: #254636;
-  border: 2px solid #f6f4ef;
+  background-color: #1a3b2b;
+  border: 2px solid #fcfbf8;
   margin-top: -6px;
-  box-shadow: 0 1px 3px rgba(24, 33, 27, 0.28);
+  box-shadow: 0 1px 4px rgba(18, 22, 20, 0.35);
   transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -160,9 +164,9 @@ input[type="range"].folio-range::-moz-range-thumb {
   width: 16px;
   height: 16px;
   border-radius: 9999px;
-  background-color: #254636;
-  border: 2px solid #f6f4ef;
-  box-shadow: 0 1px 3px rgba(24, 33, 27, 0.28);
+  background-color: #1a3b2b;
+  border: 2px solid #fcfbf8;
+  box-shadow: 0 1px 4px rgba(18, 22, 20, 0.35);
 }
 
 html.dark input[type="range"].folio-range::-moz-range-thumb {
@@ -178,7 +182,7 @@ html.dark input[type="range"].folio-range::-moz-range-thumb {
   background: transparent;
 }
 .folio-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(31, 36, 33, 0.2);
+  background-color: rgba(18, 22, 20, 0.24);
   border-radius: 9999px;
 }
 html.dark .folio-scroll::-webkit-scrollbar-thumb {
@@ -194,3 +198,329 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* --------------------------------------------------------------------------
+   Folio Wooden Bookcase Shelf (Natural Ash in Light Mode, Smoked Walnut in Dark)
+   -------------------------------------------------------------------------- */
+@layer components {
+  .folio-bookcase {
+    position: relative;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid #c3a172;
+    background-color: #d6b688;
+    background-image:
+      radial-gradient(ellipse at 50% 0%, rgba(255, 245, 224, 0.28) 0%, transparent 68%),
+      linear-gradient(90deg, rgba(64, 38, 14, 0.34) 0%, rgba(64, 38, 14, 0.08) 3.5%, transparent 8%, transparent 92%, rgba(64, 38, 14, 0.08) 96.5%, rgba(64, 38, 14, 0.34) 100%),
+      repeating-linear-gradient(
+        90deg,
+        rgba(130, 86, 40, 0.035) 0px,
+        rgba(130, 86, 40, 0.035) 2px,
+        transparent 2px,
+        transparent 9px,
+        rgba(255, 240, 212, 0.04) 9px,
+        rgba(255, 240, 212, 0.04) 13px
+      ),
+      repeating-linear-gradient(
+        90deg,
+        rgba(110, 72, 32, 0.028) 0px,
+        rgba(110, 72, 32, 0.028) 18px,
+        transparent 18px,
+        transparent 44px
+      ),
+      linear-gradient(180deg, #cea977 0%, #dfc093 45%, #d4b180 100%);
+    box-shadow:
+      inset 0 2px 6px rgba(255, 248, 232, 0.45),
+      0 10px 28px rgba(45, 30, 12, 0.14),
+      0 2px 6px rgba(45, 30, 12, 0.08);
+  }
+
+  html.dark .folio-bookcase {
+    border-color: #3b2e24;
+    background-color: #211a14;
+    background-image:
+      radial-gradient(ellipse at 50% 0%, rgba(212, 178, 136, 0.08) 0%, transparent 65%),
+      linear-gradient(90deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.16) 3.5%, transparent 8%, transparent 92%, rgba(0, 0, 0, 0.16) 96.5%, rgba(0, 0, 0, 0.55) 100%),
+      repeating-linear-gradient(
+        90deg,
+        rgba(255, 225, 190, 0.022) 0px,
+        rgba(255, 225, 190, 0.022) 2px,
+        transparent 2px,
+        transparent 11px,
+        rgba(0, 0, 0, 0.08) 11px,
+        rgba(0, 0, 0, 0.08) 16px
+      ),
+      linear-gradient(180deg, #251d17 0%, #2c231c 50%, #201914 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 232, 200, 0.08),
+      0 14px 36px rgba(0, 0, 0, 0.48);
+  }
+
+  .folio-bookcase-rail {
+    position: relative;
+    z-index: 2;
+    background: linear-gradient(180deg, #e7cca1 0%, #d4b07c 58%, #c29a63 100%);
+    border-bottom: 1px solid #9f7948;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 249, 236, 0.65),
+      0 4px 12px rgba(48, 29, 10, 0.28);
+  }
+
+  html.dark .folio-bookcase-rail {
+    background: linear-gradient(180deg, #352a21 0%, #2a211a 62%, #211914 100%);
+    border-bottom: 1px solid #15100c;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 234, 208, 0.1),
+      0 6px 16px rgba(0, 0, 0, 0.55);
+  }
+
+  .folio-wood-btn {
+    border: 1px solid rgba(92, 60, 24, 0.45);
+    background: linear-gradient(180deg, rgba(255, 243, 222, 0.55) 0%, rgba(196, 152, 96, 0.55) 100%);
+    color: #3a2410;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 250, 240, 0.6),
+      0 1px 2px rgba(56, 34, 12, 0.16);
+    transition: filter 140ms ease, transform 120ms ease, background 150ms ease;
+  }
+
+  .folio-wood-btn:hover {
+    filter: brightness(1.04);
+  }
+
+  .folio-wood-btn:active {
+    transform: translateY(1px);
+  }
+
+  .folio-wood-btn[data-active="true"] {
+    border-color: #254636;
+    background: linear-gradient(180deg, #2d5542 0%, #213f31 100%);
+    color: #f6f4ef;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+
+  html.dark .folio-wood-btn {
+    border-color: rgba(255, 232, 200, 0.14);
+    background: linear-gradient(180deg, rgba(66, 54, 44, 0.85) 0%, rgba(44, 35, 28, 0.9) 100%);
+    color: #e8dfd2;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 235, 205, 0.08),
+      0 1px 3px rgba(0, 0, 0, 0.4);
+  }
+
+  html.dark .folio-wood-btn[data-active="true"] {
+    border-color: #b8cfc0;
+    background: linear-gradient(180deg, #c6dbcd 0%, #a9c3b2 100%);
+    color: #141f19;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  }
+
+  .folio-wood-search {
+    border: 1px solid rgba(98, 65, 28, 0.45);
+    background: rgba(94, 62, 26, 0.16);
+    color: #2e1d0d;
+    box-shadow:
+      inset 0 2px 4px rgba(58, 36, 12, 0.2),
+      0 1px 0 rgba(255, 245, 224, 0.45);
+  }
+
+  .folio-wood-search::placeholder {
+    color: rgba(58, 36, 16, 0.65);
+  }
+
+  html.dark .folio-wood-search {
+    border-color: rgba(0, 0, 0, 0.55);
+    background: rgba(12, 9, 7, 0.48);
+    color: #eae4da;
+    box-shadow:
+      inset 0 2px 5px rgba(0, 0, 0, 0.55),
+      0 1px 0 rgba(255, 230, 198, 0.07);
+  }
+
+  html.dark .folio-wood-search::placeholder {
+    color: rgba(226, 216, 202, 0.5);
+  }
+
+  /* Individual horizontal wooden shelf crossbar — flat, crisp top and bottom edges */
+  .folio-shelf-ledge-wrap {
+    position: relative;
+    z-index: 2;
+    border-radius: 0;
+  }
+
+  .folio-shelf-surface {
+    height: 10px;
+    margin: 0;
+    border-radius: 0;
+    background: #e2c494;
+    border-top: 1px solid #9e7746;
+    border-bottom: 1px solid #f2dcba;
+  }
+
+  html.dark .folio-shelf-surface {
+    background: #352a21;
+    border-top: 1px solid #120d0a;
+    border-bottom: 1px solid rgba(255, 232, 200, 0.14);
+  }
+
+  .folio-shelf-front {
+    position: relative;
+    min-height: 20px;
+    border-radius: 0;
+    background:
+      repeating-linear-gradient(
+        0deg,
+        rgba(120, 78, 34, 0.03) 0px,
+        rgba(120, 78, 34, 0.03) 1px,
+        transparent 1px,
+        transparent 4px
+      ),
+      linear-gradient(180deg, #d7b480 0%, #cda56d 100%);
+    border-top: 1px solid rgba(255, 249, 236, 0.45);
+    border-bottom: 1px solid #8f6939;
+    box-shadow: 0 4px 8px rgba(42, 24, 8, 0.22);
+  }
+
+  html.dark .folio-shelf-front {
+    background:
+      repeating-linear-gradient(
+        0deg,
+        rgba(0, 0, 0, 0.06) 0px,
+        rgba(0, 0, 0, 0.06) 1px,
+        transparent 1px,
+        transparent 4px
+      ),
+      linear-gradient(180deg, #2f251e 0%, #261e18 100%);
+    border-top: 1px solid rgba(255, 232, 200, 0.08);
+    border-bottom: 1px solid #0f0b08;
+    box-shadow: 0 5px 10px rgba(0, 0, 0, 0.45);
+  }
+
+  /* Upright 3D physical book resting cleanly on the wooden shelf ledge */
+  .folio-shelf-book {
+    position: relative;
+    border-radius: 2px 5px 5px 2px;
+    box-shadow:
+      -5px 0 10px rgba(35, 18, 5, 0.32),
+      6px 12px 24px rgba(30, 15, 3, 0.55),
+      0 3px 6px rgba(20, 10, 2, 0.45);
+    transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .folio-shelf-book::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(0, 0, 0, 0.2) 2%,
+      rgba(255, 255, 255, 0.12) 4%,
+      transparent 10%,
+      transparent 95%,
+      rgba(0, 0, 0, 0.15) 100%
+    );
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+
+  .folio-shelf-book:hover,
+  .folio-shelf-book:focus-within {
+    transform: translateY(-5px);
+    box-shadow:
+      -5px 6px 14px rgba(35, 18, 5, 0.35),
+      10px 18px 30px rgba(25, 12, 3, 0.6),
+      0 5px 8px rgba(20, 10, 2, 0.45);
+  }
+
+  html.dark .folio-shelf-book {
+    box-shadow:
+      -4px 0 10px rgba(0, 0, 0, 0.5),
+      6px 10px 22px rgba(0, 0, 0, 0.75),
+      0 2px 4px rgba(0, 0, 0, 0.8);
+  }
+
+  html.dark .folio-shelf-book:hover,
+  html.dark .folio-shelf-book:focus-within {
+    box-shadow:
+      -4px 6px 14px rgba(0, 0, 0, 0.55),
+      10px 18px 32px rgba(0, 0, 0, 0.85),
+      0 5px 8px rgba(0, 0, 0, 0.75);
+  }
+
+  /* Unzoomed Continue Listening cover feathering — soft edge dissolve into backdrop & bottom */
+  /* Extended Spotlight Hero: unobstructed full-width cover blending cleanly at bottom */
+  .folio-spotlight-scrim {
+    background: linear-gradient(
+      180deg,
+      rgba(252, 251, 248, 0) 0%,
+      rgba(252, 251, 248, 0) 42%,
+      rgba(252, 251, 248, 0.35) 54%,
+      rgba(252, 251, 248, 0.86) 65%,
+      rgba(252, 251, 248, 0.98) 72%,
+      #fcfbf8 78%
+    );
+  }
+
+  html.dark .folio-spotlight-scrim {
+    background: linear-gradient(
+      180deg,
+      rgba(25, 30, 27, 0) 0%,
+      rgba(25, 30, 27, 0) 42%,
+      rgba(25, 30, 27, 0.38) 54%,
+      rgba(25, 30, 27, 0.88) 65%,
+      rgba(25, 30, 27, 0.98) 72%,
+      #191e1b 78%
+    );
+  }
+
+  .folio-spotlight-desktop-edge {
+    background: linear-gradient(
+      90deg,
+      #fcfbf8 0%,
+      rgba(252, 251, 248, 0.82) 28%,
+      rgba(252, 251, 248, 0.28) 64%,
+      transparent 100%
+    );
+  }
+
+  html.dark .folio-spotlight-desktop-edge {
+    background: linear-gradient(
+      90deg,
+      #191e1b 0%,
+      rgba(25, 30, 27, 0.84) 28%,
+      rgba(25, 30, 27, 0.3) 64%,
+      transparent 100%
+    );
+  }
+
+  /* Now Playing cover showcase — crisp unclouded cover top melting cleanly into playback controls */
+  .folio-player-scrim {
+    background: linear-gradient(
+      180deg,
+      rgba(252, 251, 248, 0) 0%,
+      rgba(252, 251, 248, 0) 40%,
+      rgba(252, 251, 248, 0.36) 54%,
+      rgba(252, 251, 248, 0.84) 68%,
+      rgba(252, 251, 248, 0.97) 78%,
+      #fcfbf8 86%,
+      #fcfbf8 100%
+    );
+  }
+
+  html.dark .folio-player-scrim {
+    background: linear-gradient(
+      180deg,
+      rgba(25, 30, 27, 0) 0%,
+      rgba(25, 30, 27, 0) 40%,
+      rgba(25, 30, 27, 0.4) 54%,
+      rgba(25, 30, 27, 0.86) 68%,
+      rgba(25, 30, 27, 0.97) 78%,
+      #191e1b 86%,
+      #191e1b 100%
+    );
+  }
+}
+

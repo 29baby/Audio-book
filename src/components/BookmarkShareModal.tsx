@@ -1,0 +1,255 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Download, Share2, X } from 'lucide-react';
+import type { Audiobook, Bookmark } from '../types/audiobook';
+import {
+  QUOTE_CARD_THEMES,
+  canvasToPngBlob,
+  formatBookmarkCitationText,
+  renderQuoteCardToCanvas,
+  resolveBookmarkMetadata,
+  type QuoteCardThemeId,
+} from '../utils/bookmarkShare';
+
+interface BookmarkShareModalProps {
+  bookmark: Bookmark | null;
+  book?: Audiobook | null;
+  onClose: () => void;
+  onNotice?: (message: string) => void;
+}
+
+export function BookmarkShareModal({
+  bookmark,
+  book,
+  onClose,
+  onNotice,
+}: BookmarkShareModalProps) {
+  const [themeId, setThemeId] = useState<QuoteCardThemeId>('paper');
+  const [includeNote, setIncludeNote] = useState(true);
+  const [previewUrl, setPreviewUrl] = useState<string>('');
+  const [copied, setCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
+
+  const meta = useMemo(
+    () => (bookmark ? resolveBookmarkMetadata(bookmark, book) : null),
+    [bookmark, book]
+  );
+
+  useEffect(() => {
+    if (!bookmark) {
+      setPreviewUrl('');
+      return;
+    }
+    let cancelled = false;
+    renderQuoteCardToCanvas(bookmark, book, themeId, includeNote).then((canvas) => {
+      if (!cancelled) {
+        setPreviewUrl(canvas.toDataURL('image/png'));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bookmark, book, themeId, includeNote]);
+
+  if (!bookmark || !meta) return null;
+
+  const citationText = formatBookmarkCitationText(bookmark, book, includeNote);
+
+  const handleCopyText = async () => {
+    try {
+      await navigator.clipboard.writeText(citationText);
+      setCopied(true);
+      onNotice?.('Quote & citation copied');
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      onNotice?.('Unable to access clipboard');
+    }
+  };
+
+  const handleDownloadCard = async () => {
+    const canvas = await renderQuoteCardToCanvas(bookmark, book, themeId, includeNote);
+    const blob = await canvasToPngBlob(canvas);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeTitle =
+      meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'folio';
+    a.href = url;
+    a.download = `${safeTitle}-ch${meta.chapterNumber}.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotice?.('Quote card image saved');
+  };
+
+  const handleNativeShare = async () => {
+    setSharing(true);
+    try {
+      const canvas = await renderQuoteCardToCanvas(bookmark, book, themeId, includeNote);
+      const blob = await canvasToPngBlob(canvas);
+      const file =
+        blob && typeof File !== 'undefined'
+          ? new File([blob], `folio-quote-ch${meta.chapterNumber}.png`, {
+              type: 'image/png',
+            })
+          : null;
+
+      if (navigator.share) {
+        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            title: `${meta.title} — ${meta.compactChapter}`,
+            text: citationText,
+            files: [file],
+          });
+          onNotice?.('Shared quote card');
+          return;
+        }
+        await navigator.share({
+          title: `${meta.title} — ${meta.compactChapter}`,
+          text: citationText,
+        });
+        onNotice?.('Passage shared');
+        return;
+      }
+
+      await navigator.clipboard.writeText(citationText);
+      setCopied(true);
+      onNotice?.('Quote copied to clipboard for sharing');
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        await handleCopyText();
+      }
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="share-bookmark-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#141715]/60 backdrop-blur-[2px] p-4"
+      onClick={onClose}
+    >
+      <div
+        className="folio-card w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-[#fcfbf8] p-5 sm:p-6 dark:bg-[#1c201d]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Compact Dialog Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
+              {meta.kicker} · {meta.timeLabel}
+            </p>
+            <h2
+              id="share-bookmark-title"
+              className="mt-0.5 font-display text-xl font-semibold text-[#121614] dark:text-[#eae7e0] truncate"
+            >
+              Share Quote Card
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close share dialog"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Dynamic Proportional Preview */}
+        <div className="mt-4 flex justify-center rounded-xl border border-[#cfc9bb] bg-[#ebe7de] p-3.5 dark:border-[#2c322e] dark:bg-[#141715]">
+          {previewUrl ? (
+            <img
+              src={previewUrl}
+              alt={`Shareable quote card from ${meta.title}`}
+              className="max-h-[300px] w-auto rounded-lg object-contain shadow-md"
+            />
+          ) : (
+            <div className="h-48 w-full animate-pulse rounded-lg bg-[#d6d0c3] dark:bg-[#222724]" />
+          )}
+        </div>
+
+        {/* Compact Edition Picker & Note Toggle */}
+        <div className="mt-4 space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {QUOTE_CARD_THEMES.map((t) => {
+              const active = themeId === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setThemeId(t.id)}
+                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold cursor-pointer transition-colors ${
+                    active
+                      ? 'border-[#1a3b2b] bg-[#dce8df] text-[#121614] dark:border-[#b8cfc0] dark:bg-[#1f2b24] dark:text-[#eae7e0]'
+                      : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#a4aba5]'
+                  }`}
+                >
+                  <span
+                    className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/25"
+                    style={{ backgroundColor: t.cardBg }}
+                  />
+                  <span className="truncate">{t.label.split(' ')[0]}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {bookmark.note.trim() && bookmark.excerpt.trim() && (
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#121614] dark:text-[#eae7e0] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeNote}
+                onChange={(e) => setIncludeNote(e.target.checked)}
+                className="h-4 w-4 accent-[#1a3b2b]"
+              />
+              Include personal note on quote card
+            </label>
+          )}
+        </div>
+
+        {/* Crisp Action Row */}
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button
+            type="button"
+            disabled={sharing}
+            onClick={handleNativeShare}
+            className="folio-btn sm:col-span-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-2 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+          >
+            <Share2 className="h-4 w-4" />
+            {sharing ? 'Preparing...' : 'Share Card & Quote'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyText}
+            className="folio-btn sm:col-span-2 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#f1ede4] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+                Copied Text
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                Copy Citation Text
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadCard}
+            className="folio-btn inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-[#b0a99b] bg-[#f1ede4] px-3 py-2 text-xs font-semibold text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Save PNG
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

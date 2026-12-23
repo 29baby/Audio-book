@@ -7,6 +7,9 @@ interface CoverArtProps {
   book: Audiobook;
   className?: string;
   aspectClass?: string;
+  imgClassName?: string;
+  objectFit?: 'cover' | 'contain';
+  disableZoom?: boolean;
   showTitleOnFallback?: boolean;
 }
 
@@ -14,6 +17,9 @@ export function CoverArt({
   book,
   className = '',
   aspectClass = 'aspect-[3/4]',
+  imgClassName = 'object-center',
+  objectFit = 'cover',
+  disableZoom = false,
   showTitleOnFallback = true,
 }: CoverArtProps) {
   const abstractCover = pickAbstractCoverForBook(book);
@@ -59,13 +65,22 @@ export function CoverArt({
       : '';
 
   const showOriginal = Boolean(originalSrc) && stage !== 'abstract';
+  const isContain = objectFit === 'contain';
+  const appliedZoomClass = disableZoom ? '' : abstractCover.zoomClass;
+  const mediaSizeClass = isContain
+    ? 'max-h-full max-w-full w-auto h-auto object-contain'
+    : 'h-full w-full object-cover';
 
   return (
     <div
       className={`relative overflow-hidden ${aspectClass} ${className}`}
-      style={{
-        background: `linear-gradient(155deg, ${abstractCover.gradient[0]} 0%, ${abstractCover.gradient[1]} 100%)`,
-      }}
+      style={
+        isContain && (showOriginal || !abstractImgFailed)
+          ? undefined
+          : {
+              background: `linear-gradient(155deg, ${abstractCover.gradient[0]} 0%, ${abstractCover.gradient[1]} 100%)`,
+            }
+      }
     >
       {showOriginal ? (
         <img
@@ -79,7 +94,7 @@ export function CoverArt({
               setStage('abstract');
             }
           }}
-          className="h-full w-full object-cover object-center"
+          className={`${mediaSizeClass} ${imgClassName}`}
         />
       ) : (
         <>
@@ -89,7 +104,7 @@ export function CoverArt({
               alt={`${book.title} abstract cover`}
               referrerPolicy="no-referrer"
               onError={() => setAbstractImgFailed(true)}
-              className={`h-full w-full object-cover object-center ${abstractCover.zoomClass}`}
+              className={`${mediaSizeClass} ${imgClassName} ${appliedZoomClass}`}
             />
           )}
 

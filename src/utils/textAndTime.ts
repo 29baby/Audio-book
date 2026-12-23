@@ -4,10 +4,10 @@ import type { Chapter, SentenceSpan } from '../types/audiobook';
 export const BASE_WPM = 152;
 /** Maximum characters per individual Web Speech utterance so Chromium never freezes mid-sentence */
 const MAX_UTTERANCE_CHARS = 210;
-/** Ideal smooth narration block size for ElevenLabs so prosody flows naturally across sentences */
-export const ELEVENLABS_BATCH_MAX_CHARS = 680;
-/** Hard safety cap below the server's 1,500-char limit */
-export const ELEVENLABS_HARD_MAX_CHARS = 1200;
+/** Ideal smooth narration block size so prosody flows naturally across paragraphs */
+export const ELEVENLABS_BATCH_MAX_CHARS = 950;
+/** Hard safety cap below the server's 2,000-char limit */
+export const ELEVENLABS_HARD_MAX_CHARS = 1600;
 
 const CHAPTER_HEADING_RE =
   /^(?:chapter|part|book|section|act|prologue|epilogue)\s+(?:\d+|[ivxlcdm]+)\b.{0,80}$|^#{1,3}\s+.{1,90}$/i;
@@ -218,7 +218,8 @@ export interface ElevenLabsBatch {
 export function buildElevenLabsBatch(
   spans: SentenceSpan[],
   startIdx: number,
-  maxChars = ELEVENLABS_BATCH_MAX_CHARS
+  maxChars = ELEVENLABS_BATCH_MAX_CHARS,
+  allowMultiParagraph = false
 ): ElevenLabsBatch | null {
   if (spans.length === 0 || startIdx < 0 || startIdx >= spans.length) return null;
 
@@ -229,10 +230,9 @@ export function buildElevenLabsBatch(
 
   while (idx < spans.length) {
     const next = spans[idx];
-    // Respect paragraph boundaries so paragraph transitions still breathe naturally
-    if (next.paragraphIndex !== first.paragraphIndex) break;
+    if (!allowMultiParagraph && next.paragraphIndex !== first.paragraphIndex) break;
 
-    const candidateLen = combinedLen + 1 + next.text.length;
+    const candidateLen = combinedLen + 2 + next.text.length;
     const prevText = group[group.length - 1].text;
     const prevWasMidSentenceCut = !isCompleteSentenceEnd(prevText);
 
@@ -251,7 +251,19 @@ export function buildElevenLabsBatch(
     idx++;
   }
 
-  const text = normalizeSpeechText(group.map((s) => s.text).join(' '));
+  const joinedParts: string[] = [];
+  for (let i = 0; i < group.length; i++) {
+    const cur = group[i];
+    const next = group[i + 1];
+    let chunkText = cur.text;
+    if (next && next.paragraphIndex !== cur.paragraphIndex && !isCompleteSentenceEnd(chunkText)) {
+      // Ensure headings/list items pause naturally before the following paragraph
+      chunkText = `${chunkText}.`;
+    }
+    joinedParts.push(chunkText);
+  }
+
+  const text = normalizeSpeechText(joinedParts.join(' '));
   const charWeights = group.map((s) => Math.max(8, s.text.length));
   const totalWeight = charWeights.reduce((sum, w) => sum + w, 0);
   const estimatedDurationSec = group.reduce((sum, s) => sum + s.estimatedDurationSec, 0);
@@ -308,9 +320,134 @@ export function todayIsoDate(): string {
 }
 
 export function extractTitleFromFilename(fileName: string): string {
-  return fileName
+  const stem = fileName
     .replace(/\.[^.]+$/, '')
+    .replace(/^\d{6,8}[_-]+/, '')
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  if (!stem) return '';
+  // Title-case all-lowercase or all-uppercase filenames nicely
+  if (stem === stem.toLowerCase() || stem === stem.toUpperCase()) {
+    const minor = new Set(['a', 'an', 'and', 'as', 'at', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'via']);
+    return stem
+      .split(' ')
+      .map((w, i) => {
+        const lower = w.toLowerCase();
+        if (i > 0 && minor.has(lower)) return lower;
+        return lower.charAt(0).toUpperCase() + lower.slice(1);
+      })
+      .join(' ');
+  }
+  return stem;
+}
+
+export function countWords(text: string): number {
+  return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Cleans imported archive/filename artifacts from book titles on display
+ * (e.g. "(z library.sk,...)", "(OceanofPDF.com)", trailing "(Author Name)", ".epub").
+ */
+export function formatCleanBookTitle(rawTitle: string, author?: string): string {
+  const original = (rawTitle || '').replace(/\s+/g, ' ').trim();
+  if (!original) return 'Untitled Reading';
+
+  let cleaned = original
+    // Remove common ebook/document extensions
+    .replace(/\.(?:epub|pdf|txt|mobi|azw3?|mp3|m4a|m4b|wav|ogg|aac)$/i, '')
+    // Strip archive/source parenthetical tags (closed or truncated by ellipsis/UI)
+    .replace(
+      /\s*[\(\[][^)\]]*(?:z-?lib(?:rary)?(?:\.[a-z]{2,5})?|oceanofpdf|anna['’]?s\s+archive|libgen|pdfdrive|manybooks|gutenberg|v?\d+\.\d+|epub|retail)[^)\]]*[\)\]]?/gi,
+      ''
+    )
+    // Strip incomplete trailing Z-Library / source parentheticals
+    .replace(/\s*\((?:z[- ]?lib|oceanofpdf|anna|libgen)[^)]*$/gi, '')
+    .trim();
+
+  // Strip trailing "(Author Name)" if it duplicates the known author (or looks like "(First M. Last)")
+  if (author && author.trim() && author.trim().toLowerCase() !== 'personal library') {
+    const escapedAuthor = author
+      .trim()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\s+/g, '\\s+');
+    cleaned = cleaned.replace(new RegExp(`\\s*\\(${escapedAuthor}\\)\\s*$`, 'i'), '').trim();
+  }
+
+  // Also strip trailing unclosed "(Author...)" only if author starts inside it, or trailing "(...)" matching author words
+  if (author && author.trim().length >= 3) {
+    const authorNorm = author.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const parenMatch = cleaned.match(/\s*\(([^()]{3,60})\)\s*$/);
+    if (parenMatch) {
+      const insideNorm = parenMatch[1].toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (insideNorm && (insideNorm === authorNorm || authorNorm.includes(insideNorm))) {
+        cleaned = cleaned.slice(0, parenMatch.index).trim();
+      }
+    }
+  }
+
+  return cleaned || original;
+}
+
+/**
+ * Intelligently formats chapter number + title so strings like "Chapter 3: The Storm",
+ * "Part 2", or bare spine titles like "1" / "IV" never display awkwardly.
+ */
+export function formatChapterDisplay(
+  chapterNumber: number | undefined,
+  chapterTitle: string | undefined,
+  totalChapters?: number
+): {
+  kicker: string;
+  compact: string;
+  cleanTitle: string;
+  hasCustomTitle: boolean;
+} {
+  const num = Math.max(1, chapterNumber ?? 1);
+  const padded = String(num).padStart(2, '0');
+  const rawTitle = (chapterTitle || '').trim();
+  const kicker =
+    totalChapters && totalChapters > 1
+      ? `Chapter ${padded} of ${String(totalChapters).padStart(2, '0')}`
+      : `Chapter ${padded}`;
+
+  // Strip redundant leading "Chapter N:" / "Ch. N -" when we already show the chapter number
+  const stripped = rawTitle
+    .replace(
+      /^(?:chapter|ch\.?)\s+(?:\d+|[ivxlcdm]+)\s*(?:[:.\-–—]\s*|\s+(?=\S))?/i,
+      ''
+    )
+    .trim();
+
+  const isBareChapterNumber =
+    !rawTitle ||
+    /^(?:(?:chapter|ch\.?|part|section|book|act)\s+)?(?:\d+|[ivxlcdm]{1,6})$/i.test(rawTitle);
+
+  const cleanTitle = isBareChapterNumber
+    ? `Chapter ${num}`
+    : stripped || rawTitle;
+
+  const compact = isBareChapterNumber
+    ? totalChapters && totalChapters > 1
+      ? `Ch. ${num}/${totalChapters}`
+      : `Ch. ${num}`
+    : totalChapters && totalChapters > 1
+    ? `Ch. ${num}/${totalChapters} · ${cleanTitle}`
+    : `Ch. ${num} · ${cleanTitle}`;
+
+  return {
+    kicker,
+    compact,
+    cleanTitle,
+    hasCustomTitle: !isBareChapterNumber,
+  };
+}
+
+export function formatTimeRange(startSec: number, endSec?: number): string {
+  const startStr = formatDuration(startSec);
+  if (typeof endSec === 'number' && Number.isFinite(endSec) && endSec > startSec + 1.5) {
+    return `${startStr} – ${formatDuration(endSec)}`;
+  }
+  return startStr;
 }

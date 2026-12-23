@@ -2,14 +2,29 @@ import type { AmbientSound } from '../types/audiobook';
 
 /**
  * Pure Web Audio API ambient soundscape generator (zero external assets, offline-ready).
+ * Fully optimized for background playback across tab switches and hidden states.
  */
 class AmbientAudioEngine {
   private ctx: AudioContext | null = null;
   private source: AudioBufferSourceNode | null = null;
-  private crackleInterval: number | null = null;
+  private crackleTimeoutId: number | null = null;
   private masterGain: GainNode | null = null;
   private currentType: AmbientSound = 'off';
   private volume = 0.22;
+  private keepAliveOsc: OscillatorNode | null = null;
+  private keepAliveGain: GainNode | null = null;
+
+  constructor() {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+        }
+      });
+    }
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -30,7 +45,7 @@ class AmbientAudioEngine {
   private createNoiseBuffer(
     ctx: AudioContext,
     type: 'pink' | 'brown' | 'white',
-    durationSec = 4
+    durationSec = 5
   ): AudioBuffer {
     const sampleRate = ctx.sampleRate;
     const length = sampleRate * durationSec;
@@ -72,9 +87,9 @@ class AmbientAudioEngine {
   }
 
   public stop(): void {
-    if (this.crackleInterval !== null) {
-      window.clearInterval(this.crackleInterval);
-      this.crackleInterval = null;
+    if (this.crackleTimeoutId !== null) {
+      window.clearTimeout(this.crackleTimeoutId);
+      this.crackleTimeoutId = null;
     }
     if (this.source) {
       try {
@@ -93,6 +108,7 @@ class AmbientAudioEngine {
       }
       this.masterGain = null;
     }
+    this.stopKeepAlive();
     this.currentType = 'off';
   }
 
@@ -115,12 +131,16 @@ class AmbientAudioEngine {
     }
     if (this.currentType === sound && this.source) {
       this.setVolume(volume);
+      this.startKeepAlive();
       return;
     }
 
     this.stop();
     const ctx = this.ensureContext();
     if (!ctx) return;
+
+    // Ensure keep-alive anchor runs so background audio thread stays active
+    this.startKeepAlive();
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, ctx.currentTime);
@@ -132,7 +152,7 @@ class AmbientAudioEngine {
     source.loop = true;
 
     if (sound === 'rain') {
-      source.buffer = this.createNoiseBuffer(ctx, 'pink', 5);
+      source.buffer = this.createNoiseBuffer(ctx, 'pink', 6);
       const lowpass = ctx.createBiquadFilter();
       lowpass.type = 'lowpass';
       lowpass.frequency.value = 1850;
@@ -143,43 +163,22 @@ class AmbientAudioEngine {
       highpass.connect(lowpass);
       lowpass.connect(gain);
     } else if (sound === 'brown-noise') {
-      source.buffer = this.createNoiseBuffer(ctx, 'brown', 5);
+      source.buffer = this.createNoiseBuffer(ctx, 'brown', 6);
       const lowpass = ctx.createBiquadFilter();
       lowpass.type = 'lowpass';
       lowpass.frequency.value = 420;
       source.connect(lowpass);
       lowpass.connect(gain);
     } else {
-      // Fireplace warmth: deep low rumble + soft random crackles
-      source.buffer = this.createNoiseBuffer(ctx, 'brown', 4);
+      // Fireplace warmth: deep low rumble + realistic random crackles
+      source.buffer = this.createNoiseBuffer(ctx, 'brown', 6);
       const lowpass = ctx.createBiquadFilter();
       lowpass.type = 'lowpass';
       lowpass.frequency.value = 260;
       source.connect(lowpass);
       lowpass.connect(gain);
 
-      this.crackleInterval = window.setInterval(() => {
-        if (!this.ctx || !this.masterGain) return;
-        if (Math.random() > 0.36) return;
-        const popCtx = this.ctx;
-        const osc = popCtx.createBufferSource();
-        const len = Math.floor(popCtx.sampleRate * 0.014);
-        const buf = popCtx.createBuffer(1, len, popCtx.sampleRate);
-        const ch = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) {
-          ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.25));
-        }
-        osc.buffer = buf;
-        const popFilter = popCtx.createBiquadFilter();
-        popFilter.type = 'bandpass';
-        popFilter.frequency.value = 1800 + Math.random() * 2200;
-        const popGain = popCtx.createGain();
-        popGain.gain.value = 0.22 * (0.4 + Math.random() * 0.6);
-        osc.connect(popFilter);
-        popFilter.connect(popGain);
-        popGain.connect(this.masterGain);
-        osc.start();
-      }, 280);
+      this.scheduleCrackle();
     }
 
     source.start();
@@ -187,10 +186,43 @@ class AmbientAudioEngine {
     this.currentType = sound;
   }
 
-  private keepAliveOsc: OscillatorNode | null = null;
-  private keepAliveGain: GainNode | null = null;
+  private scheduleCrackle(): void {
+    if (this.currentType !== 'fireplace') return;
+    const delay = 0.2 + Math.random() * 0.35;
+    this.crackleTimeoutId = window.setTimeout(() => {
+      if (this.currentType !== 'fireplace' || !this.ctx || !this.masterGain) return;
+      if (Math.random() <= 0.42) {
+        try {
+          const popCtx = this.ctx;
+          if (popCtx.state === 'suspended') {
+            popCtx.resume().catch(() => {});
+          }
+          const osc = popCtx.createBufferSource();
+          const len = Math.floor(popCtx.sampleRate * 0.012);
+          const buf = popCtx.createBuffer(1, len, popCtx.sampleRate);
+          const ch = buf.getChannelData(0);
+          for (let i = 0; i < len; i++) {
+            ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.22));
+          }
+          osc.buffer = buf;
+          const popFilter = popCtx.createBiquadFilter();
+          popFilter.type = 'bandpass';
+          popFilter.frequency.value = 1700 + Math.random() * 2300;
+          const popGain = popCtx.createGain();
+          popGain.gain.value = 0.26 * (0.35 + Math.random() * 0.65);
+          osc.connect(popFilter);
+          popFilter.connect(popGain);
+          popGain.connect(this.masterGain);
+          osc.start();
+        } catch {
+          // Ignore
+        }
+      }
+      this.scheduleCrackle();
+    }, delay * 1000);
+  }
 
-  /** Nearly silent Web Audio anchor that keeps the audio thread active during multi-hour narration. */
+  /** Nearly silent Web Audio anchor that keeps the audio thread active during background tab or multi-hour narration. */
   public startKeepAlive(): void {
     const ctx = this.ensureContext();
     if (!ctx || this.keepAliveOsc) return;
