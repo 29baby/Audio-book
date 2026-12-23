@@ -28,6 +28,7 @@ import type {
   Audiobook,
   BookProgress,
   Bookmark,
+  CompanionVoiceConfig,
   CreateBookmarkInput,
   DeepgramVoice,
   ElevenLabsVoice,
@@ -130,6 +131,7 @@ export default function App() {
             ...prev.preferences,
             theme: profile.preferredTheme,
             voiceEngine: profile.preferredVoiceEngine,
+            dailyGoalMinutes: profile.dailyGoalMinutes || prev.preferences.dailyGoalMinutes,
           },
         }));
       })
@@ -331,6 +333,7 @@ export default function App() {
   const pendingActionRef = useRef<{
     bookId: string;
     autoPlay: boolean;
+    chapterIndex?: number;
     bookmark?: Bookmark;
   } | null>(null);
 
@@ -352,6 +355,10 @@ export default function App() {
       }
       return;
     }
+    if (typeof pending.chapterIndex === 'number') {
+      engine.selectChapter(pending.chapterIndex, pending.autoPlay);
+      return;
+    }
     if (pending.autoPlay) engine.play();
   }, [activeBook, engine]);
 
@@ -371,11 +378,42 @@ export default function App() {
         }
         return;
       }
+      engine.stopAll();
       pendingActionRef.current = { bookId: book.id, autoPlay: true };
       setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
       setActiveView('player');
     },
     [activeBook?.id, activeView, engine]
+  );
+
+  const handleTogglePlayBookInline = useCallback(
+    (book: Audiobook) => {
+      if (activeBook?.id === book.id) {
+        engine.togglePlay();
+        return;
+      }
+      engine.stopAll();
+      pendingActionRef.current = { bookId: book.id, autoPlay: true };
+      setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
+    },
+    [activeBook?.id, engine]
+  );
+
+  const handlePlayChapterInline = useCallback(
+    (book: Audiobook, chapterIndex: number) => {
+      if (activeBook?.id === book.id) {
+        engine.selectChapter(chapterIndex, true);
+        return;
+      }
+      engine.stopAll();
+      pendingActionRef.current = {
+        bookId: book.id,
+        autoPlay: true,
+        chapterIndex,
+      };
+      setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
+    },
+    [activeBook?.id, engine]
   );
 
   const handleImportedBook = useCallback(
@@ -387,13 +425,14 @@ export default function App() {
       }));
       showToast(`Imported “${book.title}”`);
       if (startPlaying) {
+        engine.stopAll();
         pendingActionRef.current = { bookId: book.id, autoPlay: true };
         setActiveView('player');
       } else {
         setActiveView('library');
       }
     },
-    [showToast]
+    [engine, showToast]
   );
 
   const handleDeleteBook = useCallback(
@@ -490,6 +529,7 @@ export default function App() {
           engine.play();
         }
       } else {
+        engine.stopAll();
         pendingActionRef.current = { bookId: target.id, autoPlay: true, bookmark: bm };
         setState((prev) => ({ ...prev, lastActiveBookId: target.id }));
       }
@@ -676,6 +716,38 @@ export default function App() {
         state.preferences.elevenLabsVoiceId
       ? `${state.preferences.elevenLabsVoiceName || 'Narrator'} · ElevenLabs`
       : `${activeProfile.name} · ${activeProfile.accent}`;
+  const companionVoiceConfig: CompanionVoiceConfig = useMemo(
+    () => ({
+      voiceEngine: state.preferences.voiceEngine,
+      voiceProfileId: state.preferences.voiceProfileId,
+      voicePitch: state.preferences.voicePitch,
+      voiceURI: state.preferences.voiceURI,
+      deepgramVoiceId: state.preferences.deepgramVoiceId,
+      elevenLabsVoiceId: state.preferences.elevenLabsVoiceId,
+      elevenLabsModelId: state.preferences.elevenLabsModelId,
+      elevenLabsStability: state.preferences.elevenLabsStability,
+      elevenLabsSimilarity: state.preferences.elevenLabsSimilarity,
+      elevenLabsStyle: state.preferences.elevenLabsStyle,
+      playbackRate: state.preferences.playbackRate,
+      audioVolume: state.preferences.audioVolume,
+      activeVoiceLabel,
+    }),
+    [
+      activeVoiceLabel,
+      state.preferences.audioVolume,
+      state.preferences.deepgramVoiceId,
+      state.preferences.elevenLabsModelId,
+      state.preferences.elevenLabsSimilarity,
+      state.preferences.elevenLabsStability,
+      state.preferences.elevenLabsStyle,
+      state.preferences.elevenLabsVoiceId,
+      state.preferences.playbackRate,
+      state.preferences.voiceEngine,
+      state.preferences.voicePitch,
+      state.preferences.voiceProfileId,
+      state.preferences.voiceURI,
+    ]
+  );
   const currentChapterObj =
     engine.effectiveChapters[engine.chapterIndex] ?? activeBook?.chapters[0];
   const currentChapterTitle = currentChapterObj?.title ?? activeBook?.title ?? '';
@@ -732,17 +804,40 @@ export default function App() {
           <LibraryView
             books={books}
             progressByBookId={state.progressByBookId}
+            bookmarks={state.bookmarks}
+            listeningLog={state.listeningLog}
             activeBookId={activeBook?.id ?? null}
+            activeChapterIndex={engine.chapterIndex}
+            activeSentenceIndex={engine.sentenceIndex}
+            activeCurrentTime={engine.currentTime}
+            playbackRate={state.preferences.playbackRate}
             isPlaying={engine.isPlaying}
             minutesToday={minutesToday}
             bookmarkCount={state.bookmarks.length}
             activeVoiceLabel={activeVoiceLabel}
+            voiceConfig={companionVoiceConfig}
+            dailyGoalMinutes={state.preferences.dailyGoalMinutes}
+            weeklyGoalDays={state.preferences.weeklyGoalDays}
+            celebrateGoals={state.preferences.celebrateGoals}
+            lastCelebratedDailyDate={state.preferences.lastCelebratedDailyDate}
+            lastCelebratedWeeklyKey={state.preferences.lastCelebratedWeeklyKey}
             theme={state.preferences.theme}
             onToggleTheme={handleToggleTheme}
+            onUpdateGoals={handleUpdatePrefs}
             onPlayBook={handlePlayBook}
+            onTogglePlayInline={handleTogglePlayBookInline}
+            onPlayChapterInline={handlePlayChapterInline}
+            onSkipBy={engine.skipBy}
+            onCycleSpeed={handleCycleSpeed}
+            onPauseBook={engine.pause}
+            onAddBookmark={handleAddBookmark}
+            onJumpToBookmark={handleJumpToBookmark}
+            onDeleteBookmark={handleDeleteBookmark}
             onDeleteBook={handleDeleteBook}
             onOpenImport={openImport}
             onOpenVoices={() => setActiveView('voices')}
+            onOpenBookmarks={() => setActiveView('bookmarks')}
+            onNotice={showToast}
           />
         )}
 
@@ -762,6 +857,7 @@ export default function App() {
             speechNotice={engine.speechNotice}
             playbackRate={state.preferences.playbackRate}
             activeVoiceLabel={activeVoiceLabel}
+            voiceConfig={companionVoiceConfig}
             sleepOption={engine.sleepOption}
             sleepRemainingSec={engine.sleepRemainingSec}
             transcriptSize={state.preferences.transcriptSize}
@@ -840,9 +936,12 @@ export default function App() {
             importedCount={books.length}
             bookmarkCount={state.bookmarks.length}
             minutesToday={minutesToday}
-            onProfileUpdated={(patch) =>
-              setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev))
-            }
+            onProfileUpdated={(patch) => {
+              setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+              if (patch.dailyGoalMinutes !== undefined) {
+                handleUpdatePrefs({ dailyGoalMinutes: patch.dailyGoalMinutes });
+              }
+            }}
             onApplySyncedPreferences={({ theme, voiceEngine }) =>
               handleUpdatePrefs({ theme, voiceEngine })
             }

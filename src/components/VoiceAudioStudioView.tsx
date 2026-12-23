@@ -4,6 +4,7 @@ import {
   AudioWaveform,
   Check,
   Loader2,
+  Music,
   Play,
   RefreshCw,
   RotateCcw,
@@ -20,7 +21,11 @@ import {
   matchBestVoice,
   VOICE_PROFILES,
 } from '../data/voices';
-import { ambientEngine } from '../services/ambientAudio';
+import {
+  SOUNDSCAPE_CATALOG,
+  ambientEngine,
+  type AmbientPlaybackState,
+} from '../services/ambientAudio';
 import type {
   AmbientSound,
   AudioEqSettings,
@@ -54,12 +59,7 @@ interface VoiceAudioStudioViewProps {
   onResetDefaults: () => void;
 }
 
-const AMBIENT_OPTIONS: { id: AmbientSound; label: string; note: string }[] = [
-  { id: 'off', label: 'Off', note: 'Pure voice' },
-  { id: 'rain', label: 'Soft Rain', note: 'Gentle drizzle' },
-  { id: 'fireplace', label: 'Fireplace', note: 'Warm crackle' },
-  { id: 'brown-noise', label: 'Library Hush', note: 'Deep focus bed' },
-];
+const SOUNDSCAPE_OPTIONS = SOUNDSCAPE_CATALOG;
 
 const ELEVENLABS_MODELS: { id: ElevenLabsModelId; label: string; note: string }[] = [
   {
@@ -129,6 +129,13 @@ export function VoiceAudioStudioView({
   const [sampleText, setSampleText] = useState(
     'Rain tapped gently against the window as the story unfolded, clear and unhurried, like a friend reading aloud by lamplight.'
   );
+  const [ambientState, setAmbientState] = useState<AmbientPlaybackState>(() =>
+    ambientEngine.getState()
+  );
+
+  useEffect(() => {
+    return ambientEngine.subscribe(setAmbientState);
+  }, []);
 
   const previewUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -177,7 +184,7 @@ export function VoiceAudioStudioView({
       }
     }
     if (!isBookPlaying) {
-      ambientEngine.stop();
+      ambientEngine.stopFromBook();
     }
   };
 
@@ -241,13 +248,13 @@ export function VoiceAudioStudioView({
       if (previewTokenRef.current !== myToken) return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stop();
+      if (!isBookPlaying) ambientEngine.stopFromBook();
     };
     audio.onerror = () => {
       if (previewTokenRef.current !== myToken) return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stop();
+      if (!isBookPlaying) ambientEngine.stopFromBook();
       setPreviewError('Unable to stream free voice preview right now. Please try again.');
     };
 
@@ -258,7 +265,7 @@ export function VoiceAudioStudioView({
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stop();
+      if (!isBookPlaying) ambientEngine.stopFromBook();
       setPreviewError('Unable to play the voice preview. Tap Hear again to retry.');
     }
   };
@@ -374,12 +381,12 @@ export function VoiceAudioStudioView({
           URL.revokeObjectURL(previewBlobUrlRef.current);
           previewBlobUrlRef.current = null;
         }
-        if (!isBookPlaying) ambientEngine.stop();
+        if (!isBookPlaying) ambientEngine.stopFromBook();
       };
       audio.onerror = () => {
         if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
-        if (!isBookPlaying) ambientEngine.stop();
+        if (!isBookPlaying) ambientEngine.stopFromBook();
         setPreviewError('Unable to play the generated preview audio.');
       };
 
@@ -391,7 +398,7 @@ export function VoiceAudioStudioView({
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stop();
+      if (!isBookPlaying) ambientEngine.stopFromBook();
       setPreviewError(
         err instanceof Error ? err.message : 'Unable to generate voice preview.'
       );
@@ -475,12 +482,12 @@ export function VoiceAudioStudioView({
           URL.revokeObjectURL(previewBlobUrlRef.current);
           previewBlobUrlRef.current = null;
         }
-        if (!isBookPlaying) ambientEngine.stop();
+        if (!isBookPlaying) ambientEngine.stopFromBook();
       };
       audio.onerror = () => {
         if (previewTokenRef.current !== myToken) return;
         setPreviewingId(null);
-        if (!isBookPlaying) ambientEngine.stop();
+        if (!isBookPlaying) ambientEngine.stopFromBook();
         setPreviewError('Unable to play the generated Deepgram preview audio.');
       };
 
@@ -492,7 +499,7 @@ export function VoiceAudioStudioView({
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stop();
+      if (!isBookPlaying) ambientEngine.stopFromBook();
       setPreviewError(
         err instanceof Error ? err.message : 'Unable to generate Deepgram preview.'
       );
@@ -1801,19 +1808,66 @@ export function VoiceAudioStudioView({
             />
           </label>
 
-          {/* Ambient Bed */}
-          <div className="pt-2">
-            <p className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0] mb-2">
-              Background Ambience
-            </p>
+          {/* Independent Landscape Soundscapes (layer over music or books) */}
+          <div className="pt-2 space-y-3 border-t border-[#d8d2c4] dark:border-[#2c322e]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="flex items-center gap-2">
+                <Music className="h-4 w-4 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+                <p className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                  Landscape Soundscapes
+                </p>
+              </div>
+              {preferences.ambientSound !== 'off' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    ambientEngine.toggleStandalone(
+                      preferences.ambientSound,
+                      preferences.ambientVolume
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    ambientState.standalone &&
+                    ambientState.sound === preferences.ambientSound &&
+                    ambientState.isPlaying
+                      ? 'border-[#5d2833] bg-[#5d2833] text-[#fcfbf8] dark:border-[#d4aeb4] dark:bg-[#d4aeb4] dark:text-[#1b1416]'
+                      : 'border-[#1a3b2b] bg-[#dce8df] text-[#163626] hover:bg-[#cfe0d4] dark:border-[#353c37] dark:bg-[#223429] dark:text-[#b8cfc0]'
+                  }`}
+                >
+                  {ambientState.standalone &&
+                  ambientState.sound === preferences.ambientSound &&
+                  ambientState.isPlaying ? (
+                    <>
+                      <Square className="h-3 w-3 fill-current" />
+                      Stop Background
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3 w-3 fill-current" />
+                      Play Outside Tab
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {AMBIENT_OPTIONS.map((opt) => {
+              {SOUNDSCAPE_OPTIONS.map((opt) => {
                 const active = preferences.ambientSound === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => onUpdatePrefs({ ambientSound: opt.id })}
+                    onClick={() => {
+                      onUpdatePrefs({ ambientSound: opt.id });
+                      if (opt.id === 'off') {
+                        ambientEngine.stop();
+                      } else if (ambientState.standalone) {
+                        ambientEngine.play(opt.id, preferences.ambientVolume, {
+                          standalone: true,
+                        });
+                      }
+                    }}
                     className={`rounded-lg border px-2.5 py-2 text-center text-xs font-semibold cursor-pointer transition-colors ${
                       active
                         ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
@@ -1825,19 +1879,59 @@ export function VoiceAudioStudioView({
                 );
               })}
             </div>
+
+            {ambientState.error && (
+              <p
+                role="alert"
+                className="rounded-lg border border-[#d6b3b3] bg-[#f9eded] px-3 py-2 text-[11px] font-medium text-[#7c2828] dark:border-[#5b3434] dark:bg-[#2c1c1c] dark:text-[#efb8b8]"
+              >
+                {ambientState.error}
+              </p>
+            )}
+
             {preferences.ambientSound !== 'off' && (
-              <div className="mt-3">
-                <SliderRow
-                  label="Ambience Level"
-                  valueLabel={`${Math.round(preferences.ambientVolume * 100)}%`}
-                  min={0.05}
-                  max={0.8}
-                  step={0.05}
-                  value={preferences.ambientVolume}
-                  onChange={(v) => onUpdatePrefs({ ambientVolume: v })}
-                />
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePrefs({
+                      ambientVolume: preferences.ambientVolume > 0 ? 0 : 0.25,
+                    })
+                  }
+                  aria-label={
+                    preferences.ambientVolume > 0
+                      ? 'Mute landscape sound'
+                      : 'Unmute landscape sound'
+                  }
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#222723] cursor-pointer transition-colors"
+                >
+                  {preferences.ambientVolume === 0 ? (
+                    <VolumeX className="h-4 w-4" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" />
+                  )}
+                </button>
+                <div className="flex-1">
+                  <SliderRow
+                    label="Soundscape Level"
+                    valueLabel={
+                      preferences.ambientVolume === 0
+                        ? '0% (Muted)'
+                        : `${Math.round(preferences.ambientVolume * 100)}%`
+                    }
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={preferences.ambientVolume}
+                    onChange={(v) => onUpdatePrefs({ ambientVolume: v })}
+                  />
+                </div>
               </div>
             )}
+
+            <p className="text-[10px] leading-relaxed text-[#626b64] dark:text-[#8e9790]">
+              Independent nature ambience — layer rain or fireplace on top of your audiobook or the Music Library in the Library tab.
+            </p>
           </div>
         </section>
       </div>

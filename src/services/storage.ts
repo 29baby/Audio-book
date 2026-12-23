@@ -32,6 +32,9 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   eqPreset: EQ_PRESETS[0].id,
   transcriptSize: 'md',
   autoScrollTranscript: true,
+  dailyGoalMinutes: 30,
+  weeklyGoalDays: 5,
+  celebrateGoals: true,
 };
 
 export const DEFAULT_STATE: StoredState = {

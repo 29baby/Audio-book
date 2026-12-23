@@ -21,6 +21,7 @@ import type {
   Audiobook,
   Bookmark,
   Chapter,
+  CompanionVoiceConfig,
   CreateBookmarkInput,
   SentenceSpan,
   SleepTimerOption,
@@ -36,6 +37,7 @@ import {
 import { resolveBookmarkMetadata } from '../utils/bookmarkShare';
 import { BookmarkShareModal } from './BookmarkShareModal';
 import { CoverArt } from './CoverArt';
+import { BookCompanionPanel } from './BookCompanionPanel';
 
 interface NowPlayingViewProps {
   book: Audiobook | null;
@@ -52,6 +54,7 @@ interface NowPlayingViewProps {
   speechNotice: string | null;
   playbackRate: number;
   activeVoiceLabel: string;
+  voiceConfig?: CompanionVoiceConfig;
   sleepOption: SleepTimerOption;
   sleepRemainingSec: number | null;
   transcriptSize: TranscriptSize;
@@ -76,7 +79,7 @@ interface NowPlayingViewProps {
   onNotice?: (message: string) => void;
 }
 
-type StudioTab = 'transcript' | 'chapters' | 'notes';
+type StudioTab = 'transcript' | 'chapters' | 'notes' | 'companion';
 type ComposerScope = 'sentence' | 'paragraph' | 'custom';
 
 const SPEED_OPTIONS = [0.7, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0];
@@ -109,6 +112,7 @@ export function NowPlayingView({
   speechNotice,
   playbackRate,
   activeVoiceLabel,
+  voiceConfig,
   sleepOption,
   sleepRemainingSec,
   transcriptSize,
@@ -804,6 +808,19 @@ export function NowPlayingView({
               >
                 Notes ({bookBookmarks.length})
               </button>
+              <button
+                role="tab"
+                type="button"
+                aria-selected={activeTab === 'companion'}
+                onClick={() => setActiveTab('companion')}
+                className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                  activeTab === 'companion'
+                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                    : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
+                }`}
+              >
+                Companion
+              </button>
             </div>
 
             {activeTab === 'transcript' && book.sourceType === 'tts' && (
@@ -1146,6 +1163,25 @@ export function NowPlayingView({
                   );
                 })
               )}
+            </div>
+          )}
+
+          {activeTab === 'companion' && (
+            <div className="p-4 sm:p-6">
+              <BookCompanionPanel
+                book={book}
+                chapters={chapterList}
+                chapterIndex={chapterIndex}
+                sentenceIndex={sentenceIndex}
+                isBookPlaying={isPlaying}
+                playbackRate={playbackRate}
+                voiceConfig={voiceConfig}
+                onPauseBook={() => {
+                  if (isPlaying) onTogglePlay();
+                }}
+                onSaveNote={onAddBookmark}
+                onNotice={onNotice}
+              />
             </div>
           )}
         </section>

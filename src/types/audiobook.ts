@@ -7,7 +7,35 @@ export type Genre =
   | 'Study & Notes'
   | 'Audio Files';
 
-export type AmbientSound = 'off' | 'rain' | 'fireplace' | 'brown-noise';
+export type AmbientSound =
+  | 'off'
+  | 'rain'
+  | 'fireplace'
+  | 'brown-noise'
+  | 'gymnopedie-1'
+  | 'prelude-c'
+  | 'moonlight-hall'
+  | 'night-docks-sax'
+  | 'smooth-lovin'
+  | 'jazz-brunch'
+  | 'bossa-antigua'
+  | 'lobby-time';
+
+export interface CompanionVoiceConfig {
+  voiceEngine: VoiceEngine;
+  voiceProfileId: string;
+  voicePitch: number;
+  voiceURI: string;
+  deepgramVoiceId: string;
+  elevenLabsVoiceId: string;
+  elevenLabsModelId: ElevenLabsModelId;
+  elevenLabsStability: number;
+  elevenLabsSimilarity: number;
+  elevenLabsStyle: number;
+  playbackRate: number;
+  audioVolume: number;
+  activeVoiceLabel?: string;
+}
 
 export type SleepTimerOption =
   | 'off'
@@ -187,6 +215,11 @@ export interface UserPreferences {
   eqPreset: string;
   transcriptSize: TranscriptSize;
   autoScrollTranscript: boolean;
+  dailyGoalMinutes: number;
+  weeklyGoalDays: number;
+  celebrateGoals: boolean;
+  lastCelebratedDailyDate?: string;
+  lastCelebratedWeeklyKey?: string;
 }
 
 export interface StoredState {

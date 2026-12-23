@@ -1,14 +1,20 @@
 import 'dotenv/config';
 import dns from 'node:dns/promises';
+import { existsSync, mkdirSync, promises as fsp } from 'node:fs';
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import { GoogleGenAI } from '@google/genai';
 import express, { type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
+import { MUSIC_STREAM_URLS } from './src/data/musicCatalog.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3623,6 +3629,430 @@ async function startServer() {
       res.status(404).end();
     }
   });
+
+  // Server-side AI Book Companion (spoiler-safe reading assistant & story catch-up)
+  const getGeminiClient = () => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) return null;
+    return new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  };
+
+  app.post(
+    '/api/book-companion',
+    express.json({ limit: '2mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const ai = getGeminiClient();
+        if (!ai) {
+          res.status(503).json({
+            error:
+              'The AI book companion needs a configured Gemini API key in Settings > Secrets.',
+          });
+          return;
+        }
+
+        const body = req.body as Record<string, unknown> | null;
+        if (!body || typeof body !== 'object') {
+          res.status(400).json({ error: 'Invalid request body.' });
+          return;
+        }
+
+        const question =
+          typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+        if (!question) {
+          res.status(400).json({ error: 'Please enter a question about the book.' });
+          return;
+        }
+
+        const rawMode = typeof body.mode === 'string' ? body.mode : 'full_book';
+        const mode: 'before_reading' | 'up_to_spot' | 'full_book' =
+          rawMode === 'before_reading' || rawMode === 'up_to_spot'
+            ? rawMode
+            : 'full_book';
+
+        const bookTitle =
+          typeof body.bookTitle === 'string'
+            ? body.bookTitle.trim().slice(0, 240)
+            : 'Untitled Book';
+        const bookAuthor =
+          typeof body.bookAuthor === 'string'
+            ? body.bookAuthor.trim().slice(0, 160)
+            : 'Unknown author';
+        const chapterLabel =
+          typeof body.chapterLabel === 'string'
+            ? body.chapterLabel.trim().slice(0, 180)
+            : '';
+        const hasTranscript = body.hasTranscript !== false;
+        const contextText =
+          typeof body.contextText === 'string'
+            ? body.contextText.trim().slice(0, 500_000)
+            : '';
+
+        const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
+        const historyTurns = rawHistory
+          .filter(
+            (item): item is { role: 'user' | 'assistant'; text: string } =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              ((item as { role?: unknown }).role === 'user' ||
+                (item as { role?: unknown }).role === 'assistant') &&
+              typeof (item as { text?: unknown }).text === 'string'
+          )
+          .map((item) => ({
+            role: item.role,
+            text: item.text.trim().slice(0, 2000),
+          }))
+          .filter((item) => item.text.length > 0);
+
+        const modeGuidance =
+          mode === 'before_reading'
+            ? [
+                'MODE: BEFORE READING (Strictly Spoiler-Free).',
+                'Help the reader get oriented before they start: look past frontmatter praise or copyright notes to focus on the premise, tone, setting, early main characters, and themes.',
+                'Do NOT reveal plot twists, deaths, betrayals, endings, or later chapter events.',
+              ].join(' ')
+            : mode === 'up_to_spot'
+            ? [
+                `MODE: UP TO READER'S CURRENT SPOT${chapterLabel ? ` (${chapterLabel})` : ''} (Strictly Spoiler-Safe).`,
+                'Act as an attentive reading companion helping them catch up on the story, remember who each character is, and clarify what just happened.',
+                'Rely ONLY on events and character details visible in the excerpt provided below and never spoil anything that happens later in the book.',
+                'If the reader is still in frontmatter or asks about characters not yet introduced, let them know briefly and mention they can switch to Full Book mode right above to explore the entire story.',
+              ].join(' ')
+            : [
+                'MODE: FULL BOOK.',
+                'You have access to the full story text provided below. Help the reader learn the plot, track every character and how they connect across chapters, explain scenes, recap story arcs, and clarify anything confusing.',
+                'Mention which chapter events occur in when helpful so the reader can follow the story easily.',
+              ].join(' ');
+
+        const systemInstruction = [
+          `You are Folio's thoughtful reading companion for "${bookTitle}" by ${bookAuthor}.`,
+          modeGuidance,
+          hasTranscript
+            ? 'Ground every character, plot, and concept detail in the supplied book text first. If a detail is absent from the supplied text, state that clearly rather than inventing facts.'
+            : 'No full text transcript is attached to this audio file yet. Use the book title, author, and description carefully, and remind the reader briefly that you are answering from limited metadata if specific scene details are unavailable.',
+          'Write warm, clear, natural prose in short paragraphs or concise bullet points so the answer is equally pleasant to read on screen and to listen to aloud.',
+          'Avoid markdown headers, code fences, or noisy formatting symbols.',
+        ].join('\n\n');
+
+        const contextBlock = contextText
+          ? `Book excerpt (${mode === 'before_reading' ? 'opening & overview' : mode === 'up_to_spot' ? 'text read so far' : 'sampled across the book'}):\n"""\n${contextText}\n"""`
+          : 'No book text excerpt is available.';
+
+        const normalizedHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+        for (const turn of historyTurns) {
+          if (normalizedHistory.length === 0 && turn.role !== 'user') continue;
+          const prev = normalizedHistory[normalizedHistory.length - 1];
+          if (prev && prev.role === turn.role) {
+            normalizedHistory[normalizedHistory.length - 1] = turn;
+          } else {
+            normalizedHistory.push(turn);
+          }
+        }
+        if (
+          normalizedHistory.length > 0 &&
+          normalizedHistory[normalizedHistory.length - 1].role === 'user'
+        ) {
+          normalizedHistory.pop();
+        }
+
+        const inputMessages: Array<{
+          type: 'user_input' | 'model_output';
+          content: Array<{ type: 'text'; text: string }>;
+        }> = [];
+
+        if (normalizedHistory.length === 0) {
+          inputMessages.push({
+            type: 'user_input',
+            content: [{ type: 'text', text: `${contextBlock}\n\nReader question: ${question}` }],
+          });
+        } else {
+          inputMessages.push({
+            type: 'user_input',
+            content: [
+              {
+                type: 'text',
+                text: `${contextBlock}\n\nReader question: ${normalizedHistory[0].text}`,
+              },
+            ],
+          });
+          for (let i = 1; i < normalizedHistory.length; i += 1) {
+            const turn = normalizedHistory[i];
+            inputMessages.push({
+              type: turn.role === 'user' ? 'user_input' : 'model_output',
+              content: [{ type: 'text', text: turn.text }],
+            });
+          }
+          inputMessages.push({
+            type: 'user_input',
+            content: [{ type: 'text', text: question }],
+          });
+        }
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: inputMessages,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+
+        const answer = interaction.output_text?.trim();
+        if (!answer) {
+          res.status(502).json({
+            error: 'The companion returned an empty response. Please try asking again.',
+          });
+          return;
+        }
+
+        res.json({ answer, mode });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unexpected companion error.';
+        const lower = msg.toLowerCase();
+        if (lower.includes('api_key') || lower.includes('permission_denied') || lower.includes('403')) {
+          res.status(403).json({
+            error:
+              'Could not reach Gemini with the configured key. Please check Settings > Secrets.',
+          });
+          return;
+        }
+        if (lower.includes('resource_exhausted') || lower.includes('429')) {
+          res.status(429).json({
+            error:
+              'The AI companion is temporarily rate-limited. Please wait a moment and try again.',
+          });
+          return;
+        }
+        console.error('[book-companion] error:', msg);
+        res.status(500).json({ error: 'Could not get an answer right now. Please try again.' });
+      }
+    }
+  );
+
+  // Legacy ambient ID aliases mapped to the shared 91-track MUSIC_STREAM_URLS allow-list
+  const LEGACY_TRACK_ALIASES: Record<string, string> = {
+    'gymnopedie-1': '601',
+    'prelude-c': '599',
+    'moonlight-hall': '614',
+    'night-docks-sax': '493',
+    'smooth-lovin': '39',
+    'jazz-brunch': '528',
+    'bossa-antigua': '127',
+    'lobby-time': '148',
+  };
+
+  const resolveMusicEntry = (rawId: string): { key: string; url: string; label: string } | null => {
+    const clean = rawId.trim();
+    const mappedId = Object.prototype.hasOwnProperty.call(LEGACY_TRACK_ALIASES, clean)
+      ? LEGACY_TRACK_ALIASES[clean]
+      : clean;
+    if (!Object.prototype.hasOwnProperty.call(MUSIC_STREAM_URLS, mappedId)) {
+      return null;
+    }
+    const found = MUSIC_STREAM_URLS[mappedId];
+    return { key: mappedId, url: found.url, label: found.label };
+  };
+
+  const ALLOWED_GAIN_STEPS = new Set([10, 20, 35, 55, 75, 100]);
+  const AMBIENT_CACHE_DIR = path.join(os.tmpdir(), 'folio-ambient-cache');
+  const ambientCacheInFlight = new Map<string, Promise<string>>();
+
+  const ensureAmbientDir = () => {
+    if (!existsSync(AMBIENT_CACHE_DIR)) {
+      mkdirSync(AMBIENT_CACHE_DIR, { recursive: true });
+    }
+  };
+
+  const downloadAmbientSource = async (id: string, url: string): Promise<string> => {
+    ensureAmbientDir();
+    const rawPath = path.join(AMBIENT_CACHE_DIR, `${id}_raw.mp3`);
+    if (existsSync(rawPath)) {
+      const stat = await fsp.stat(rawPath);
+      if (stat.size > 16_000) return rawPath;
+    }
+
+    const key = `raw:${id}`;
+    const pending = ambientCacheInFlight.get(key);
+    if (pending) return pending;
+
+    const task = (async () => {
+      const tmpPath = `${rawPath}.${Date.now()}.tmp`;
+      const upstream = await fetch(url, {
+        headers: { 'User-Agent': 'FolioReader/1.0' },
+      });
+      if (!upstream.ok) {
+        throw new Error(`Upstream returned ${upstream.status}`);
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      await fsp.writeFile(tmpPath, buf);
+      await fsp.rename(tmpPath, rawPath);
+      return rawPath;
+    })().finally(() => {
+      ambientCacheInFlight.delete(key);
+    });
+
+    ambientCacheInFlight.set(key, task);
+    return task;
+  };
+
+  const getAttenuatedAmbientPath = async (
+    id: string,
+    url: string,
+    gainPct: number
+  ): Promise<string> => {
+    const rawPath = await downloadAmbientSource(id, url);
+    if (gainPct >= 100) return rawPath;
+
+    const outPath = path.join(AMBIENT_CACHE_DIR, `${id}_g${gainPct}.mp3`);
+    if (existsSync(outPath)) {
+      const stat = await fsp.stat(outPath);
+      if (stat.size > 16_000) return outPath;
+    }
+
+    const key = `g:${id}:${gainPct}`;
+    const pending = ambientCacheInFlight.get(key);
+    if (pending) return pending;
+
+    // Perceptual attenuation matching client slider curve (gainPct/100)^2.2
+    const linearFactor = Math.max(0.008, Math.pow(gainPct / 100, 2.2));
+    const task = new Promise<string>((resolve, reject) => {
+      const tmpPath = `${outPath}.${Date.now()}.tmp.mp3`;
+      const ff = spawn('ffmpeg', [
+        '-y',
+        '-loglevel',
+        'error',
+        '-i',
+        rawPath,
+        '-af',
+        `volume=${linearFactor.toFixed(4)}`,
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '96k',
+        tmpPath,
+      ]);
+      ff.on('error', reject);
+      ff.on('close', async (code) => {
+        if (code !== 0) {
+          fsp.unlink(tmpPath).catch(() => {});
+          reject(new Error(`ffmpeg exited with code ${code}`));
+          return;
+        }
+        try {
+          await fsp.rename(tmpPath, outPath);
+          resolve(outPath);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }).finally(() => {
+      ambientCacheInFlight.delete(key);
+    });
+
+    ambientCacheInFlight.set(key, task);
+    return task;
+  };
+
+  const handleMusicStream = async (req: Request, res: Response) => {
+    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
+    const entry = resolveMusicEntry(rawId);
+    if (!entry) {
+      res.status(404).json({ error: 'Unknown music track.' });
+      return;
+    }
+
+    const rawGain = Number(req.query.gain);
+    const useAttenuated =
+      Number.isFinite(rawGain) && ALLOWED_GAIN_STEPS.has(rawGain) && rawGain < 100;
+
+    if (useAttenuated) {
+      try {
+        const filePath = await getAttenuatedAmbientPath(entry.key, entry.url, rawGain);
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.sendFile(filePath);
+        return;
+      } catch {
+        // Fall through to normal direct fast stream if ffmpeg is unavailable
+      }
+    }
+
+    const cachedRawPath = path.join(AMBIENT_CACHE_DIR, `${entry.key}_raw.mp3`);
+    if (existsSync(cachedRawPath)) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(cachedRawPath);
+      return;
+    }
+
+    const abortController = new AbortController();
+    const onClose = () => abortController.abort();
+    req.on('close', onClose);
+
+    try {
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': 'FolioReader/1.0',
+      };
+      const rangeHeader =
+        typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+      if (/^bytes=\d*-\d*$/.test(rangeHeader)) {
+        upstreamHeaders.Range = rangeHeader;
+      }
+
+      const upstream = await fetch(entry.url, {
+        headers: upstreamHeaders,
+        signal: abortController.signal,
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(502).json({ error: `Could not load ${entry.label} right now.` });
+        return;
+      }
+
+      res.status(upstream.status === 206 ? 206 : 200);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as unknown as import('node:stream/web').ReadableStream
+      );
+      nodeStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).end();
+        } else {
+          res.end();
+        }
+      });
+      nodeStream.pipe(res);
+
+      downloadAmbientSource(entry.key, entry.url).catch(() => {});
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Music stream unavailable right now.' });
+      }
+    } finally {
+      req.off('close', onClose);
+    }
+  };
+
+  app.get('/api/music/stream/:id', handleMusicStream);
+  app.get('/api/ambient/stream/:id', handleMusicStream);
 
   const httpServer = http.createServer(app);
 

@@ -67,8 +67,39 @@ interface WakeLockSentinelLike {
 const artworkCache = new Map<string, string>();
 
 function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
-  if (book.coverUrl && /^https?:|^data:image\//.test(book.coverUrl)) {
-    return [{ src: book.coverUrl, sizes: '512x512' }];
+  if (book.coverUrl) {
+    const raw = book.coverUrl.trim();
+    if (raw.startsWith('data:image/')) {
+      const mimeMatch = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);/);
+      return [
+        {
+          src: raw,
+          sizes: '512x512',
+          ...(mimeMatch ? { type: mimeMatch[1] } : {}),
+        },
+      ];
+    }
+    if (/^https?:\/\//.test(raw)) {
+      return [{ src: raw, sizes: '512x512' }];
+    }
+    if (raw.startsWith('/') && typeof window !== 'undefined') {
+      const extMatch = raw.toLowerCase().match(/\.(png|jpe?g|webp|gif)(?:\?|$)/);
+      const mime =
+        extMatch?.[1] === 'png'
+          ? 'image/png'
+          : extMatch?.[1] === 'webp'
+          ? 'image/webp'
+          : extMatch?.[1] === 'gif'
+          ? 'image/gif'
+          : 'image/jpeg';
+      return [
+        {
+          src: `${window.location.origin}${raw}`,
+          sizes: '512x512',
+          type: mime,
+        },
+      ];
+    }
   }
   const abstractCover = pickAbstractCoverForBook(book);
   if (abstractCover?.src && typeof window !== 'undefined') {
@@ -164,7 +195,14 @@ export function useAudioEngine({
   const [rawVoices, setRawVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [sleepOption, setSleepOption] = useState<SleepTimerOption>('off');
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
-  const [hydratedChapters, setHydratedChapters] = useState<Chapter[] | null>(null);
+  const [hydratedState, setHydratedState] = useState<{
+    bookId: string;
+    chapters: Chapter[];
+  } | null>(null);
+  const hydratedStateRef = useRef<{
+    bookId: string;
+    chapters: Chapter[];
+  } | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -188,6 +226,7 @@ export function useAudioEngine({
   const audioRetryKeyRef = useRef('');
   const isRestartingVoiceRef = useRef(false);
   const pausedInPlaceRef = useRef(false);
+  const pausedBookIdRef = useRef<string | null>(null);
   const pausedVoiceFingerprintRef = useRef('');
   const isProgrammaticPauseRef = useRef(false);
   const programmaticPauseTimerRef = useRef<number | null>(null);
@@ -196,6 +235,7 @@ export function useAudioEngine({
   const isPlayingRef = useRef(false);
   const chapterIndexRef = useRef(0);
   const sentenceIndexRef = useRef(0);
+  const currentTimeRef = useRef(0);
   const playbackRateRef = useRef(playbackRate);
   const voicePitchRef = useRef(voicePitch);
   const voiceEngineRef = useRef<VoiceEngine>(voiceEngine);
@@ -218,13 +258,18 @@ export function useAudioEngine({
   const keepAliveTimerRef = useRef<number | null>(null);
   const lastLogTickRef = useRef<number | null>(null);
 
-  const pendingPlayAudioRef = useRef(false);
-  const pendingSeekAudioRef = useRef<number | null>(null);
-  const pendingPlayTtsRef = useRef<{ chIdx: number; sentIdx: number } | null>(null);
+  const pendingPlayAudioRef = useRef<string | null>(null);
+  const pendingSeekAudioRef = useRef<{ bookId: string; seconds: number } | null>(null);
+  const pendingPlayTtsRef = useRef<{
+    bookId: string;
+    chIdx: number;
+    sentIdx: number;
+  } | null>(null);
 
   isPlayingRef.current = isPlaying;
   chapterIndexRef.current = chapterIndex;
   sentenceIndexRef.current = sentenceIndex;
+  currentTimeRef.current = currentTime;
   playbackRateRef.current = playbackRate;
   voicePitchRef.current = voicePitch;
   voiceEngineRef.current = voiceEngine;
@@ -243,9 +288,15 @@ export function useAudioEngine({
 
   const effectiveChapters = useMemo<Chapter[]>(() => {
     if (!activeBook) return [];
-    if (hydratedChapters && hydratedChapters.length > 0) return hydratedChapters;
+    if (
+      hydratedState &&
+      hydratedState.bookId === activeBook.id &&
+      hydratedState.chapters.length > 0
+    ) {
+      return hydratedState.chapters;
+    }
     return activeBook.chapters;
-  }, [activeBook, hydratedChapters]);
+  }, [activeBook, hydratedState]);
 
   const effectiveChaptersRef = useRef<Chapter[]>(effectiveChapters);
   effectiveChaptersRef.current = effectiveChapters;
@@ -734,6 +785,7 @@ export function useAudioEngine({
     (pauseNativeAudio = true) => {
       speechSessionRef.current += 1;
       pausedInPlaceRef.current = false;
+      pausedBookIdRef.current = null;
       clearTimers();
       setIsBuffering(false);
       activeUtteranceRef.current = null;
@@ -799,17 +851,23 @@ export function useAudioEngine({
   );
 
   const stopAll = useCallback(() => {
-    pendingPlayAudioRef.current = false;
+    pendingPlayAudioRef.current = null;
+    pendingSeekAudioRef.current = null;
     pendingPlayTtsRef.current = null;
     pausedInPlaceRef.current = false;
+    pausedBookIdRef.current = null;
     cancelSpeech();
     if (audioRef.current) {
       markProgrammaticAudioChange();
-      audioRef.current.pause();
+      try {
+        audioRef.current.pause();
+      } catch {
+        // Ignore
+      }
     }
     setIsPlaying(false);
     isPlayingRef.current = false;
-    ambientEngine.stop();
+    ambientEngine.stopFromBook();
     ambientEngine.stopKeepAlive();
     releaseWakeLock();
   }, [cancelSpeech, markProgrammaticAudioChange, releaseWakeLock]);
@@ -818,12 +876,36 @@ export function useAudioEngine({
     (targetChIdx: number, targetSentIdx: number, fromAutoAdvance = false) => {
       const book = activeBookRef.current;
       if (!book || book.sourceType !== 'tts') return;
-      const chapters = effectiveChaptersRef.current;
+      const targetBookId = book.id;
+      const needsHydration =
+        book.chaptersInIndexedDB ||
+        book.chapters.some((c) => c.paragraphs.length === 0);
+      const hasHydratedForBook =
+        hydratedStateRef.current?.bookId === targetBookId &&
+        hydratedStateRef.current.chapters.length > 0;
+
+      if (loadedBookIdRef.current !== targetBookId || (needsHydration && !hasHydratedForBook)) {
+        pendingPlayTtsRef.current = {
+          bookId: targetBookId,
+          chIdx: targetChIdx,
+          sentIdx: targetSentIdx,
+        };
+        return;
+      }
+
+      const chapters =
+        hydratedStateRef.current?.bookId === targetBookId
+          ? hydratedStateRef.current.chapters
+          : book.chapters;
       const chapter = chapters[targetChIdx];
       if (!chapter) return;
 
       if (chapter.paragraphs.length === 0 && book.chaptersInIndexedDB) {
-        pendingPlayTtsRef.current = { chIdx: targetChIdx, sentIdx: targetSentIdx };
+        pendingPlayTtsRef.current = {
+          bookId: targetBookId,
+          chIdx: targetChIdx,
+          sentIdx: targetSentIdx,
+        };
         return;
       }
 
@@ -883,7 +965,12 @@ export function useAudioEngine({
 
       let didAdvance = false;
       const advanceNext = () => {
-        if (didAdvance || sessionId !== speechSessionRef.current || !isPlayingRef.current) {
+        if (
+          didAdvance ||
+          sessionId !== speechSessionRef.current ||
+          !isPlayingRef.current ||
+          activeBookRef.current?.id !== targetBookId
+        ) {
           return;
         }
         didAdvance = true;
@@ -928,7 +1015,7 @@ export function useAudioEngine({
           setIsPlaying(false);
           isPlayingRef.current = false;
           pausedInPlaceRef.current = false;
-          ambientEngine.stop();
+          ambientEngine.stopFromBook();
           ambientEngine.stopKeepAlive();
           releaseWakeLock();
           persistProgress(
@@ -957,7 +1044,13 @@ export function useAudioEngine({
           apiSpeed: number,
           playRetryCount = 0
         ) => {
-          if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
+          if (
+            sessionId !== speechSessionRef.current ||
+            !isPlayingRef.current ||
+            activeBookRef.current?.id !== targetBookId
+          ) {
+            return;
+          }
           const el = audioRef.current;
           if (!el) return;
 
@@ -1153,10 +1246,27 @@ export function useAudioEngine({
     stopAll();
     freeConsecutiveFailsRef.current = 0;
     audioRetryKeyRef.current = '';
+    activeSpanStartSecRef.current = 0;
+    activeClipApiSpeedRef.current = 1;
+    midClipPrefetchKeyRef.current = '';
     setAudioError(null);
     setSpeechNotice(null);
-    setHydratedChapters(null);
+    hydratedStateRef.current = null;
+    setHydratedState(null);
+    effectiveChaptersRef.current = activeBook ? activeBook.chapters : [];
     loadedBookIdRef.current = newId;
+
+    // Completely clear the previous book's <audio> src so stale audio can never play or linger
+    if (audioRef.current) {
+      markProgrammaticAudioChange(300);
+      try {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
+      } catch {
+        // Ignore
+      }
+    }
 
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
@@ -1189,7 +1299,12 @@ export function useAudioEngine({
       setIsLoadingAudio(true);
       loadAudioBlob(activeBook.id)
         .then((blob) => {
-          if (loadedBookIdRef.current !== activeBook.id) return;
+          if (
+            loadedBookIdRef.current !== activeBook.id ||
+            activeBookRef.current?.id !== activeBook.id
+          ) {
+            return;
+          }
           if (!blob) {
             setAudioError(
               'The local audio file could not be found in browser storage. Please re-import it.'
@@ -1200,6 +1315,7 @@ export function useAudioEngine({
           const url = URL.createObjectURL(blob);
           objectUrlRef.current = url;
           if (audioRef.current) {
+            markProgrammaticAudioChange(250);
             audioRef.current.src = url;
             audioRef.current.playbackRate = playbackRateRef.current;
             audioRef.current.volume = audioVolumeRef.current;
@@ -1215,6 +1331,7 @@ export function useAudioEngine({
       return;
     }
 
+    audioModeRef.current = 'cloud';
     setAudioDuration(0);
     const needsHydration =
       activeBook.chaptersInIndexedDB ||
@@ -1224,7 +1341,12 @@ export function useAudioEngine({
       setIsLoadingAudio(true);
       loadBookChapters(activeBook.id)
         .then((chapters) => {
-          if (loadedBookIdRef.current !== activeBook.id) return;
+          if (
+            loadedBookIdRef.current !== activeBook.id ||
+            activeBookRef.current?.id !== activeBook.id
+          ) {
+            return;
+          }
           if (!chapters || chapters.length === 0) {
             setAudioError(
               'Stored text for this book could not be found. Please re-import the file.'
@@ -1232,19 +1354,22 @@ export function useAudioEngine({
             setIsLoadingAudio(false);
             return;
           }
+          const nextHydrated = { bookId: activeBook.id, chapters };
+          hydratedStateRef.current = nextHydrated;
           effectiveChaptersRef.current = chapters;
-          setHydratedChapters(chapters);
+          setHydratedState(nextHydrated);
           setIsLoadingAudio(false);
-          if (pendingPlayTtsRef.current) {
+          if (pendingPlayTtsRef.current?.bookId === activeBook.id) {
             const target = pendingPlayTtsRef.current;
             pendingPlayTtsRef.current = null;
+            const safeCh = Math.max(0, Math.min(chapters.length - 1, target.chIdx));
             freeConsecutiveFailsRef.current = 0;
             setIsPlaying(true);
             isPlayingRef.current = true;
             ambientEngine.stopKeepAlive();
             ensureNativeAudioReady();
             acquireWakeLock();
-            speakFrom(target.chIdx, target.sentIdx);
+            speakFrom(safeCh, target.sentIdx);
           }
         })
         .catch(() => {
@@ -1253,9 +1378,23 @@ export function useAudioEngine({
           setIsLoadingAudio(false);
         });
     } else {
+      const nextHydrated = { bookId: activeBook.id, chapters: activeBook.chapters };
+      hydratedStateRef.current = nextHydrated;
       effectiveChaptersRef.current = activeBook.chapters;
-      setHydratedChapters(activeBook.chapters);
+      setHydratedState(nextHydrated);
       setIsLoadingAudio(false);
+      if (pendingPlayTtsRef.current?.bookId === activeBook.id) {
+        const target = pendingPlayTtsRef.current;
+        pendingPlayTtsRef.current = null;
+        const safeCh = Math.max(0, Math.min(Math.max(0, activeBook.chapters.length - 1), target.chIdx));
+        freeConsecutiveFailsRef.current = 0;
+        setIsPlaying(true);
+        isPlayingRef.current = true;
+        ambientEngine.stopKeepAlive();
+        ensureNativeAudioReady();
+        acquireWakeLock();
+        speakFrom(safeCh, target.sentIdx);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBook?.id]);
@@ -1284,12 +1423,12 @@ export function useAudioEngine({
     }
   }, [audioVolume]);
 
-  // Ambient sound sync
+  // Ambient sound sync (leaves standalone background music playing if user enabled it)
   useEffect(() => {
     if (isPlaying && ambientSound !== 'off') {
       ambientEngine.play(ambientSound, ambientVolume);
-    } else {
-      ambientEngine.stop();
+    } else if (!ambientEngine.isStandalone()) {
+      ambientEngine.stopFromBook();
     }
   }, [isPlaying, ambientSound, ambientVolume]);
 
@@ -1349,7 +1488,7 @@ export function useAudioEngine({
   useEffect(() => {
     return () => {
       cancelSpeech();
-      ambientEngine.stop();
+      ambientEngine.stopFromBook();
       ambientEngine.stopKeepAlive();
       releaseWakeLock();
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
@@ -1371,7 +1510,7 @@ export function useAudioEngine({
     ensureNativeAudioReady();
 
     if (book.sourceType === 'audio') {
-      if (audioRef.current && objectUrlRef.current) {
+      if (loadedBookIdRef.current === book.id && audioRef.current && objectUrlRef.current) {
         try {
           await audioRef.current.play();
         } catch {
@@ -1381,13 +1520,15 @@ export function useAudioEngine({
           setAudioError('Playback was blocked. Click Play again to start audio.');
         }
       } else {
-        pendingPlayAudioRef.current = true;
+        pendingPlayAudioRef.current = book.id;
       }
     } else {
       const el = audioRef.current;
       const canResumePausedClip =
         audioModeRef.current === 'cloud' &&
         pausedInPlaceRef.current &&
+        pausedBookIdRef.current === book.id &&
+        loadedBookIdRef.current === book.id &&
         pausedVoiceFingerprintRef.current === getVoiceFingerprint() &&
         Boolean(el && el.src && !el.ended && !el.error) &&
         Boolean(activeBatchRef.current && elevenLabsAdvanceRef.current);
@@ -1417,9 +1558,26 @@ export function useAudioEngine({
       }
 
       pausedInPlaceRef.current = false;
+      const needsHydration =
+        book.chaptersInIndexedDB ||
+        book.chapters.some((c) => c.paragraphs.length === 0);
+      const hasHydratedForBook =
+        hydratedStateRef.current?.bookId === book.id &&
+        hydratedStateRef.current.chapters.length > 0;
+
+      if (loadedBookIdRef.current !== book.id || (needsHydration && !hasHydratedForBook)) {
+        pendingPlayTtsRef.current = {
+          bookId: book.id,
+          chIdx: chapterIndexRef.current,
+          sentIdx: sentenceIndexRef.current,
+        };
+        return;
+      }
+
       const curCh = effectiveChaptersRef.current[chapterIndexRef.current];
       if (!curCh || (curCh.paragraphs.length === 0 && book.chaptersInIndexedDB)) {
         pendingPlayTtsRef.current = {
+          bookId: book.id,
           chIdx: chapterIndexRef.current,
           sentIdx: sentenceIndexRef.current,
         };
@@ -1431,7 +1589,7 @@ export function useAudioEngine({
 
   const pause = useCallback(() => {
     const book = activeBookRef.current;
-    pendingPlayAudioRef.current = false;
+    pendingPlayAudioRef.current = null;
     pendingPlayTtsRef.current = null;
     setIsPlaying(false);
     isPlayingRef.current = false;
@@ -1447,6 +1605,7 @@ export function useAudioEngine({
       clearTimers();
       setIsBuffering(false);
       pausedInPlaceRef.current = true;
+      pausedBookIdRef.current = book?.id ?? null;
       pausedVoiceFingerprintRef.current = getVoiceFingerprint();
       markProgrammaticAudioChange();
       try {
@@ -1462,7 +1621,7 @@ export function useAudioEngine({
       }
     }
 
-    ambientEngine.stop();
+    ambientEngine.stopFromBook();
     ambientEngine.stopKeepAlive();
     releaseWakeLock();
     if (book) {
@@ -1487,13 +1646,29 @@ export function useAudioEngine({
     (chIdx: number, sentIdx: number, autoStart = true) => {
       const book = activeBookRef.current;
       if (!book || book.sourceType !== 'tts') return;
+      const needsHydration =
+        book.chaptersInIndexedDB ||
+        book.chapters.some((c) => c.paragraphs.length === 0);
+      const hasHydratedForBook =
+        hydratedStateRef.current?.bookId === book.id &&
+        hydratedStateRef.current.chapters.length > 0;
+
+      if (loadedBookIdRef.current !== book.id || (needsHydration && !hasHydratedForBook)) {
+        if (autoStart) {
+          pendingPlayTtsRef.current = { bookId: book.id, chIdx, sentIdx };
+          setIsPlaying(true);
+          isPlayingRef.current = true;
+        }
+        return;
+      }
+
       const chapters = effectiveChaptersRef.current;
       const chapter = chapters[chIdx];
       if (!chapter) return;
 
       if (chapter.paragraphs.length === 0 && book.chaptersInIndexedDB) {
         if (autoStart) {
-          pendingPlayTtsRef.current = { chIdx, sentIdx };
+          pendingPlayTtsRef.current = { bookId: book.id, chIdx, sentIdx };
           setIsPlaying(true);
           isPlayingRef.current = true;
         }
@@ -1534,10 +1709,10 @@ export function useAudioEngine({
       if (!book) return;
       const clamped = Math.max(0, Math.min(chapterDuration, targetSec));
       if (book.sourceType === 'audio') {
-        if (audioRef.current && objectUrlRef.current) {
+        if (loadedBookIdRef.current === book.id && audioRef.current && objectUrlRef.current) {
           audioRef.current.currentTime = clamped;
         } else {
-          pendingSeekAudioRef.current = clamped;
+          pendingSeekAudioRef.current = { bookId: book.id, seconds: clamped };
         }
         setCurrentTime(clamped);
         persistProgress(book, 0, 0, clamped, false);
@@ -1631,15 +1806,13 @@ export function useAudioEngine({
     if (audioModeRef.current === 'cloud') return;
     const el = audioRef.current;
     const book = activeBookRef.current;
-    if (!el || !book) return;
+    if (!el || !book || loadedBookIdRef.current !== book.id) return;
     const dur = Number.isFinite(el.duration) ? el.duration : 0;
     setAudioDuration(dur);
 
-    if (pendingSeekAudioRef.current !== null) {
-      const target = Math.max(
-        0,
-        Math.min(dur > 0 ? dur : pendingSeekAudioRef.current, pendingSeekAudioRef.current)
-      );
+    if (pendingSeekAudioRef.current?.bookId === book.id) {
+      const targetSec = pendingSeekAudioRef.current.seconds;
+      const target = Math.max(0, Math.min(dur > 0 ? dur : targetSec, targetSec));
       el.currentTime = target;
       setCurrentTime(target);
       pendingSeekAudioRef.current = null;
@@ -1654,8 +1827,8 @@ export function useAudioEngine({
 
     syncMediaSessionPosition(el.currentTime, dur);
 
-    if (pendingPlayAudioRef.current) {
-      pendingPlayAudioRef.current = false;
+    if (pendingPlayAudioRef.current === book.id) {
+      pendingPlayAudioRef.current = null;
       ensureNativeAudioReady();
       el.play().catch(() => {
         setIsPlaying(false);
@@ -1668,7 +1841,7 @@ export function useAudioEngine({
   const onAudioTimeUpdate = useCallback(() => {
     const el = audioRef.current;
     const book = activeBookRef.current;
-    if (!el || !book) return;
+    if (!el || !book || loadedBookIdRef.current !== book.id) return;
 
     const nowMs = Date.now();
     if (audioModeRef.current === 'cloud') {
@@ -1754,7 +1927,7 @@ export function useAudioEngine({
   const onAudioPlay = useCallback(() => {
     // Sync React & MediaSession when OS/lock-screen/headphone directly triggers <audio>.play()
     const book = activeBookRef.current;
-    if (!book || isPlayingRef.current) return;
+    if (!book || loadedBookIdRef.current !== book.id || isPlayingRef.current) return;
     stopGlobalVoicePreview();
     pausedInPlaceRef.current = false;
     setIsPlaying(true);
@@ -1779,9 +1952,10 @@ export function useAudioEngine({
     clearTimers();
     if (audioModeRef.current === 'cloud' && activeBatchRef.current && elevenLabsAdvanceRef.current) {
       pausedInPlaceRef.current = true;
+      pausedBookIdRef.current = book?.id ?? null;
       pausedVoiceFingerprintRef.current = getVoiceFingerprint();
     }
-    ambientEngine.stop();
+    ambientEngine.stopFromBook();
     ambientEngine.stopKeepAlive();
     releaseWakeLock();
     if (book) {
@@ -1796,15 +1970,16 @@ export function useAudioEngine({
   }, [clearTimers, currentTime, getVoiceFingerprint, persistProgress, releaseWakeLock]);
 
   const onAudioEnded = useCallback(() => {
+    const book = activeBookRef.current;
+    if (!book || loadedBookIdRef.current !== book.id) return;
     if (audioModeRef.current === 'cloud') {
       elevenLabsAdvanceRef.current?.();
       return;
     }
-    const book = activeBookRef.current;
     setIsPlaying(false);
     isPlayingRef.current = false;
     pausedInPlaceRef.current = false;
-    ambientEngine.stop();
+    ambientEngine.stopFromBook();
     ambientEngine.stopKeepAlive();
     releaseWakeLock();
     if (book) {
@@ -1872,12 +2047,12 @@ export function useAudioEngine({
     stopAll();
   }, [buildCloudStreamUrl, buildElevenLabsCacheParams, markProgrammaticAudioChange, speakFrom, stopAll]);
 
-  // Keep Media Session metadata, playbackState, and lock-screen controls in sync
-  useEffect(() => {
+  const reassertBookMediaSession = useCallback(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
+    const book = activeBookRef.current;
 
-    if (!activeBook) {
+    if (!book) {
       try {
         ms.metadata = null;
         ms.playbackState = 'none';
@@ -1887,18 +2062,33 @@ export function useAudioEngine({
       return;
     }
 
-    const chTitle = effectiveChapters[chapterIndex]?.title || activeBook.title;
+    const chTitle =
+      effectiveChaptersRef.current[chapterIndexRef.current]?.title || book.title;
     try {
       ms.metadata = new MediaMetadata({
         title: chTitle,
-        artist: activeBook.author || 'Folio',
-        album: activeBook.title,
-        artwork: buildLockScreenArtwork(activeBook),
+        artist: book.author || 'Folio',
+        album: book.title,
+        artwork: buildLockScreenArtwork(book),
       });
+      ms.playbackState = isPlayingRef.current ? 'playing' : 'paused';
     } catch {
       // Ignore if MediaMetadata is unavailable
     }
-  }, [activeBook, chapterIndex, effectiveChapters]);
+    if (chapterDurationRef.current > 0) {
+      syncMediaSessionPosition(
+        audioRef.current && audioModeRef.current === 'file'
+          ? audioRef.current.currentTime
+          : currentTimeRef.current,
+        chapterDurationRef.current
+      );
+    }
+  }, [syncMediaSessionPosition]);
+
+  // Keep Media Session metadata, playbackState, and lock-screen controls in sync
+  useEffect(() => {
+    reassertBookMediaSession();
+  }, [activeBook, chapterIndex, effectiveChapters, reassertBookMediaSession]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -1914,6 +2104,27 @@ export function useAudioEngine({
     // Intentionally sync playbackState cleanly on transitions without spamming ms.playbackState on every time tick
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBook, isPlaying]);
+
+  // Re-assert the reading book & cover whenever background music changes or user leaves the tab
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let timer: number | null = null;
+    const handleReassert = () => {
+      reassertBookMediaSession();
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        reassertBookMediaSession();
+      }, 120);
+    };
+    window.addEventListener('folio:music-playback-change', handleReassert);
+    document.addEventListener('visibilitychange', handleReassert);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('folio:music-playback-change', handleReassert);
+      document.removeEventListener('visibilitychange', handleReassert);
+    };
+  }, [reassertBookMediaSession]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;

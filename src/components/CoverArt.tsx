@@ -9,6 +9,8 @@ interface CoverArtProps {
   aspectClass?: string;
   imgClassName?: string;
   objectFit?: 'cover' | 'contain';
+  naturalSize?: boolean;
+  naturalMaxHeightClass?: string;
   disableZoom?: boolean;
   showTitleOnFallback?: boolean;
 }
@@ -19,6 +21,8 @@ export function CoverArt({
   aspectClass = 'aspect-[3/4]',
   imgClassName = 'object-center',
   objectFit = 'cover',
+  naturalSize = false,
+  naturalMaxHeightClass = 'max-h-[235px] sm:max-h-[285px]',
   disableZoom = false,
   showTitleOnFallback = true,
 }: CoverArtProps) {
@@ -65,17 +69,23 @@ export function CoverArt({
       : '';
 
   const showOriginal = Boolean(originalSrc) && stage !== 'abstract';
+  const useNaturalImg = naturalSize && showOriginal;
   const isContain = objectFit === 'contain';
   const appliedZoomClass = disableZoom ? '' : abstractCover.zoomClass;
-  const mediaSizeClass = isContain
+  const effectiveAspectClass = useNaturalImg ? '' : aspectClass || 'aspect-[2/3]';
+  const mediaSizeClass = useNaturalImg
+    ? `block h-auto w-auto max-w-full ${naturalMaxHeightClass} object-contain`
+    : isContain
     ? 'max-h-full max-w-full w-auto h-auto object-contain'
     : 'h-full w-full object-cover';
 
   return (
     <div
-      className={`relative overflow-hidden ${aspectClass} ${className}`}
+      className={`relative overflow-hidden ${effectiveAspectClass} ${className} ${
+        naturalSize && !showOriginal ? 'w-[148px] sm:w-[176px]' : ''
+      }`}
       style={
-        isContain && (showOriginal || !abstractImgFailed)
+        (isContain && (showOriginal || !abstractImgFailed)) || useNaturalImg
           ? undefined
           : {
               background: `linear-gradient(155deg, ${abstractCover.gradient[0]} 0%, ${abstractCover.gradient[1]} 100%)`,
