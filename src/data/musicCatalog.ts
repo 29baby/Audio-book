@@ -1,6 +1,7 @@
 export type MusicGenre =
   | "Classical"
   | "Opera & Vocals"
+  | "Orchestral Pop & Choral Soul"
   | "Piano"
   | "Jazz"
   | "Ambient"
@@ -13,6 +14,7 @@ export type MusicGenre =
   | "Soul & R&B"
   | "Alt Hip-Hop, Neo-Soul & Alt R&B"
   | "Soultronica & Psychedelic R&B"
+  | "Post-Dubstep & Emotive R&B"
   | "Funk"
   | "Hip-Hop"
   | "Cinematic"
@@ -32,6 +34,7 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
   "All",
   "Classical",
   "Opera & Vocals",
+  "Orchestral Pop & Choral Soul",
   "Piano",
   "Jazz",
   "Ambient",
@@ -44,6 +47,7 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
   "Soul & R&B",
   "Alt Hip-Hop, Neo-Soul & Alt R&B",
   "Soultronica & Psychedelic R&B",
+  "Post-Dubstep & Emotive R&B",
   "Funk",
   "Hip-Hop",
   "Cinematic",
@@ -53,9 +57,9 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
 ];
 
 /**
- * Curated free music library (283 tracks across 20 genres), spanning Classical,
- * Public-Domain Opera & Vocals, Indie, Alt Hip-Hop / Neo-Soul / Alt R&B,
- * Soultronica & Psychedelic R&B (vocal & instrumental), and curated mixes.
+ * Curated free music library (349 tracks across 22 genres), spanning Classical,
+ * Opera & Vocals, Orchestral Pop & Choral Soul, Indie, Alt Hip-Hop / Neo-Soul /
+ * Alt R&B, Soultronica & Psychedelic R&B, Post-Dubstep & Emotive R&B, and more.
  * Streamed via /api/music/stream/:id with HTTP Range support & cached gain attenuation.
  */
 export const MUSIC_CATALOG: MusicTrack[] = [
@@ -381,6 +385,76 @@ export const MUSIC_CATALOG: MusicTrack[] = [
   { id: "593", title: "Opalescent", artist: "Eugenio Mininni · Swirling Synth Psych Instrumental", genre: "Soultronica & Psychedelic R&B", streamUrl: "/api/music/stream/593" },
   { id: "1029", title: "Funky Martian", artist: "Michael Ramir C. · Synth-Funk Bassline Instrumental", genre: "Soultronica & Psychedelic R&B", streamUrl: "/api/music/stream/1029" },
   { id: "1054", title: "Blue Funk", artist: "Michael Ramir C. · Warm Electric Piano Groove Instrumental", genre: "Soultronica & Psychedelic R&B", streamUrl: "/api/music/stream/1054" },
+
+  // --- Orchestral Pop & Choral Soul (Lead & Layered Choir Vocals + Sweeping Strings) ---
+  { id: "orch-celebration-tomorrow", title: "Tomorrow's Here Today", artist: "Celebration · Choral Soul & Orchestral Pop Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-celebration-tomorrow" },
+  { id: "orch-zoeleela-jewel", title: "Jewel", artist: "Zoe.LeelA · Progressive Alt R&B & Choir Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-zoeleela-jewel" },
+  { id: "orch-pemberton-withoutdoubt", title: "Without a Doubt", artist: "BJ Block & Dawn Pemberton · Choral-Infused Soul Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-pemberton-withoutdoubt" },
+  { id: "orch-paterlini-foreverblue", title: "Forever Blue", artist: "Fabrizio Paterlini & March Rosetta · Orchestral Pop & Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-paterlini-foreverblue" },
+  { id: "orch-gravity-orchestra-choir", title: "Gravity Rides Everything", artist: "Long Lake Orchestra & Choir · Soaring Choir & Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-gravity-orchestra-choir" },
+  { id: "orch-moonsun-wildthings", title: "Where the Wild Things Are", artist: "MoonSun · Chamber Pop & Sweeping Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-moonsun-wildthings" },
+  { id: "orch-wayser-ladida", title: "La Di Da", artist: "Sydney Wayser · Chamber Pop & Lush Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-wayser-ladida" },
+  { id: "orch-livia-novaera", title: "Nova Era", artist: "Livia · Art Pop & Orchestral Crescendo Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-livia-novaera" },
+  { id: "orch-painterjoe-orqestra", title: "Painter Joe (feat. Orqestra Experimental)", artist: "Jovem Palerosi · Chamber Pop & Full Orchestra Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-painterjoe-orqestra" },
+  { id: "orch-valleyhush-bedrooms", title: "Bedrooms", artist: "Valley Hush · Art Pop & Layered Chorus Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-valleyhush-bedrooms" },
+  { id: "orch-crossmyheart-tearsofgod", title: "Tears of God", artist: "Cross My Heart Hope to Die · Cinematic Choir & Art Pop Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-crossmyheart-tearsofgod" },
+  { id: "orch-terrible-wrists", title: "Wrists Like Little Branches (Basement Skylights Remix)", artist: "Terrible Terrible · Chamber Pop & Wide Harmonies Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-terrible-wrists" },
+  { id: "orch-kashka-handsin", title: "Hands In", artist: "Kashka · Art Pop & Spacious Vocal Centerpiece", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-kashka-handsin" },
+  { id: "orch-bigblood-sooldagain", title: "So Old Again", artist: "Big Blood · Layered Choir Harmonies & Chamber Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-bigblood-sooldagain" },
+  { id: "orch-cavanaugh-comelook", title: "Come Look for Me", artist: "Cavanaugh · Orchestral Pop & Dynamic Swells Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-cavanaugh-comelook" },
+  { id: "orch-mitchell-turnofthetide", title: "Turn of the Tide", artist: "Robin Mitchell · Chamber Pop & Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-mitchell-turnofthetide" },
+  { id: "orch-grey-freezersong", title: "The Freezer Song", artist: "Robin Grey · Chamber Pop & Choral Arrangement Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-grey-freezersong" },
+  { id: "orch-belle-thetruth", title: "The Truth", artist: "Belle · Progressive Alt R&B & Layered Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-belle-thetruth" },
+  { id: "orch-amanyth-mississippi", title: "Mississippi Kite", artist: "Amanyth · Chamber Pop & String Quartet Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-amanyth-mississippi" },
+  { id: "orch-ambienteer-ecclesia", title: "Ecclesia", artist: "Ambienteer · Cathedral Choir & Orchestral Swell", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-ambienteer-ecclesia" },
+  { id: "orch-bengale-jetaime", title: "Je T'aime Mon Amour La Vie Est Belle", artist: "Bengale · Orchestral Chamber Pop Chorus", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-bengale-jetaime" },
+  { id: "orch-brontosaurus-mountain", title: "Mountain Top", artist: "B for Brontosaurus · Orchestral Pop & Chorus Swell", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-brontosaurus-mountain" },
+  { id: "orch-brontosaurus-blackcloud", title: "Black Cloud", artist: "B for Brontosaurus · Chamber Pop & Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-brontosaurus-blackcloud" },
+  { id: "orch-brontosaurus-everysong", title: "Every Song in the World", artist: "B for Brontosaurus · Layered Choir & Art Pop Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-brontosaurus-everysong" },
+  { id: "orch-asaguare-stone", title: "Stone", artist: "Asaguare · Orchestral Art Pop & Lead Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-asaguare-stone" },
+  { id: "orch-asaguare-bestill", title: "Be Still My Soul", artist: "Asaguare · Choral-Infused Soul & Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-asaguare-bestill" },
+  { id: "orch-asaguare-undefine", title: "Undefine My Fate", artist: "Asaguare · Symphonic Art Pop & Choir Swell", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-asaguare-undefine" },
+  { id: "orch-mestichella-treason", title: "Treason", artist: "Marco Mestichella · Cinematic Art Pop & Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-mestichella-treason" },
+  { id: "orch-mestichella-avvicino", title: "Mi Avvicino a Te", artist: "Marco Mestichella · Chamber Pop & Orchestral Crescendo", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-mestichella-avvicino" },
+  { id: "orch-hackett-sleepswitch", title: "Sleepswitch", artist: "Richey Hackett · Art Pop & Sweeping Synth-Strings Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-hackett-sleepswitch" },
+  { id: "orch-hackett-dreaming", title: "Dreaming in Colour", artist: "Richey Hackett · Orchestral Art Pop & Wide Harmonies", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-hackett-dreaming" },
+  { id: "orch-washington-praize2u", title: "Our Praise 2 U", artist: "Andre Washington & The Future · Soaring Gospel Choir Soul", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-washington-praize2u" },
+  { id: "orch-gloryisrael-hiding", title: "Hiding in Thee", artist: "Glory Israel · Choral-Infused Soul & Lush Swells", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-gloryisrael-hiding" },
+  { id: "orch-woodward-imlettinggo", title: "I'm Letting Go", artist: "Josh Woodward · Sweeping Strings & Lead Vocal", genre: "Orchestral Pop & Choral Soul", streamUrl: "/api/music/stream/orch-woodward-imlettinggo" },
+
+  // --- Post-Dubstep & Emotive R&B (Centerpiece Vocals, Minimal Sub-Bass & Choir Swells) ---
+  { id: "pdub-musetta-ophelia", title: "Ophelia's Song", artist: "Musetta · Crystal-Clear Vocal & Strings Swell", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-musetta-ophelia" },
+  { id: "pdub-downliners-blackstock", title: "Blackstock Mews", artist: "Downliners Sekt · Post-Dubstep Sub-Bass & Haunting Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-downliners-blackstock" },
+  { id: "pdub-norton-spherical", title: "Spherical Hearts (Trondheim Remix)", artist: "Norton · Sparse Electronic & Emotive Lead Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-norton-spherical" },
+  { id: "pdub-allisoncrowe-spiral", title: "Spiral", artist: "Allison Crowe · Precision Lead Vocal & Dynamic Swell", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-allisoncrowe-spiral" },
+  { id: "pdub-zeroproj-blindgirl", title: "Blind Girl (feat. Dia Yiannopoulou)", artist: "zero-project · Emotive Vocal & Orchestral Crescendo", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-zeroproj-blindgirl" },
+  { id: "pdub-zeroproj-lastdance", title: "Last Dance (feat. Dia Yiannopoulou)", artist: "zero-project · Soaring Vocal & Lush Strings", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-zeroproj-lastdance" },
+  { id: "pdub-rxbyn-antisocial", title: "Antisocial", artist: "Rxbyn · Minimalist Alt R&B & Sub-Bass Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-rxbyn-antisocial" },
+  { id: "pdub-natasha-wasntyou", title: "It Wasn't You", artist: "Natasha Niycole · Crystal-Clear Soulful Lead Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-natasha-wasntyou" },
+  { id: "pdub-brentin-soulfly", title: "Soul Fly", artist: "Brentin Davis · Soaring Falsetto & Minimalist R&B", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-brentin-soulfly" },
+  { id: "pdub-earlmajor-needtobe", title: "Need to Be.", artist: "Earl Major · Spacious Alt R&B & Emotive Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-earlmajor-needtobe" },
+  { id: "pdub-crookram-isawyou", title: "I Saw You", artist: "Crookram · Post-Dubstep & Delicate Falsetto Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-crookram-isawyou" },
+  { id: "pdub-stereoshape-ificould", title: "If I Could", artist: "Stereoshape · Minimal Electronic & Choral Swell Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-stereoshape-ificould" },
+  { id: "pdub-brentin-sumgifts", title: "Sum Gifts in My Soul", artist: "Brentin Davis · Choir Harmonies & Warm Alt R&B", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-brentin-sumgifts" },
+  { id: "pdub-bobbycole-ethereal", title: "Ethereal Quests (Female Voice)", artist: "Bobby Cole · Atmospheric Sub-Bass & Soprano Swell", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-bobbycole-ethereal" },
+  { id: "pdub-liamstewart-coals", title: "Coals (Sparse Version)", artist: "Liam Stewart · Intimate Emotive Lead Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-liamstewart-coals" },
+  { id: "pdub-liamstewart-dustmotes", title: "Bird of Prey (dustmotes Remix)", artist: "Liam Stewart · Post-Dubstep & Layered Harmonies", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-liamstewart-dustmotes" },
+  { id: "pdub-garmisch-dustmotes", title: "They Seem to Be Intelligent (dustmotes Remix)", artist: "Garmisch · Minimalist Bass & Soaring Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-garmisch-dustmotes" },
+  { id: "pdub-robingrey-ninetydays", title: "Ninety Days", artist: "Robin Grey · Spacious Acoustic-Electronic Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-robingrey-ninetydays" },
+  { id: "pdub-josefblo-sunshine", title: "Sunshine (feat. Jean Paul Maurice)", artist: "Josef Blo · Emotive Soul Vocal & Sparse Synth", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-josefblo-sunshine" },
+  { id: "pdub-starilys-higherspirit", title: "Higher Spirit", artist: "STARILYS · Dynamic Crescendo & Atmospheric Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-starilys-higherspirit" },
+  { id: "pdub-zeke-eleanor", title: "Eleanor", artist: "Zeke Wilding · Moody Dark-Ambient Lead Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-zeke-eleanor" },
+  { id: "pdub-brentin-waytoomuch", title: "You Way Too Much", artist: "Brentin Davis · Ambient Sub-Bass & Alt R&B Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-brentin-waytoomuch" },
+  { id: "pdub-mokhov-perfecttomorrow", title: "Perfect Tomorrow", artist: "Mokhov · Sweeping Electronic Strings & Swells", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-mokhov-perfecttomorrow" },
+  { id: "pdub-apexrealm-float", title: "Float", artist: "Apex Realm · Deep Sub-Bass Post-Dubstep Space", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-apexrealm-float" },
+  { id: "pdub-djcode-disconnect", title: "You Disconnect", artist: "DJ Code · Minimalist Post-Dubstep & Vocal Chop", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-djcode-disconnect" },
+  { id: "pdub-urbantramper-heartbeats", title: "My Heart Beats Slow", artist: "Urbantramper · Intimate Electronic & Choir Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-urbantramper-heartbeats" },
+  { id: "pdub-niwa-lookedatme", title: "When She Looked at Me", artist: "niwa · Spacious Minimalist Piano & Vocal", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-niwa-lookedatme" },
+  { id: "pdub-grooming-glassroom", title: "Glass Room", artist: "The GrOOming · Moody Electronic & Vocal Harmonies", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-grooming-glassroom" },
+  { id: "pdub-elias-firstkiss", title: "Like the Very First Kiss", artist: "Elias Damian · Delicate Falsetto & Synth Swells", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-elias-firstkiss" },
+  { id: "pdub-asaguare-zarah", title: "Zarah", artist: "Asaguare · Soaring Choir Harmonies & Sub-Bass", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-asaguare-zarah" },
+  { id: "pdub-asaguare-reise", title: "Reise Ins Nichts XIX", artist: "Asaguare · Choral Swells & Minimalist Synth", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-asaguare-reise" },
+  { id: "pdub-asaguare-spirality", title: "Spirality", artist: "Asaguare · Atmospheric Vocal & Dynamic Swell", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-asaguare-spirality" },
 ];
 
 /**
@@ -861,4 +935,74 @@ export const MUSIC_STREAM_URLS: Record<string, { url: string; label: string }> =
   "593": { url: "https://assets.mixkit.co/music/593/593.mp3", label: "Opalescent" },
   "1029": { url: "https://assets.mixkit.co/music/1029/1029.mp3", label: "Funky Martian" },
   "1054": { url: "https://assets.mixkit.co/music/1054/1054.mp3", label: "Blue Funk" },
+
+  // Orchestral Pop & Choral Soul (Creative Commons Netlabels + Choir/Orchestral)
+  "orch-celebration-tomorrow": { url: "https://archive.org/download/BSCOMP0042/03-Celebration-TomorrowsHereToday.mp3", label: "Tomorrow's Here Today" },
+  "orch-zoeleela-jewel": { url: "https://archive.org/download/BSCOMP0044/07-ZOELEELA-Jewel.mp3", label: "Jewel" },
+  "orch-pemberton-withoutdoubt": { url: "https://archive.org/download/BSCOMP0043/05-BJBlockAndDawnPemberton-WithoutADoubt.mp3", label: "Without a Doubt" },
+  "orch-paterlini-foreverblue": { url: "https://archive.org/download/BSCOMP0030/02-FabrizioPaterliniMarchRosetta-ForeverBlue.mp3", label: "Forever Blue" },
+  "orch-gravity-orchestra-choir": { url: "https://archive.org/download/GravityRidesEverythinglongLakeCampForTheArtsOrchestraChoir-2002/GravityRidesEverythingperformedByThe2002LongLakeCampForTheArtsOrchestraChoir.mp3", label: "Gravity Rides Everything" },
+  "orch-moonsun-wildthings": { url: "https://archive.org/download/BSCOMP0032/04-MoonSun-WhereTheWildThingsAre.mp3", label: "Where the Wild Things Are" },
+  "orch-wayser-ladida": { url: "https://archive.org/download/BSCOMP0027/08-SydneyWayser-LaDiDa.mp3", label: "La Di Da" },
+  "orch-livia-novaera": { url: "https://archive.org/download/BSCOMP0039/07-Livia-NovaEra.mp3", label: "Nova Era" },
+  "orch-painterjoe-orqestra": { url: "https://archive.org/download/BSCOMP0047/04-JovemPalerosi-PainterJoe_FeaturingOrqestraExperimentaldaUFSCar.mp3", label: "Painter Joe" },
+  "orch-valleyhush-bedrooms": { url: "https://archive.org/download/BSCOMP0047/05-ValleyHush-Bedrooms.mp3", label: "Bedrooms" },
+  "orch-crossmyheart-tearsofgod": { url: "https://archive.org/download/BSCOMP0047/01-CrossMyHeartHopeToDie-TearsofGod.mp3", label: "Tears of God" },
+  "orch-terrible-wrists": { url: "https://archive.org/download/BSCOMP0048/07-TerribleTerrible-WristsLikeLittleBranches_BasementSkylightsRemix.mp3", label: "Wrists Like Little Branches" },
+  "orch-kashka-handsin": { url: "https://archive.org/download/BSCOMP0032/05-Kashka-HandsIn.mp3", label: "Hands In" },
+  "orch-bigblood-sooldagain": { url: "https://archive.org/download/BSCOMP0032/06-BigBlood-SoOldAgain.mp3", label: "So Old Again" },
+  "orch-cavanaugh-comelook": { url: "https://archive.org/download/BSCOMP0032/08-Cavanaugh-ComeLookForMe.mp3", label: "Come Look for Me" },
+  "orch-mitchell-turnofthetide": { url: "https://archive.org/download/BSCOMP0040/01-RobinMitchell-TurnoftheTide.mp3", label: "Turn of the Tide" },
+  "orch-grey-freezersong": { url: "https://archive.org/download/BSCOMP0040/02-RobinGrey-TheFreezerSong.mp3", label: "The Freezer Song" },
+  "orch-belle-thetruth": { url: "https://archive.org/download/BSCOMP0044/04-Belle-TheTruth.mp3", label: "The Truth" },
+  "orch-amanyth-mississippi": { url: "https://archive.org/download/BSCOMP0019/08-Amanyth-MississippiKite.mp3", label: "Mississippi Kite" },
+  "orch-ambienteer-ecclesia": { url: "https://archive.org/download/BSCOMP0022/04-Ambienteer-Ecclesia.mp3", label: "Ecclesia" },
+  "orch-bengale-jetaime": { url: "https://archive.org/download/BSCOMP0049/02-Bengale-Jetaimemonamourlavieestbelle.mp3", label: "Je T'aime Mon Amour" },
+  "orch-brontosaurus-mountain": { url: "https://archive.org/download/NS004/02-NS004-Mountain_Top.mp3", label: "Mountain Top" },
+  "orch-brontosaurus-blackcloud": { url: "https://archive.org/download/NS004/03-NS004-Black_Cloud.mp3", label: "Black Cloud" },
+  "orch-brontosaurus-everysong": { url: "https://archive.org/download/NS004/04-NS004-Every_Song_in_the_World.mp3", label: "Every Song in the World" },
+  "orch-asaguare-stone": { url: "https://archive.org/download/Stone_839/StoneHiFi.mp3", label: "Stone" },
+  "orch-asaguare-bestill": { url: "https://archive.org/download/BeStillMySoul_531/BeStillMySoulHiFi.mp3", label: "Be Still My Soul" },
+  "orch-asaguare-undefine": { url: "https://archive.org/download/UndefineMyFate/UndefineMyFateHiFi.mp3", label: "Undefine My Fate" },
+  "orch-mestichella-treason": { url: "https://archive.org/download/VKRSNL047/3.%20Treason.mp3", label: "Treason" },
+  "orch-mestichella-avvicino": { url: "https://archive.org/download/VKRSNL047/4.%20Mi%20Avvicino%20A%20Te.mp3", label: "Mi Avvicino a Te" },
+  "orch-hackett-sleepswitch": { url: "https://archive.org/download/richey-hackett-a-space-for-your-dreams-2021/02%20Sleepswitch.mp3", label: "Sleepswitch" },
+  "orch-hackett-dreaming": { url: "https://archive.org/download/richey-hackett-a-space-for-your-dreams-2021/05%20Dreaming%20In%20Colour.mp3", label: "Dreaming in Colour" },
+  "orch-washington-praize2u": { url: "https://archive.org/download/AndreWashington_TheFutureOurPraise2U_0/OurPraize2U.mp3", label: "Our Praise 2 U" },
+  "orch-gloryisrael-hiding": { url: "https://archive.org/download/glory-israel-hiding-in-thee/Glory%20Israel-%20Hiding%20In%20thee.mp3", label: "Hiding in Thee" },
+  "orch-woodward-imlettinggo": { url: "https://archive.org/download/BSCOMP0018/02-JoshWoodward-ImLettingGo.mp3", label: "I'm Letting Go" },
+
+  // Post-Dubstep & Emotive R&B (Creative Commons Netlabels & Jamendo)
+  "pdub-musetta-ophelia": { url: "https://archive.org/download/BSCOMP0037/04-Musetta-OpheliasSong.mp3", label: "Ophelia's Song" },
+  "pdub-downliners-blackstock": { url: "https://archive.org/download/BSCOMP0015/08-DownlinersSekt-BlackstockMews.mp3", label: "Blackstock Mews" },
+  "pdub-norton-spherical": { url: "https://archive.org/download/BSCOMP0015/04-Norton-SphericalHearts_TrondheimRemix_.mp3", label: "Spherical Hearts" },
+  "pdub-allisoncrowe-spiral": { url: "https://archive.org/download/BSCOMP0029/07-AllisonCrowe-Spiral.mp3", label: "Spiral" },
+  "pdub-zeroproj-blindgirl": { url: "https://archive.org/download/jamendo-448329/02-1870772-zero-project-Blind%20girl%20_feat.%20Dia%20Yiannopoulou_.mp3", label: "Blind Girl" },
+  "pdub-zeroproj-lastdance": { url: "https://archive.org/download/jamendo-448329/03-1870773-zero-project-Last%20dance%20_feat.%20Dia%20Yiannopoulou_.mp3", label: "Last Dance" },
+  "pdub-rxbyn-antisocial": { url: "https://archive.org/download/jamendo-459037/01-1893896-Rxbyn-antisocial%20_Radio%20Edit_.mp3", label: "Antisocial" },
+  "pdub-natasha-wasntyou": { url: "https://archive.org/download/jamendo-225820/01-1679618-Natasha%20Niycole-It%20Wasn_t%20You.mp3", label: "It Wasn't You" },
+  "pdub-brentin-soulfly": { url: "https://archive.org/download/jamendo-414954/01-1512308-Brentin%20Davis-Soul%20Fly.mp3", label: "Soul Fly" },
+  "pdub-earlmajor-needtobe": { url: "https://archive.org/download/jamendo-487492/01-1955619-Earl%20Major-need%20to%20be..mp3", label: "Need to Be." },
+  "pdub-crookram-isawyou": { url: "https://archive.org/download/BSCOMP0029/08-Crookram-ISawYou.mp3", label: "I Saw You" },
+  "pdub-stereoshape-ificould": { url: "https://archive.org/download/BSCOMP0033/06-Stereoshape-IfICould.mp3", label: "If I Could" },
+  "pdub-brentin-sumgifts": { url: "https://archive.org/download/jamendo-632312/01-2313913-Brentin%20Davis-Sum%20Gifts%20In%20My%20Soul.mp3", label: "Sum Gifts in My Soul" },
+  "pdub-bobbycole-ethereal": { url: "https://archive.org/download/jamendo-634681/01-2320526-Bobby%20Cole-Ethereal%20Quests%20Through%20Time%20Soundscape%20Female%20Voice.mp3", label: "Ethereal Quests" },
+  "pdub-liamstewart-coals": { url: "https://archive.org/download/BSMX0011/02-Coals_DemoVersion.mp3", label: "Coals" },
+  "pdub-liamstewart-dustmotes": { url: "https://archive.org/download/BSMX0011/04-BirdOfPrey_dustmotesRemix.mp3", label: "Bird of Prey (dustmotes Remix)" },
+  "pdub-garmisch-dustmotes": { url: "https://archive.org/download/BSMX0053/03-TheySeemToBeIntelligent_dustmotesRemix.mp3", label: "They Seem to Be Intelligent" },
+  "pdub-robingrey-ninetydays": { url: "https://archive.org/download/BSCOMP0029/06-RobinGrey-NinetyDays.mp3", label: "Ninety Days" },
+  "pdub-josefblo-sunshine": { url: "https://archive.org/download/BSCOMP0036/02-JosefBlo-Sunshine_FeaturingJeanPaulMaurice.mp3", label: "Sunshine" },
+  "pdub-starilys-higherspirit": { url: "https://archive.org/download/jamendo-373942/01-1737808-STARILYS-HIGHER%20SPIRIT.mp3", label: "Higher Spirit" },
+  "pdub-zeke-eleanor": { url: "https://archive.org/download/jamendo-612849/02-2274431-Zeke%20Wilding-Eleanor.mp3", label: "Eleanor" },
+  "pdub-brentin-waytoomuch": { url: "https://archive.org/download/jamendo-436271/01-1686637-Brentin%20Davis-You%20Way%20To%20Much.mp3", label: "You Way Too Much" },
+  "pdub-mokhov-perfecttomorrow": { url: "https://archive.org/download/BSCOMP0036/07-Mokhov-PerfectTomorrow.mp3", label: "Perfect Tomorrow" },
+  "pdub-apexrealm-float": { url: "https://archive.org/download/BSCOMP0041/07-ApexRealm-Float.mp3", label: "Float" },
+  "pdub-djcode-disconnect": { url: "https://archive.org/download/BSCOMP0037/02-DjCode-YouDisconnect.mp3", label: "You Disconnect" },
+  "pdub-urbantramper-heartbeats": { url: "https://archive.org/download/BSCOMP0045/03-Urbantramper-MyHeartBeatsSlow.mp3", label: "My Heart Beats Slow" },
+  "pdub-niwa-lookedatme": { url: "https://archive.org/download/BSCOMP0016/02-niwa-WhenSheLookedAtMe_ISawHerWondering_.mp3", label: "When She Looked at Me" },
+  "pdub-grooming-glassroom": { url: "https://archive.org/download/BSCOMP0016/07-TheGrOOming-GlassRoom.mp3", label: "Glass Room" },
+  "pdub-elias-firstkiss": { url: "https://archive.org/download/BSCOMP0016/05-EliasDamian-LikeTheVeryFirstKiss.mp3", label: "Like the Very First Kiss" },
+  "pdub-asaguare-zarah": { url: "https://archive.org/download/Zarah/ZarahHiFi.mp3", label: "Zarah" },
+  "pdub-asaguare-reise": { url: "https://archive.org/download/ReiseInsNichtsXix/ReiseInsNichtsXIXHiFi.mp3", label: "Reise Ins Nichts XIX" },
+  "pdub-asaguare-spirality": { url: "https://archive.org/download/Spirality/SpiralityHiFi.mp3", label: "Spirality" },
 };

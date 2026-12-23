@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Bookmark,
+  Check,
   Heart,
+  Layers,
   Loader2,
   Music,
   Pause,
   Play,
+  Plus,
   Repeat,
   Repeat1,
   Search,
@@ -14,7 +18,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { MUSIC_CATALOG, MUSIC_GENRES } from '../data/musicCatalog';
+import { MUSIC_CATALOG, MUSIC_GENRES, type MusicGenre } from '../data/musicCatalog';
 import {
   musicEngine,
   type MusicFilter,
@@ -46,9 +50,19 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
     [state.favoriteIds]
   );
 
-  const categories = useMemo<MusicFilter[]>(
-    () => ['All', 'Favorites', ...MUSIC_GENRES.filter((g) => g !== 'All')],
+  const savedGenreSet = useMemo(
+    () => new Set<MusicGenre>(state.savedGenres),
+    [state.savedGenres]
+  );
+
+  const allMusicGenres = useMemo<MusicGenre[]>(
+    () => MUSIC_GENRES.filter((g): g is MusicGenre => g !== 'All'),
     []
+  );
+
+  const categories = useMemo<MusicFilter[]>(
+    () => ['All', 'Favorites', 'Saved Genres', ...allMusicGenres],
+    [allMusicGenres]
   );
 
   const visibleTracks = useMemo(() => {
@@ -56,6 +70,8 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
     return MUSIC_CATALOG.filter((track) => {
       if (state.genreFilter === 'Favorites') {
         if (!favoriteIdSet.has(track.id)) return false;
+      } else if (state.genreFilter === 'Saved Genres') {
+        if (!savedGenreSet.has(track.genre)) return false;
       } else if (state.genreFilter !== 'All' && track.genre !== state.genreFilter) {
         return false;
       }
@@ -66,21 +82,39 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
         track.genre.toLowerCase().includes(q)
       );
     });
-  }, [favoriteIdSet, query, state.genreFilter]);
+  }, [favoriteIdSet, query, savedGenreSet, state.genreFilter]);
 
   const genreCounts = useMemo(() => {
     const counts: Record<string, number> = {
       All: MUSIC_CATALOG.length,
       Favorites: state.favoriteIds.length,
+      'Saved Genres': 0,
     };
     for (const track of MUSIC_CATALOG) {
       counts[track.genre] = (counts[track.genre] ?? 0) + 1;
+      if (savedGenreSet.has(track.genre)) {
+        counts['Saved Genres'] += 1;
+      }
     }
     return counts;
-  }, [state.favoriteIds.length]);
+  }, [savedGenreSet, state.favoriteIds.length]);
+
+  const activeSpecificGenre: MusicGenre | null =
+    state.genreFilter !== 'All' &&
+    state.genreFilter !== 'Favorites' &&
+    state.genreFilter !== 'Saved Genres'
+      ? state.genreFilter
+      : null;
+  const isActiveGenreSaved = activeSpecificGenre
+    ? savedGenreSet.has(activeSpecificGenre)
+    : false;
 
   const canShuffleCurrent =
-    state.genreFilter !== 'Favorites' || favoriteIdSet.size > 0;
+    state.genreFilter === 'Favorites'
+      ? favoriteIdSet.size > 0
+      : state.genreFilter === 'Saved Genres'
+      ? savedGenreSet.size > 0
+      : true;
   const isCurrentFavorite = state.currentTrack
     ? favoriteIdSet.has(state.currentTrack.id)
     : false;
@@ -111,15 +145,37 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={!canShuffleCurrent}
-          onClick={() => musicEngine.playShuffleMix(state.genreFilter)}
-          className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 disabled:cursor-not-allowed dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
-        >
-          <Shuffle className="h-3.5 w-3.5" />
-          Shuffle {state.genreFilter === 'All' ? 'All Mix' : state.genreFilter}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {activeSpecificGenre && (
+            <button
+              type="button"
+              onClick={() => musicEngine.toggleSavedGenre(activeSpecificGenre)}
+              aria-pressed={isActiveGenreSaved}
+              className={`folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                isActiveGenreSaved
+                  ? 'border-[#1a3b2b] bg-[#dce8df] text-[#163626] dark:border-[#b8cfc0] dark:bg-[#223429] dark:text-[#b8cfc0]'
+                  : 'border-[#c4bdb0] bg-[#f4f0e7] text-[#353d37] hover:bg-[#e9e3d6] dark:border-[#353c37] dark:bg-[#151a17] dark:text-[#b2b9b3] dark:hover:bg-[#222824]'
+              }`}
+            >
+              {isActiveGenreSaved ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" />
+              )}
+              {isActiveGenreSaved ? 'Saved in Genres' : 'Add Full Genre'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={!canShuffleCurrent}
+            onClick={() => musicEngine.playShuffleMix(state.genreFilter)}
+            className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 disabled:cursor-not-allowed dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+          >
+            <Shuffle className="h-3.5 w-3.5" />
+            Shuffle {state.genreFilter === 'All' ? 'All Mix' : state.genreFilter}
+          </button>
+        </div>
       </div>
 
       {/* Now Playing Transport Bar */}
@@ -317,6 +373,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
           {categories.map((category) => {
             const active = state.genreFilter === category;
             const isFavorites = category === 'Favorites';
+            const isSavedGenres = category === 'Saved Genres';
             return (
               <button
                 key={category}
@@ -338,11 +395,86 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                     aria-hidden="true"
                   />
                 )}
+                {isSavedGenres && (
+                  <Layers
+                    className={`h-3 w-3 shrink-0 ${
+                      active
+                        ? ''
+                        : savedGenreSet.size > 0
+                        ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                        : 'text-[#5a635c] dark:text-[#98a19a]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
                 {category} ({genreCounts[category] ?? 0})
               </button>
             );
           })}
         </div>
+
+        {state.genreFilter === 'Saved Genres' && (
+          <div className="rounded-xl border border-[#cfc9bb] bg-[#f4f0e7] p-3.5 dark:border-[#2c322e] dark:bg-[#151a17] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Bookmark
+                  className="h-3.5 w-3.5 shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]"
+                  aria-hidden="true"
+                />
+                <p className="text-xs font-semibold text-[#121614] dark:text-[#eae7e0]">
+                  Saved Genres ({state.savedGenres.length}) — tap any genre to add or remove all its songs at once
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {state.savedGenres.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => musicEngine.playSavedGenresMix()}
+                      className="inline-flex items-center gap-1 rounded-md bg-[#1a3b2b] px-2.5 py-1 text-[11px] font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      Play All Saved
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => musicEngine.clearSavedGenres()}
+                      className="rounded-md border border-[#c4bdb0] bg-[#fcfbf8] px-2.5 py-1 text-[11px] font-semibold text-[#49524b] hover:bg-[#e9e3d6] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#a4aba5] cursor-pointer whitespace-nowrap"
+                    >
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {allMusicGenres.map((genre) => {
+                const isAdded = savedGenreSet.has(genre);
+                return (
+                  <button
+                    key={genre}
+                    type="button"
+                    onClick={() => musicEngine.toggleSavedGenre(genre)}
+                    aria-pressed={isAdded}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors tabular-nums ${
+                      isAdded
+                        ? 'border-[#1a3b2b] bg-[#dce8df] text-[#163626] dark:border-[#b8cfc0] dark:bg-[#223429] dark:text-[#b8cfc0]'
+                        : 'border-[#ccc5b7] bg-[#fcfbf8] text-[#49524b] hover:bg-[#ece6d9] dark:border-[#323934] dark:bg-[#1c221e] dark:text-[#a4aba5] dark:hover:bg-[#262d28]'
+                    }`}
+                  >
+                    {isAdded ? (
+                      <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    )}
+                    {genre} ({genreCounts[genre] ?? 0})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="relative max-w-md">
           <Search
@@ -383,6 +515,21 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
             >
               Browse all songs
             </button>
+          </div>
+        ) : state.genreFilter === 'Saved Genres' && savedGenreSet.size === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
+            <Layers
+              className="h-5 w-5 text-[#1a3b2b] dark:text-[#b8cfc0]"
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <p className="text-xs sm:text-sm font-semibold text-[#1e2620] dark:text-[#eae7e0]">
+                No full genres saved yet
+              </p>
+              <p className="text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">
+                Tap any genre button above to add all of its songs here, then play or shuffle your custom mix.
+              </p>
+            </div>
           </div>
         ) : visibleTracks.length === 0 ? (
           <p className="py-10 text-center text-xs font-medium text-[#5a635c] dark:text-[#98a19a]">

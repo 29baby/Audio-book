@@ -93,7 +93,12 @@ export function BookshelfMusicBranch({
         <button
           type="button"
           data-active={state.shuffle && state.isPlaying}
-          onClick={() => musicEngine.playShuffleMix(state.genreFilter)}
+          onClick={() => {
+            const fallbackToAll =
+              (state.genreFilter === 'Favorites' && state.favoriteIds.length === 0) ||
+              (state.genreFilter === 'Saved Genres' && state.savedGenres.length === 0);
+            musicEngine.playShuffleMix(fallbackToAll ? 'All' : state.genreFilter);
+          }}
           aria-label="Shuffle music mix"
           className="folio-wood-btn inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
         >

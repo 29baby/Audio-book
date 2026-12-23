@@ -5,12 +5,13 @@ import {
 } from '../data/musicCatalog';
 
 export type RepeatMode = 'all' | 'one' | 'off';
-export type MusicFilter = 'All' | 'Favorites' | MusicGenre;
+export type MusicFilter = 'All' | 'Favorites' | 'Saved Genres' | MusicGenre;
 
 export interface MusicPlayerState {
   currentTrack: MusicTrack | null;
   genreFilter: MusicFilter;
   favoriteIds: string[];
+  savedGenres: MusicGenre[];
   isPlaying: boolean;
   isLoading: boolean;
   currentTime: number;
@@ -195,6 +196,7 @@ interface SavedMusicPrefs {
   repeat?: RepeatMode;
   genreFilter?: MusicFilter;
   favoriteIds?: string[];
+  savedGenres?: MusicGenre[];
 }
 
 function loadSavedMusicPrefs(): SavedMusicPrefs {
@@ -229,6 +231,7 @@ class MusicPlayerEngine {
   private listeners = new Set<MusicListener>();
   private genreFilter: MusicFilter = 'All';
   private favoriteIds = new Set<string>();
+  private savedGenres = new Set<MusicGenre>();
   private queue: string[] = [];
   private currentIndex = -1;
   private currentTrack: MusicTrack | null = null;
@@ -248,6 +251,7 @@ class MusicPlayerEngine {
 
   constructor() {
     const saved = loadSavedMusicPrefs();
+    const validGenres = new Set<MusicGenre>(MUSIC_CATALOG.map((t) => t.genre));
     if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) {
       this.volume = Math.max(0, Math.min(1, saved.volume));
     }
@@ -265,11 +269,19 @@ class MusicPlayerEngine {
         }
       }
     }
+    if (Array.isArray(saved.savedGenres)) {
+      for (const g of saved.savedGenres) {
+        if (typeof g === 'string' && validGenres.has(g as MusicGenre)) {
+          this.savedGenres.add(g as MusicGenre);
+        }
+      }
+    }
     if (typeof saved.genreFilter === 'string') {
       const valid =
         saved.genreFilter === 'All' ||
         saved.genreFilter === 'Favorites' ||
-        MUSIC_CATALOG.some((t) => t.genre === saved.genreFilter);
+        saved.genreFilter === 'Saved Genres' ||
+        validGenres.has(saved.genreFilter as MusicGenre);
       if (valid) this.genreFilter = saved.genreFilter;
     }
     this.rebuildQueue(undefined, false);
@@ -282,6 +294,7 @@ class MusicPlayerEngine {
       repeat: this.repeat,
       genreFilter: this.genreFilter,
       favoriteIds: Array.from(this.favoriteIds),
+      savedGenres: Array.from(this.savedGenres),
     });
   }
 
@@ -296,6 +309,9 @@ class MusicPlayerEngine {
     if (genre === 'All') return MUSIC_CATALOG;
     if (genre === 'Favorites') {
       return MUSIC_CATALOG.filter((t) => this.favoriteIds.has(t.id));
+    }
+    if (genre === 'Saved Genres') {
+      return MUSIC_CATALOG.filter((t) => this.savedGenres.has(t.genre));
     }
     return MUSIC_CATALOG.filter((t) => t.genre === genre);
   }
@@ -449,6 +465,7 @@ class MusicPlayerEngine {
       currentTrack: this.currentTrack,
       genreFilter: this.genreFilter,
       favoriteIds: Array.from(this.favoriteIds),
+      savedGenres: Array.from(this.savedGenres),
       isPlaying: this.isPlaying,
       isLoading: this.isLoading,
       currentTime: this.currentTime,
@@ -495,6 +512,46 @@ class MusicPlayerEngine {
     this.emit();
   }
 
+  public isSavedGenre(genre: MusicGenre): boolean {
+    return this.savedGenres.has(genre);
+  }
+
+  public toggleSavedGenre(genre: MusicGenre): void {
+    if (!MUSIC_CATALOG.some((t) => t.genre === genre)) return;
+    if (this.savedGenres.has(genre)) {
+      this.savedGenres.delete(genre);
+    } else {
+      this.savedGenres.add(genre);
+    }
+    if (this.genreFilter === 'Saved Genres') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
+    this.persist();
+    this.emit();
+  }
+
+  public clearSavedGenres(): void {
+    this.savedGenres.clear();
+    if (this.genreFilter === 'Saved Genres') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
+    this.persist();
+    this.emit();
+  }
+
+  public playSavedGenresMix(): void {
+    const pool = this.getFilteredTracks('Saved Genres');
+    if (pool.length === 0) return;
+    this.genreFilter = 'Saved Genres';
+    this.shuffle = false;
+    this.repeat = 'all';
+    this.queue = pool.map((t) => t.id);
+    this.currentIndex = 0;
+    this.persist();
+    const first = this.findTrackById(this.queue[0]);
+    if (first) this.playTrack(first, { keepQueue: true });
+  }
+
   public playTrack(track: MusicTrack, options?: { keepQueue?: boolean }): void {
     const el = this.ensureAudio();
     if (!el) return;
@@ -504,6 +561,8 @@ class MusicPlayerEngine {
         this.genreFilter === 'All' ||
         (this.genreFilter === 'Favorites'
           ? this.favoriteIds.has(track.id)
+          : this.genreFilter === 'Saved Genres'
+          ? this.savedGenres.has(track.genre)
           : track.genre === this.genreFilter);
       if (!inCurrentGenre) {
         this.genreFilter = track.genre;
