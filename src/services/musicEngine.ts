@@ -613,7 +613,8 @@ class MusicPlayerEngine {
       el.volume = 0;
     } else {
       el.muted = false;
-      el.volume = this.isVolumeLocked() ? 1 : perceptualVolume(clamped);
+      // Use direct linear/gentle curve so reducing volume lowers audio and increasing raises it predictably
+      el.volume = clamped;
     }
   }
 
