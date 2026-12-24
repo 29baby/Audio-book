@@ -4,6 +4,9 @@ import {
   Check,
   ChevronLeft,
   Clock,
+  Download,
+  Gauge,
+  HardDrive,
   Highlighter,
   Loader2,
   Pause,
@@ -15,6 +18,7 @@ import {
   SkipForward,
   Sliders,
   Trash2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type {
@@ -38,6 +42,19 @@ import { resolveBookmarkMetadata } from '../utils/bookmarkShare';
 import { BookmarkShareModal } from './BookmarkShareModal';
 import { CoverArt } from './CoverArt';
 import { BookCompanionPanel } from './BookCompanionPanel';
+import {
+  buildOfflineChapterId,
+  deleteOfflineBook,
+  deleteOfflineChapter,
+  downloadBookWithFreeVoice,
+  downloadChapterWithFreeVoice,
+  formatVoiceBytes,
+  getBookOfflineStats,
+  getOfflineVoiceSummary,
+  setFreeVoiceOfflineOnly,
+  subscribeFreeVoiceOffline,
+  type OfflineVoiceSummary,
+} from '../services/freeVoiceOfflineStore';
 
 interface NowPlayingViewProps {
   book: Audiobook | null;
@@ -49,6 +66,7 @@ interface NowPlayingViewProps {
   chapterDuration: number;
   isPlaying: boolean;
   isBuffering?: boolean;
+  isPlayingOfflineVoice?: boolean;
   isLoadingAudio: boolean;
   audioError: string | null;
   speechNotice: string | null;
@@ -94,7 +112,7 @@ const SLEEP_OPTIONS: { id: SleepTimerOption; label: string }[] = [
   { id: '240', label: '4 hr' },
   { id: '480', label: '8 hr' },
   { id: '900', label: '15 hr' },
-  { id: 'chapter', label: 'End of chapter' },
+  { id: 'chapter', label: 'End of ch' },
 ];
 
 export function NowPlayingView({
@@ -107,6 +125,7 @@ export function NowPlayingView({
   chapterDuration,
   isPlaying,
   isBuffering = false,
+  isPlayingOfflineVoice = false,
   isLoadingAudio,
   audioError,
   speechNotice,
@@ -138,6 +157,7 @@ export function NowPlayingView({
   const [activeTab, setActiveTab] = useState<StudioTab>(
     book?.sourceType === 'audio' ? 'notes' : 'transcript'
   );
+  const [composerOpen, setComposerOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [composerScope, setComposerScope] = useState<ComposerScope>('sentence');
   const [customExcerptDraft, setCustomExcerptDraft] = useState('');
@@ -151,9 +171,51 @@ export function NowPlayingView({
   const [nativeHighlightText, setNativeHighlightText] = useState('');
   const [shareTarget, setShareTarget] = useState<Bookmark | null>(null);
 
+  // Free Voice offline chapter downloads & Data Saver
+  const [offlineSummary, setOfflineSummary] = useState<OfflineVoiceSummary | null>(null);
+  const [chapterDownloadState, setChapterDownloadState] = useState<{
+    chapterId: string;
+    completed: number;
+    total: number;
+    bytes: number;
+  } | null>(null);
+  const [chapterDownloadError, setChapterDownloadError] = useState<string | null>(null);
+  const chapterDownloadAbortRef = useRef<AbortController | null>(null);
+  const [bookDownloadState, setBookDownloadState] = useState<{
+    bookId: string;
+    chapterNumber: number;
+    totalChapters: number;
+    completedClips: number;
+    totalClips: number;
+    bytes: number;
+  } | null>(null);
+  const bookDownloadAbortRef = useRef<AbortController | null>(null);
+
   const activeSentenceRef = useRef<HTMLSpanElement | null>(null);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const transcriptProseRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void getOfflineVoiceSummary().then((summary) => {
+        if (active) setOfflineSummary(summary);
+      });
+    };
+    refresh();
+    const unsub = subscribeFreeVoiceOffline(refresh);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      chapterDownloadAbortRef.current?.abort();
+      bookDownloadAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (book?.sourceType === 'audio' && activeTab === 'transcript') {
@@ -165,6 +227,7 @@ export function NowPlayingView({
     setRangeStartIdx(null);
     setRangeEndIdx(null);
     setNativeHighlightText('');
+    setComposerOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book?.id]);
 
@@ -236,7 +299,6 @@ export function NowPlayingView({
     const spans = chapterSentences.slice(startIdx, endIdx + 1);
     if (spans.length === 0) return null;
 
-    // Preserve paragraph breaks when selection spans multiple paragraphs
     const parts: string[] = [];
     let currentParaIdx = spans[0].paragraphIndex;
     let paraSentences: string[] = [];
@@ -266,28 +328,28 @@ export function NowPlayingView({
 
   if (!book) {
     return (
-      <div className="mx-auto max-w-xl px-4 py-16 text-center">
-        <div className="folio-card rounded-2xl bg-[#fcfbf8] p-8 dark:bg-[#1c201d]">
+      <div className="mx-auto max-w-xl px-4 py-20 text-center">
+        <div className="folio-card rounded-2xl bg-[#fcfbf8] p-8 sm:p-10 dark:bg-[#191e1b]">
           <h1 className="font-display text-3xl font-semibold text-[#121614] dark:text-[#eae7e0]">
-            No book selected
+            Nothing playing yet
           </h1>
-          <p className="mt-2 text-sm text-[#49524b] dark:text-[#a4aba5]">
-            Import an EPUB, PDF, text file, link, or audio file to start listening.
+          <p className="mt-2.5 text-sm sm:text-base text-[#49524b] dark:text-[#a4aba5]">
+            Choose a book from your shelf or import an EPUB, PDF, link, or audio file to open the listening studio.
           </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <div className="mt-7 flex flex-wrap justify-center gap-3">
             <button
               type="button"
-              onClick={onOpenImport}
-              className="folio-btn min-h-[44px] rounded-lg border-transparent bg-[#1a3b2b] px-6 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+              onClick={onBackToLibrary}
+              className="folio-btn min-h-[44px] rounded-xl border-[#b0a99b] bg-[#f1ede4] px-5 py-2.5 text-sm font-semibold text-[#121614] hover:bg-[#e7e1d5] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer whitespace-nowrap"
             >
-              Import Something
+              Open Shelf
             </button>
             <button
               type="button"
-              onClick={onOpenVoices}
-              className="folio-btn min-h-[44px] rounded-lg border-[#b0a99b] bg-[#f1ede4] px-5 py-2.5 text-sm font-semibold text-[#121614] hover:bg-[#e7e1d5] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
+              onClick={onOpenImport}
+              className="folio-btn min-h-[44px] rounded-xl border-transparent bg-[#1a3b2b] px-6 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
             >
-              Browse Voices
+              Import Book
             </button>
           </div>
         </div>
@@ -303,7 +365,6 @@ export function NowPlayingView({
     chapter?.title,
     chapterList.length
   );
-  const activeSentenceText = chapterSentences[sentenceIndex]?.text?.trim() || '';
 
   const pct =
     chapterDuration > 0
@@ -335,7 +396,11 @@ export function NowPlayingView({
 
   const handleSaveBookmark = (e: React.FormEvent) => {
     e.preventDefault();
-    if (composerScope === 'paragraph' && book.sourceType === 'tts' && currentParagraphSpans.length > 0) {
+    if (
+      composerScope === 'paragraph' &&
+      book.sourceType === 'tts' &&
+      currentParagraphSpans.length > 0
+    ) {
       const first = currentParagraphSpans[0];
       const last = currentParagraphSpans[currentParagraphSpans.length - 1];
       onAddBookmark({
@@ -365,7 +430,10 @@ export function NowPlayingView({
 
     setNoteDraft('');
     setSavedFlash(true);
-    window.setTimeout(() => setSavedFlash(false), 1800);
+    window.setTimeout(() => {
+      setSavedFlash(false);
+      setComposerOpen(false);
+    }, 1400);
   };
 
   const handleSentenceInteraction = (spanIndex: number) => {
@@ -381,7 +449,6 @@ export function NowPlayingView({
       setRangeStartIdx(null);
       setRangeEndIdx(null);
     } else if (rangeEndIdx !== null && rangeEndIdx !== rangeStartIdx) {
-      // Starting a fresh range on third tap makes adjusting fast
       setRangeStartIdx(spanIndex);
       setRangeEndIdx(spanIndex);
     } else {
@@ -446,247 +513,409 @@ export function NowPlayingView({
     setNativeHighlightText('');
   };
 
+  // Free voice offline state
+  const isFreeVoiceBook =
+    book.sourceType === 'tts' && voiceConfig?.voiceEngine === 'browser' && Boolean(chapter);
+  const freeVoiceId = voiceConfig?.voiceProfileId || 'clara-us';
+  const freePitch = voiceConfig?.voicePitch ?? 1;
+  const chOfflineId = buildOfflineChapterId(book.id, chapterIndex, freeVoiceId, freePitch);
+  const savedMeta = offlineSummary?.chaptersById.get(chOfflineId);
+  const bookStats = getBookOfflineStats(
+    offlineSummary,
+    book.id,
+    chapterList,
+    freeVoiceId,
+    freePitch
+  );
+  const isDownloadingThis = chapterDownloadState?.chapterId === chOfflineId;
+  const isDownloadingBook = bookDownloadState?.bookId === book.id;
+  const offlineOnlyOn = offlineSummary?.offlineOnly ?? false;
+  const chProgressPct =
+    isDownloadingThis && chapterDownloadState && chapterDownloadState.total > 0
+      ? Math.round((chapterDownloadState.completed / chapterDownloadState.total) * 100)
+      : 0;
+  const bookProgressPct =
+    isDownloadingBook && bookDownloadState && bookDownloadState.totalClips > 0
+      ? Math.round((bookDownloadState.completedClips / bookDownloadState.totalClips) * 100)
+      : 0;
+
+  const handleStartDownload = async () => {
+    if (!chapter) return;
+    setChapterDownloadError(null);
+    chapterDownloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    chapterDownloadAbortRef.current = controller;
+    setChapterDownloadState({
+      chapterId: chOfflineId,
+      completed: 0,
+      total: 1,
+      bytes: 0,
+    });
+    try {
+      const meta = await downloadChapterWithFreeVoice({
+        bookId: book.id,
+        chapterIndex,
+        chapterTitle: chapterDisplay.cleanTitle,
+        chapter,
+        voiceId: freeVoiceId,
+        pitch: freePitch,
+        signal: controller.signal,
+        onProgress: (completed, total, bytes) => {
+          setChapterDownloadState({
+            chapterId: chOfflineId,
+            completed,
+            total,
+            bytes,
+          });
+        },
+      });
+      onNotice?.(
+        `Chapter saved offline (${formatVoiceBytes(meta.sizeBytes)}) — 0 data to replay.`
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setChapterDownloadError(null);
+      } else {
+        setChapterDownloadError(
+          err instanceof Error ? err.message : 'Could not download this chapter right now.'
+        );
+      }
+    } finally {
+      if (chapterDownloadAbortRef.current === controller) {
+        chapterDownloadAbortRef.current = null;
+        setChapterDownloadState(null);
+      }
+    }
+  };
+
+  const handleStartBookDownload = async () => {
+    setChapterDownloadError(null);
+    chapterDownloadAbortRef.current?.abort();
+    bookDownloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    bookDownloadAbortRef.current = controller;
+    setBookDownloadState({
+      bookId: book.id,
+      chapterNumber: 1,
+      totalChapters: chapterList.length,
+      completedClips: 0,
+      totalClips: 1,
+      bytes: 0,
+    });
+    try {
+      const res = await downloadBookWithFreeVoice({
+        bookId: book.id,
+        chapters: chapterList,
+        voiceId: freeVoiceId,
+        pitch: freePitch,
+        signal: controller.signal,
+        onProgress: (info) => {
+          setBookDownloadState({
+            bookId: book.id,
+            chapterNumber: info.chapterNumber,
+            totalChapters: info.totalChapters,
+            completedClips: info.completedClips,
+            totalClips: info.totalClips,
+            bytes: info.bytesSaved,
+          });
+        },
+      });
+      onNotice?.(
+        `Full book saved offline (${formatVoiceBytes(res.totalBytes)}) — 0 data to replay.`
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setChapterDownloadError(null);
+      } else {
+        setChapterDownloadError(
+          err instanceof Error ? err.message : 'Could not download the full book right now.'
+        );
+      }
+    } finally {
+      if (bookDownloadAbortRef.current === controller) {
+        bookDownloadAbortRef.current = null;
+        setBookDownloadState(null);
+      }
+    }
+  };
+
+  const handleCancelDownload = () => {
+    chapterDownloadAbortRef.current?.abort();
+    chapterDownloadAbortRef.current = null;
+    setChapterDownloadState(null);
+    bookDownloadAbortRef.current?.abort();
+    bookDownloadAbortRef.current = null;
+    setBookDownloadState(null);
+  };
+
+  const handleRemoveOffline = async () => {
+    setChapterDownloadError(null);
+    await deleteOfflineChapter(book.id, chapterIndex, freeVoiceId, freePitch);
+    onNotice?.('Removed offline chapter audio from this device.');
+  };
+
+  const handleRemoveBookOffline = async () => {
+    setChapterDownloadError(null);
+    await deleteOfflineBook(book.id, freeVoiceId, freePitch);
+    onNotice?.('Removed all offline audio for this book from this device.');
+  };
+
+  const showSubtitleChapter =
+    book.sourceType === 'tts' &&
+    chapterDisplay.hasCustomTitle &&
+    chapterDisplay.cleanTitle.toLowerCase() !== displayTitle.toLowerCase();
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8 space-y-6">
+    <div className="mx-auto max-w-6xl px-4 py-5 sm:px-8 sm:py-7 space-y-5">
+      {/* Slim Studio Navigation Strip */}
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={onBackToLibrary}
-          className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#cfc9bb] bg-[#fcfbf8] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#2c322e] dark:bg-[#191e1b] dark:text-[#eae7e0] dark:hover:bg-[#232925] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
         >
-          <ChevronLeft className="h-5 w-5" strokeWidth={2.4} />
+          <ChevronLeft className="h-[18px] w-[18px]" strokeWidth={2.4} />
           Library
         </button>
 
         <button
           type="button"
           onClick={onOpenVoices}
-          className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#8fae9a] bg-[#dce8df] px-4 py-2 text-xs sm:text-sm font-semibold text-[#163626] hover:bg-[#cfe0d4] dark:border-[#2c322e] dark:bg-[#1f2b24] dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#8fae9a] bg-[#e2ece5] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#163626] hover:bg-[#d5e3d9] dark:border-[#2e3d33] dark:bg-[#1d2922] dark:text-[#b8cfc0] dark:hover:bg-[#24342a] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
         >
-          <Sliders className="h-[18px] w-[18px]" strokeWidth={2.4} />
-          {activeVoiceLabel}
+          <Sliders className="h-4 w-4 shrink-0" strokeWidth={2.35} />
+          <span>{activeVoiceLabel}</span>
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[410px_1fr] lg:items-start">
-        {/* LEFT: Full-Bleed Blended Cover Player Console */}
+      {/* Main 2-Column Studio */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)] lg:items-start">
+        {/* LEFT: Focused, Uncluttered Audio Console */}
         <section
           aria-label="Player controls"
-          className="folio-card relative overflow-hidden rounded-2xl bg-[#fcfbf8] dark:bg-[#191e1b]"
+          className="folio-card rounded-2xl bg-[#fcfbf8] p-6 sm:p-7 dark:bg-[#191e1b] lg:sticky lg:top-[88px]"
         >
-          {/* Full-width top cover art blending smoothly into editorial metadata & controls */}
-          <div className="relative">
+          {/* Crisp Framed Artwork + Clean Editorial Metadata */}
+          <div className="flex flex-col items-center text-center">
             <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-0 h-[370px] sm:h-[420px] lg:h-[340px] overflow-hidden"
+              className={`overflow-hidden rounded-xl shadow-[0_12px_30px_rgba(18,22,20,0.16)] ring-1 ring-black/10 dark:ring-white/10 ${
+                !book.coverUrl?.trim()
+                  ? 'w-36 sm:w-44 aspect-[2/3]'
+                  : book.sourceType === 'audio'
+                  ? 'w-40 sm:w-44 aspect-square'
+                  : 'w-36 sm:w-44 aspect-[3/4]'
+              }`}
             >
               <CoverArt
                 book={book}
-                showTitleOnFallback={false}
+                showTitleOnFallback={true}
                 aspectClass=""
                 objectFit="cover"
                 disableZoom={true}
-                imgClassName="object-[50%_18%]"
                 className="h-full w-full"
               />
             </div>
 
-            <div
-              aria-hidden="true"
-              className="folio-player-scrim pointer-events-none absolute inset-x-0 top-0 h-[372px] sm:h-[422px] lg:h-[342px]"
-            />
-
-            <div className="relative z-10 px-5 pt-[245px] pb-3 sm:px-7 sm:pt-[280px] lg:px-6 lg:pt-[220px]">
-              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#d4aeb4] tabular-nums">
-                {book.sourceType === 'audio'
-                  ? 'Audio Recording'
-                  : chapterDisplay.kicker}
+            <div className="mt-5 w-full space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#d4aeb4] tabular-nums">
+                {book.sourceType === 'audio' ? 'Audio Recording' : chapterDisplay.kicker}
+                {book.sourceType === 'tts' &&
+                  voiceConfig?.voiceEngine === 'browser' &&
+                  isPlayingOfflineVoice && (
+                    <span className="text-[#1a3b2b] dark:text-[#b8cfc0]">
+                      {' '}
+                      · Offline (0 data)
+                    </span>
+                  )}
               </p>
 
-              <h1 className="mt-1.5 font-display text-2xl font-semibold leading-[1.12] tracking-tight text-[#121614] dark:text-[#f2efe9] sm:text-3xl lg:text-[28px] line-clamp-3">
+              <h1 className="font-display text-2xl sm:text-[26px] font-semibold leading-[1.18] tracking-tight text-[#121614] dark:text-[#f2efe9] line-clamp-2">
                 {displayTitle}
               </h1>
 
-              <p className="mt-1.5 text-sm sm:text-base font-medium text-[#353d37] dark:text-[#bcc3bd]">
-                <span>{book.author}</span>
-                {book.sourceType === 'tts' &&
-                  chapterDisplay.hasCustomTitle &&
-                  chapterDisplay.cleanTitle.toLowerCase() !== displayTitle.toLowerCase() && (
-                    <span className="text-[#1a3b2b] dark:text-[#b8cfc0]">
-                      {' '}
-                      · {chapterDisplay.cleanTitle}
-                    </span>
-                  )}
+              <p className="text-sm font-medium text-[#49524b] dark:text-[#a4aba5] truncate">
+                {book.author}
+                {showSubtitleChapter ? ` · ${chapterDisplay.cleanTitle}` : ''}
               </p>
-
-              {book.sourceType === 'tts' && activeSentenceText && (
-                <p className="mt-2.5 font-editorial text-sm italic leading-relaxed text-[#353d37] dark:text-[#adb5ae] line-clamp-2">
-                  “{activeSentenceText}”
-                </p>
-              )}
             </div>
           </div>
 
-          <div className="relative z-10 px-5 pb-6 sm:px-7 sm:pb-7 lg:px-6 lg:pb-6">
-            {audioError && (
-              <p
-                role="alert"
-                className="mt-2 rounded-xl border border-[#c98e8e] bg-[#f9eded] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
-              >
-                {audioError}
-              </p>
-            )}
-            {speechNotice && (
-              <p className="mt-2 rounded-xl border border-[#c8a5ad] bg-[#f4e8eb] px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#5d2833] dark:border-[#49383c] dark:bg-[#2a2224] dark:text-[#dcc0c5]">
-                {speechNotice}
-              </p>
-            )}
+          {audioError && (
+            <p
+              role="alert"
+              className="mt-4 rounded-xl border border-[#c98e8e] bg-[#f9eded] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
+            >
+              {audioError}
+            </p>
+          )}
+          {speechNotice && (
+            <p className="mt-4 rounded-xl border border-[#c8a5ad] bg-[#f4e8eb] px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#5d2833] dark:border-[#49383c] dark:bg-[#2a2224] dark:text-[#dcc0c5]">
+              {speechNotice}
+            </p>
+          )}
 
-            {/* Scrubber */}
-            <div className="mt-4">
-              <div className="relative flex h-8 items-center">
-                <div className="pointer-events-none h-2 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
-                  <div
-                    className="h-full rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(1, chapterDuration)}
-                  step={1}
-                  value={Math.min(currentTime, Math.max(1, chapterDuration))}
-                  onChange={(e) => onSeekToSeconds(Number(e.target.value))}
-                  aria-label="Seek position"
-                  className="folio-range absolute inset-0 w-full"
+          {/* Scrubber */}
+          <div className="mt-6">
+            <div className="relative flex h-7 items-center">
+              <div className="pointer-events-none h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
+                <div
+                  className="h-full rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
+                  style={{ width: `${pct}%` }}
                 />
               </div>
-              <div className="mt-1 flex items-center justify-between text-xs sm:text-sm font-semibold text-[#49524b] dark:text-[#a4aba5] tabular-nums">
-                <span>{formatDuration(currentTime)}</span>
-                <span>-{formatDuration(remainingSec)}</span>
-              </div>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, chapterDuration)}
+                step={1}
+                value={Math.min(currentTime, Math.max(1, chapterDuration))}
+                onChange={(e) => onSeekToSeconds(Number(e.target.value))}
+                aria-label="Seek position"
+                className="folio-range absolute inset-0 w-full"
+              />
             </div>
+            <div className="mt-1 flex items-center justify-between text-xs font-semibold text-[#5a635c] dark:text-[#98a19a] tabular-nums">
+              <span>{formatDuration(currentTime)}</span>
+              <span>-{formatDuration(remainingSec)}</span>
+            </div>
+          </div>
 
-            {/* Thumb-Friendly Transport */}
-            <div className="mt-5 flex items-center justify-center gap-3">
-              <button
-                type="button"
-                disabled={book.sourceType === 'audio' || chapterIndex === 0}
-                onClick={() => onSelectChapter(chapterIndex - 1)}
-                aria-label="Previous chapter"
-                className="folio-btn flex h-11 w-11 items-center justify-center rounded-xl border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] disabled:opacity-35 dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
-              >
-                <SkipBack className="h-5 w-5" strokeWidth={2.4} />
-              </button>
+          {/* Primary Transport */}
+          <div className="mt-5 flex items-center justify-center gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              disabled={book.sourceType === 'audio' || chapterIndex === 0}
+              onClick={() => onSelectChapter(chapterIndex - 1)}
+              aria-label="Previous chapter"
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-[#353d37] hover:bg-[#efece4] disabled:opacity-30 dark:text-[#d5d8d3] dark:hover:bg-[#242926] cursor-pointer transition-colors"
+            >
+              <SkipBack className="h-5 w-5" strokeWidth={2.3} />
+            </button>
 
-              <button
-                type="button"
-                onClick={() => onSkipBy(-15)}
-                aria-label="Skip back 15 seconds"
-                className="folio-btn flex h-12 w-12 flex-col items-center justify-center rounded-xl border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
-              >
-                <RotateCcw className="h-5 w-5" strokeWidth={2.4} />
-                <span className="text-xs font-bold leading-none mt-0.5 tabular-nums">15</span>
-              </button>
+            <button
+              type="button"
+              onClick={() => onSkipBy(-15)}
+              aria-label="Skip back 15 seconds"
+              className="flex h-11 w-11 flex-col items-center justify-center rounded-xl text-[#121614] hover:bg-[#efece4] dark:text-[#eae7e0] dark:hover:bg-[#242926] cursor-pointer transition-colors"
+            >
+              <RotateCcw className="h-[19px] w-[19px]" strokeWidth={2.3} />
+              <span className="text-[10px] font-bold leading-none mt-0.5 tabular-nums">15</span>
+            </button>
 
-              <button
-                type="button"
-                disabled={isLoadingAudio}
-                onClick={onTogglePlay}
-                aria-label={
-                  isBuffering ? 'Loading audio — tap to pause' : isPlaying ? 'Pause' : 'Play'
-                }
-                className="folio-btn flex h-16 w-16 items-center justify-center rounded-2xl border-transparent bg-[#1a3b2b] text-[#fcfbf8] shadow-sm hover:bg-[#122a1e] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+            <button
+              type="button"
+              disabled={isLoadingAudio}
+              onClick={onTogglePlay}
+              aria-label={
+                isBuffering ? 'Loading audio — tap to pause' : isPlaying ? 'Pause' : 'Play'
+              }
+              className="folio-btn flex h-16 w-16 items-center justify-center rounded-full border-transparent bg-[#1a3b2b] text-[#fcfbf8] shadow-sm hover:bg-[#122a1e] disabled:opacity-60 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer"
+            >
+              {isBuffering ? (
+                <Loader2 className="h-7 w-7 animate-spin" strokeWidth={2.4} />
+              ) : isPlaying ? (
+                <Pause className="h-7 w-7 fill-current" strokeWidth={2.4} />
+              ) : (
+                <Play className="h-7 w-7 fill-current ml-0.5" strokeWidth={2.4} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSkipBy(15)}
+              aria-label="Skip forward 15 seconds"
+              className="flex h-11 w-11 flex-col items-center justify-center rounded-xl text-[#121614] hover:bg-[#efece4] dark:text-[#eae7e0] dark:hover:bg-[#242926] cursor-pointer transition-colors"
+            >
+              <RotateCw className="h-[19px] w-[19px]" strokeWidth={2.3} />
+              <span className="text-[10px] font-bold leading-none mt-0.5 tabular-nums">15</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={book.sourceType === 'audio' || chapterIndex >= chapterList.length - 1}
+              onClick={() => onSelectChapter(chapterIndex + 1)}
+              aria-label="Next chapter"
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-[#353d37] hover:bg-[#efece4] disabled:opacity-30 dark:text-[#d5d8d3] dark:hover:bg-[#242926] cursor-pointer transition-colors"
+            >
+              <SkipForward className="h-5 w-5" strokeWidth={2.3} />
+            </button>
+          </div>
+
+          {/* Slim Compact Utility Row: Speed · Sleep · Bookmark */}
+          <div className="mt-6 grid grid-cols-3 gap-2 border-t border-[#e0dad0] pt-4 dark:border-[#2a302c]">
+            <label className="flex flex-col items-center justify-center rounded-xl px-2 py-2 hover:bg-[#f2eee5] dark:hover:bg-[#222723] cursor-pointer transition-colors">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5a635c] dark:text-[#98a19a]">
+                <Gauge className="h-3.5 w-3.5" strokeWidth={2.3} />
+                Speed
+              </span>
+              <select
+                aria-label="Speed"
+                value={playbackRate}
+                onChange={(e) => onChangeRate(Number(e.target.value))}
+                className="mt-0.5 w-full bg-transparent text-center text-sm font-semibold text-[#121614] dark:text-[#eae7e0] tabular-nums focus:outline-none cursor-pointer"
               >
-                {isBuffering ? (
-                  <Loader2 className="h-7 w-7 animate-spin" strokeWidth={2.4} />
-                ) : isPlaying ? (
-                  <Pause className="h-7 w-7 fill-current" strokeWidth={2.4} />
+                {SPEED_OPTIONS.map((spd) => (
+                  <option key={spd} value={spd}>
+                    {spd % 1 === 0 ? `${spd}.0` : String(spd)}×
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col items-center justify-center rounded-xl px-2 py-2 hover:bg-[#f2eee5] dark:hover:bg-[#222723] cursor-pointer transition-colors">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5a635c] dark:text-[#98a19a]">
+                <Clock className="h-3.5 w-3.5" strokeWidth={2.3} />
+                Sleep
+              </span>
+              <select
+                aria-label="Sleep"
+                value={sleepOption}
+                onChange={(e) => onChangeSleepOption(e.target.value as SleepTimerOption)}
+                className="mt-0.5 w-full bg-transparent text-center text-sm font-semibold text-[#121614] dark:text-[#eae7e0] tabular-nums focus:outline-none cursor-pointer"
+              >
+                {SLEEP_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {sleepRemainingSec !== null && opt.id === sleepOption
+                      ? formatDuration(sleepRemainingSec)
+                      : opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setComposerOpen((v) => !v)}
+              aria-expanded={composerOpen}
+              className={`flex flex-col items-center justify-center rounded-xl px-2 py-2 cursor-pointer transition-colors ${
+                composerOpen || savedFlash
+                  ? 'bg-[#e2ece5] text-[#163626] dark:bg-[#1f2b24] dark:text-[#b8cfc0]'
+                  : 'hover:bg-[#f2eee5] text-[#121614] dark:text-[#eae7e0] dark:hover:bg-[#222723]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5a635c] dark:text-[#98a19a]">
+                {savedFlash ? (
+                  <Check className="h-3.5 w-3.5 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.5} />
                 ) : (
-                  <Play className="h-7 w-7 fill-current ml-0.5" strokeWidth={2.4} />
+                  <BookmarkPlus className="h-3.5 w-3.5" strokeWidth={2.3} />
                 )}
-              </button>
+                Bookmark
+              </span>
+              <span className="mt-0.5 text-sm font-semibold tabular-nums">
+                {savedFlash ? 'Saved' : formatDuration(currentTime)}
+              </span>
+            </button>
+          </div>
 
-              <button
-                type="button"
-                onClick={() => onSkipBy(15)}
-                aria-label="Skip forward 15 seconds"
-                className="folio-btn flex h-12 w-12 flex-col items-center justify-center rounded-xl border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
-              >
-                <RotateCw className="h-5 w-5" strokeWidth={2.4} />
-                <span className="text-xs font-bold leading-none mt-0.5 tabular-nums">15</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={
-                  book.sourceType === 'audio' || chapterIndex >= chapterList.length - 1
-                }
-                onClick={() => onSelectChapter(chapterIndex + 1)}
-                aria-label="Next chapter"
-                className="folio-btn flex h-11 w-11 items-center justify-center rounded-xl border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] disabled:opacity-35 dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2d332f] cursor-pointer"
-              >
-                <SkipForward className="h-5 w-5" strokeWidth={2.4} />
-              </button>
-            </div>
-
-            {/* Quick Speed + Sleep Timer */}
-            <div className="mt-6 grid grid-cols-2 gap-3 border-t border-[#cfc9bb] pt-5 dark:border-[#2c322e]">
-              <label className="block">
-                <span className="text-xs font-semibold text-[#49524b] dark:text-[#a4aba5]">
-                  Speed
-                </span>
-                <select
-                  value={playbackRate}
-                  onChange={(e) => onChangeRate(Number(e.target.value))}
-                  className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#efece4] px-3 py-2.5 text-sm font-semibold text-[#121614] tabular-nums dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
-                >
-                  {SPEED_OPTIONS.map((spd) => (
-                    <option key={spd} value={spd}>
-                      {spd.toFixed(spd % 1 === 0 ? 1 : 2).replace(/0$/, '')}×
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[#49524b] dark:text-[#a4aba5]">
-                  <Clock className="h-4 w-4" strokeWidth={2.3} />
-                  Sleep
-                  {sleepRemainingSec !== null && (
-                    <span className="ml-auto text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
-                      {formatDuration(sleepRemainingSec)}
-                    </span>
-                  )}
-                </span>
-                <select
-                  value={sleepOption}
-                  onChange={(e) =>
-                    onChangeSleepOption(e.target.value as SleepTimerOption)
-                  }
-                  className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#efece4] px-3 py-2.5 text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
-                >
-                  {SLEEP_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            {/* Save Bookmark Composer (Supports Line, Paragraph, or Any-Length Custom Passage) */}
+          {/* Expandable Inline Bookmark Composer (keeps console compact unless opened) */}
+          {composerOpen && (
             <form
               onSubmit={handleSaveBookmark}
-              className="mt-5 border-t border-[#cfc9bb] pt-5 dark:border-[#2c322e] space-y-3"
+              className="mt-3 space-y-2.5 border-t border-[#e0dad0] pt-3.5 dark:border-[#2a302c]"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#49524b] dark:text-[#a4aba5] tabular-nums">
-                  Bookmark at {formatDuration(currentTime)}
-                </span>
+              <div className="flex items-center justify-between gap-2">
                 {book.sourceType === 'tts' ? (
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <div className="inline-flex items-center gap-1 rounded-lg bg-[#efece4] p-0.5 text-xs font-semibold dark:bg-[#141715]">
                     {(
                       [
                         { id: 'sentence', label: 'Line' },
@@ -698,10 +927,10 @@ export function NowPlayingView({
                         key={opt.id}
                         type="button"
                         onClick={() => handleSelectComposerScope(opt.id)}
-                        className={`rounded-lg border px-2.5 py-1 cursor-pointer transition-colors whitespace-nowrap ${
+                        className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors whitespace-nowrap ${
                           composerScope === opt.id
-                            ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                            : 'border-[#b8b1a3] bg-[#efece4] text-[#353d37] hover:bg-[#e4dfd3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
+                            ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                            : 'text-[#49524b] hover:text-[#121614] dark:text-[#a4aba5]'
                         }`}
                       >
                         {opt.label}
@@ -719,15 +948,23 @@ export function NowPlayingView({
                     {composerScope === 'custom' ? 'Hide Quote Box' : '+ Add Quote Text'}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setComposerOpen(false)}
+                  aria-label="Close bookmark composer"
+                  className="p-1 text-[#5a635c] hover:text-[#121614] dark:text-[#98a19a] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
 
               {composerScope === 'custom' && (
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={customExcerptDraft}
                   onChange={(e) => setCustomExcerptDraft(e.target.value)}
-                  placeholder="Type, paste, or edit any passage length from the story..."
-                  className="w-full resize-y rounded-xl border border-[#b0a99b] bg-[#efece4] px-3.5 py-2.5 font-editorial text-sm leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+                  placeholder="Type or edit passage quote..."
+                  className="w-full resize-y rounded-xl border border-[#cfc9bb] bg-[#f6f3ec] px-3 py-2 font-editorial text-sm leading-relaxed text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
                 />
               )}
 
@@ -736,142 +973,290 @@ export function NowPlayingView({
                   type="text"
                   value={noteDraft}
                   onChange={(e) => setNoteDraft(e.target.value)}
-                  placeholder="Personal note (optional)..."
-                  className="min-w-0 flex-1 rounded-xl border border-[#b0a99b] bg-[#efece4] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+                  placeholder="Note (optional)..."
+                  className="min-w-0 flex-1 rounded-xl border border-[#cfc9bb] bg-[#f6f3ec] px-3 py-2 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
                 />
                 <button
                   type="submit"
-                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-[#8fae9a] bg-[#dce8df] px-4 py-2 text-sm font-semibold text-[#163626] hover:bg-[#cfe0d4] dark:border-[#2c322e] dark:bg-[#1f2b24] dark:text-[#b8cfc0] shrink-0 cursor-pointer whitespace-nowrap"
+                  className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-1.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] shrink-0 cursor-pointer whitespace-nowrap"
                 >
-                  {savedFlash ? (
-                    <>
-                      <Check className="h-[18px] w-[18px]" strokeWidth={2.5} />
-                      Saved
-                    </>
-                  ) : (
-                    <>
-                      <BookmarkPlus className="h-[18px] w-[18px]" strokeWidth={2.4} />
-                      Save
-                    </>
-                  )}
+                  Save
                 </button>
               </div>
             </form>
-          </div>
+          )}
+
+          {/* Hairline Offline Strip (Free Neural Voice) */}
+          {isFreeVoiceBook && (
+            <div className="mt-4 border-t border-[#e0dad0] pt-4 dark:border-[#2a302c] space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+                  <HardDrive
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      savedMeta || bookStats.isFullBookSaved
+                        ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                        : 'text-[#6c756e] dark:text-[#8d968f]'
+                    }`}
+                    strokeWidth={2.2}
+                  />
+                  <span className="truncate">
+                    {isDownloadingBook && bookDownloadState
+                      ? `Saving book ch ${bookDownloadState.chapterNumber}/${bookDownloadState.totalChapters} (${bookProgressPct}%)`
+                      : isDownloadingThis && chapterDownloadState
+                      ? `Saving ch ${chapterDownloadState.completed}/${chapterDownloadState.total} (${chProgressPct}%)`
+                      : bookStats.isFullBookSaved
+                      ? `Full book offline (${formatVoiceBytes(bookStats.totalBytes)})`
+                      : savedMeta
+                      ? `Chapter offline (${formatVoiceBytes(savedMeta.sizeBytes)})`
+                      : 'Offline · 0 data'}
+                  </span>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setFreeVoiceOfflineOnly(!offlineOnlyOn)}
+                  aria-pressed={offlineOnlyOn}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    offlineOnlyOn
+                      ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                      : 'text-[#49524b] hover:bg-[#efece4] dark:text-[#a4aba5] dark:hover:bg-[#242926]'
+                  }`}
+                >
+                  <WifiOff className="h-3.5 w-3.5" strokeWidth={2.3} />
+                  {offlineOnlyOn ? 'Offline On' : 'Offline Only'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {isDownloadingThis || isDownloadingBook ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelDownload}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#c8a5ad] bg-[#f4e8eb] px-3 py-1 text-xs font-semibold text-[#5d2833] cursor-pointer whitespace-nowrap"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={2.4} />
+                    Cancel
+                  </button>
+                ) : (
+                  <>
+                    {savedMeta ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveOffline()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#cfc9bb] px-2.5 py-1 text-xs font-semibold text-[#5d2833] hover:bg-[#f4e8eb] dark:border-[#353c37] dark:text-[#d4aeb4] dark:hover:bg-[#2a2224] cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
+                        Remove Ch
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleStartDownload()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#cfc9bb] bg-[#f3efe6] px-3 py-1 text-xs font-semibold text-[#121614] hover:bg-[#e8e3d6] dark:border-[#353c37] dark:bg-[#222723] dark:text-[#eae7e0] dark:hover:bg-[#2a312c] cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
+                        Download Ch
+                      </button>
+                    )}
+
+                    {chapterList.length > 1 &&
+                      (bookStats.isFullBookSaved ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveBookOffline()}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#c8a5ad] px-2.5 py-1 text-xs font-semibold text-[#5d2833] hover:bg-[#f4e8eb] dark:border-[#3e3134] dark:text-[#d4aeb4] cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
+                          Remove Book
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartBookDownload()}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3 py-1 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap tabular-nums"
+                        >
+                          <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
+                          {bookStats.savedCount > 0
+                            ? `Rest (${bookStats.totalCount - bookStats.savedCount} ch)`
+                            : `Full Book (${bookStats.totalCount} ch)`}
+                        </button>
+                      ))}
+                  </>
+                )}
+              </div>
+
+              {(isDownloadingThis || isDownloadingBook) && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
+                  <div
+                    className="h-full rounded-full bg-[#1a3b2b] transition-all duration-200 dark:bg-[#b8cfc0]"
+                    style={{
+                      width: `${Math.max(4, isDownloadingBook ? bookProgressPct : chProgressPct)}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              {chapterDownloadError && (
+                <p role="alert" className="text-xs font-medium text-[#8c2727] dark:text-[#e4aaaa]">
+                  {chapterDownloadError}
+                </p>
+              )}
+            </div>
+          )}
         </section>
 
-        {/* RIGHT: Calm Read-Along / Chapters / Notes Console */}
+        {/* RIGHT: Editorial Reading & Workspace Surface */}
         <section
           aria-label="Transcript, chapters, and bookmarks"
-          className="folio-card rounded-2xl bg-[#fcfbf8] p-5 sm:p-6 dark:bg-[#191e1b]"
+          className="folio-card overflow-hidden rounded-2xl bg-[#fcfbf8] dark:bg-[#191e1b]"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#cfc9bb] pb-4 dark:border-[#2c322e]">
-            <div role="tablist" className="flex items-center gap-2 flex-wrap">
-              {book.sourceType === 'tts' && (
-                <button
-                  role="tab"
-                  type="button"
-                  aria-selected={activeTab === 'transcript'}
-                  onClick={() => setActiveTab('transcript')}
-                  className={`min-h-[40px] rounded-xl border px-4 py-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                    activeTab === 'transcript'
-                      ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                      : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
-                  }`}
-                >
-                  Read Along
-                </button>
+          {/* Clean Underline Tab Bar */}
+          <div
+            role="tablist"
+            className="flex items-center justify-between sm:justify-start sm:gap-6 overflow-x-auto border-b border-[#dfd9cc] px-4 sm:px-7 pt-3 dark:border-[#2a302c]"
+          >
+            {book.sourceType === 'tts' && (
+              <button
+                role="tab"
+                type="button"
+                aria-selected={activeTab === 'transcript'}
+                onClick={() => setActiveTab('transcript')}
+                className={`relative pb-3.5 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  activeTab === 'transcript'
+                    ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                    : 'text-[#5a635c] hover:text-[#121614] dark:text-[#98a19a] dark:hover:text-[#eae7e0]'
+                }`}
+              >
+                Read Along
+                {activeTab === 'transcript' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
+                  />
+                )}
+              </button>
+            )}
+
+            <button
+              role="tab"
+              type="button"
+              aria-selected={activeTab === 'chapters'}
+              onClick={() => setActiveTab('chapters')}
+              className={`relative pb-3.5 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
+                activeTab === 'chapters'
+                  ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                  : 'text-[#5a635c] hover:text-[#121614] dark:text-[#98a19a] dark:hover:text-[#eae7e0]'
+              }`}
+            >
+              Chapters ({chapterList.length})
+              {activeTab === 'chapters' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
+                />
               )}
-              <button
-                role="tab"
-                type="button"
-                aria-selected={activeTab === 'chapters'}
-                onClick={() => setActiveTab('chapters')}
-                className={`min-h-[40px] rounded-xl border px-4 py-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'chapters'
-                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                    : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
-                }`}
-              >
-                Chapters ({chapterList.length})
-              </button>
-              <button
-                role="tab"
-                type="button"
-                aria-selected={activeTab === 'notes'}
-                onClick={() => setActiveTab('notes')}
-                className={`min-h-[40px] rounded-xl border px-4 py-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'notes'
-                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                    : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
-                }`}
-              >
-                Notes ({bookBookmarks.length})
-              </button>
-              <button
-                role="tab"
-                type="button"
-                aria-selected={activeTab === 'companion'}
-                onClick={() => setActiveTab('companion')}
-                className={`min-h-[40px] rounded-xl border px-4 py-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'companion'
-                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                    : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
-                }`}
-              >
-                Companion
-              </button>
-            </div>
+            </button>
 
-            {activeTab === 'transcript' && book.sourceType === 'tts' && (
-              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-semibold">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectMode((v) => {
-                      const next = !v;
-                      if (next && rangeStartIdx === null && chapterSentences.length > 0) {
-                        setRangeStartIdx(sentenceIndex);
-                        setRangeEndIdx(sentenceIndex);
-                      }
-                      if (!next) {
-                        setRangeStartIdx(null);
-                        setRangeEndIdx(null);
-                      }
-                      return next;
-                    });
-                  }}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-                    selectMode
-                      ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                      : 'border-[#8fae9a] bg-[#dce8df] text-[#163626] hover:bg-[#cfe0d4] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#b8cfc0]'
-                  }`}
-                >
-                  <Highlighter className="h-4 w-4" strokeWidth={2.35} />
-                  {selectMode ? 'Selecting Passage' : 'Select Passage'}
-                </button>
+            <button
+              role="tab"
+              type="button"
+              aria-selected={activeTab === 'notes'}
+              onClick={() => setActiveTab('notes')}
+              className={`relative pb-3.5 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
+                activeTab === 'notes'
+                  ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                  : 'text-[#5a635c] hover:text-[#121614] dark:text-[#98a19a] dark:hover:text-[#eae7e0]'
+              }`}
+            >
+              Notes ({bookBookmarks.length})
+              {activeTab === 'notes' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
+                />
+              )}
+            </button>
 
-                <button
-                  type="button"
-                  onClick={onToggleAutoScroll}
-                  className={`min-h-[36px] rounded-lg border px-3 py-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-                    autoScrollTranscript
-                      ? 'border-[#8fae9a] bg-[#dce8df] text-[#163626] dark:border-transparent dark:bg-[#1f2b24] dark:text-[#b8cfc0]'
-                      : 'border-[#b0a99b] bg-[#f1ede4] text-[#49524b] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
-                  }`}
+            <button
+              role="tab"
+              type="button"
+              aria-selected={activeTab === 'companion'}
+              onClick={() => setActiveTab('companion')}
+              className={`relative pb-3.5 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                activeTab === 'companion'
+                  ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                  : 'text-[#5a635c] hover:text-[#121614] dark:text-[#98a19a] dark:hover:text-[#eae7e0]'
+              }`}
+            >
+              Companion
+              {activeTab === 'companion' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
+                />
+              )}
+            </button>
+          </div>
+
+          {/* Read Along View */}
+          {activeTab === 'transcript' && book.sourceType === 'tts' && (
+            <div>
+              {/* Quiet Secondary Reading Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#e8e3d7] bg-[#f6f3ec] px-5 py-2.5 sm:px-7 dark:border-[#252b27] dark:bg-[#151916]">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectMode((v) => {
+                        const next = !v;
+                        if (next && rangeStartIdx === null && chapterSentences.length > 0) {
+                          setRangeStartIdx(sentenceIndex);
+                          setRangeEndIdx(sentenceIndex);
+                        }
+                        if (!next) {
+                          setRangeStartIdx(null);
+                          setRangeEndIdx(null);
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      selectMode
+                        ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                        : 'bg-[#e2ece5] text-[#163626] hover:bg-[#d5e3d9] dark:bg-[#1f2b24] dark:text-[#b8cfc0]'
+                    }`}
+                  >
+                    <Highlighter className="h-3.5 w-3.5" strokeWidth={2.35} />
+                    {selectMode ? 'Selecting' : 'Select Passage'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onToggleAutoScroll}
+                    className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      autoScrollTranscript
+                        ? 'bg-[#eae6dc] text-[#121614] dark:bg-[#232925] dark:text-[#eae7e0]'
+                        : 'text-[#5a635c] hover:text-[#121614] dark:text-[#98a19a]'
+                    }`}
+                  >
+                    Follow {autoScrollTranscript ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                <div
+                  className="inline-flex items-center rounded-lg bg-[#eae6dc] p-0.5 dark:bg-[#212723]"
+                  role="group"
+                  aria-label="Text size"
                 >
-                  Follow {autoScrollTranscript ? 'On' : 'Off'}
-                </button>
-                <div className="flex items-center gap-1" role="group" aria-label="Text size">
                   {(['sm', 'md', 'lg'] as TranscriptSize[]).map((sz) => (
                     <button
                       key={sz}
                       type="button"
                       onClick={() => onChangeTranscriptSize(sz)}
-                      className={`h-8 w-8 rounded-lg border text-xs font-semibold uppercase cursor-pointer ${
+                      className={`h-7 px-2.5 rounded-md text-xs font-semibold uppercase cursor-pointer transition-colors ${
                         transcriptSize === sz
-                          ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                          : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5]'
+                          ? 'bg-[#fcfbf8] text-[#121614] shadow-xs dark:bg-[#141715] dark:text-[#eae7e0]'
+                          : 'text-[#5a635c] hover:text-[#121614] dark:text-[#98a19a]'
                       }`}
                     >
                       {sz}
@@ -879,295 +1264,400 @@ export function NowPlayingView({
                   ))}
                 </div>
               </div>
-            )}
-          </div>
 
-          {activeTab === 'transcript' && book.sourceType === 'tts' && (
-            <div className="mt-4 space-y-4">
-              {/* Native Text Highlight Action Ribbon */}
-              {!selectMode && nativeHighlightText && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#8fae9a] bg-[#dce8df] px-4 py-3 dark:border-[#b8cfc0]/30 dark:bg-[#1f2b24]">
-                  <p className="min-w-0 flex-1 text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0] truncate">
-                    Highlighted {countWords(nativeHighlightText)} words: “{nativeHighlightText}”
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleSaveNativeHighlight}
-                    className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-1.5 text-xs sm:text-sm font-semibold text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer shrink-0"
-                  >
-                    <BookmarkPlus className="h-4 w-4" strokeWidth={2.35} />
-                    Bookmark Highlight
-                  </button>
-                </div>
-              )}
-
-              {/* Interactive Multi-Length Passage Selector Bar */}
-              {selectMode && (
-                <div className="rounded-xl border border-[#8fae9a] bg-[#f2eee4] p-4 space-y-3 dark:border-[#b8cfc0]/25 dark:bg-[#161b18]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
-                        Tap a start line, then tap an end line to select any length
-                      </p>
-                      {selectedRangeInfo && (
-                        <p className="mt-0.5 text-xs font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
-                          {selectedRangeInfo.endIdx - selectedRangeInfo.startIdx + 1}{' '}
-                          {selectedRangeInfo.endIdx === selectedRangeInfo.startIdx
-                            ? 'line'
-                            : 'lines'}{' '}
-                          · {selectedRangeInfo.wordCount} words ·{' '}
-                          {formatTimeRange(
-                            selectedRangeInfo.startTimeSec,
-                            selectedRangeInfo.endTimeSec
-                          )}
-                        </p>
-                      )}
-                    </div>
+              <div className="p-5 sm:p-8 space-y-4">
+                {/* Native Text Highlight Action Ribbon */}
+                {!selectMode && nativeHighlightText && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#8fae9a] bg-[#e2ece5] px-4 py-3 dark:border-[#b8cfc0]/30 dark:bg-[#1f2b24]">
+                    <p className="min-w-0 flex-1 text-xs sm:text-sm font-semibold text-[#121614] dark:text-[#eae7e0] truncate">
+                      {countWords(nativeHighlightText)} words: “{nativeHighlightText}”
+                    </p>
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectMode(false);
-                        setRangeStartIdx(null);
-                        setRangeEndIdx(null);
-                      }}
-                      aria-label="Exit passage selection"
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#fcfbf8] text-[#353d37] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5] cursor-pointer"
+                      onClick={handleSaveNativeHighlight}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3.5 py-1.5 text-xs font-semibold text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer shrink-0 whitespace-nowrap"
                     >
-                      <X className="h-5 w-5" strokeWidth={2.35} />
+                      <BookmarkPlus className="h-4 w-4" strokeWidth={2.35} />
+                      Bookmark
                     </button>
                   </div>
+                )}
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-                    <button
-                      type="button"
-                      onClick={handleSelectCurrentParagraph}
-                      className="rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-3 py-1.5 text-[#121614] hover:bg-[#ebe6dc] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
-                    >
-                      Full Paragraph
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleExpandSelectionOneSentence}
-                      className="rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-3 py-1.5 text-[#121614] hover:bg-[#ebe6dc] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
-                    >
-                      + Next Line
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSelectEntireChapter}
-                      className="rounded-lg border border-[#b0a99b] bg-[#fcfbf8] px-3 py-1.5 text-[#121614] hover:bg-[#ebe6dc] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] cursor-pointer"
-                    >
-                      Whole Chapter
-                    </button>
-                    {selectedRangeInfo && (
+                {/* Interactive Passage Selector Bar */}
+                {selectMode && (
+                  <div className="rounded-xl border border-[#8fae9a] bg-[#f4f0e7] p-4 space-y-3 dark:border-[#b8cfc0]/25 dark:bg-[#151916]">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
+                          Tap start &amp; end lines to bookmark any passage
+                        </p>
+                        {selectedRangeInfo && (
+                          <p className="mt-0.5 text-xs font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+                            {selectedRangeInfo.endIdx - selectedRangeInfo.startIdx + 1}{' '}
+                            {selectedRangeInfo.endIdx === selectedRangeInfo.startIdx
+                              ? 'line'
+                              : 'lines'}{' '}
+                            · {selectedRangeInfo.wordCount} words ·{' '}
+                            {formatTimeRange(
+                              selectedRangeInfo.startTimeSec,
+                              selectedRangeInfo.endTimeSec
+                            )}
+                          </p>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
+                          setSelectMode(false);
                           setRangeStartIdx(null);
                           setRangeEndIdx(null);
                         }}
-                        className="rounded-lg px-2.5 py-1.5 text-[#49524b] hover:text-[#121614] dark:text-[#a4aba5] cursor-pointer"
+                        aria-label="Exit passage selection"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#49524b] hover:bg-[#e5e0d4] dark:text-[#a4aba5] dark:hover:bg-[#242926] cursor-pointer"
                       >
-                        Reset
-                      </button>
-                    )}
-                  </div>
-
-                  {selectedRangeInfo && (
-                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                      <input
-                        type="text"
-                        value={passageNoteDraft}
-                        onChange={(e) => setPassageNoteDraft(e.target.value)}
-                        placeholder="Add a personal note for this passage (optional)..."
-                        className="min-w-0 flex-1 rounded-xl border border-[#b0a99b] bg-[#fcfbf8] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleSaveRangeBookmark}
-                        className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] shrink-0 cursor-pointer"
-                      >
-                        <BookmarkPlus className="h-[18px] w-[18px]" strokeWidth={2.35} />
-                        Save Passage ({selectedRangeInfo.wordCount}w)
+                        <X className="h-4 w-4" strokeWidth={2.35} />
                       </button>
                     </div>
-                  )}
-                </div>
-              )}
 
-              <div
-                ref={transcriptContainerRef}
-                className="folio-scroll max-h-[60vh] overflow-y-auto pr-2"
-              >
-                <div className="max-w-prose">
-                  <p className="text-xs font-semibold uppercase tracking-[0.13em] text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
-                    {chapterDisplay.kicker}
-                  </p>
-                  <h2 className="mt-1 font-display text-2xl sm:text-3xl font-semibold text-[#121614] dark:text-[#eae7e0]">
-                    {chapterDisplay.cleanTitle}
-                  </h2>
-                  <p className="mt-1.5 text-sm font-medium text-[#49524b] dark:text-[#8d968f]">
-                    {selectMode
-                      ? 'Tap start & end lines below to frame your bookmark.'
-                      : 'Tap any line to jump straight there, or highlight text / click Select Passage to save any length.'}
-                  </p>
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={handleSelectCurrentParagraph}
+                        className="rounded-lg border border-[#cfc9bb] bg-[#fcfbf8] px-3 py-1.5 text-[#121614] hover:bg-[#ebe6dc] dark:border-[#353c37] dark:bg-[#1e2320] dark:text-[#eae7e0] cursor-pointer"
+                      >
+                        Full Paragraph
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExpandSelectionOneSentence}
+                        className="rounded-lg border border-[#cfc9bb] bg-[#fcfbf8] px-3 py-1.5 text-[#121614] hover:bg-[#ebe6dc] dark:border-[#353c37] dark:bg-[#1e2320] dark:text-[#eae7e0] cursor-pointer"
+                      >
+                        + Next Line
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSelectEntireChapter}
+                        className="rounded-lg border border-[#cfc9bb] bg-[#fcfbf8] px-3 py-1.5 text-[#121614] hover:bg-[#ebe6dc] dark:border-[#353c37] dark:bg-[#1e2320] dark:text-[#eae7e0] cursor-pointer"
+                      >
+                        Whole Chapter
+                      </button>
+                      {selectedRangeInfo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRangeStartIdx(null);
+                            setRangeEndIdx(null);
+                          }}
+                          className="px-2 py-1 text-[#5a635c] hover:text-[#121614] dark:text-[#a4aba5] cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
 
-                  <div
-                    ref={transcriptProseRef}
-                    className="mt-6 space-y-5 pb-12 font-editorial text-[#1a1f1c] dark:text-[#e2dfd7]"
-                  >
-                    {paragraphsWithSpans.map(([pIdx, spans]) => (
-                      <p key={pIdx} className={fontSizeClass}>
-                        {spans.map((span) => {
-                          const isActive = span.index === sentenceIndex;
-                          const isInSelectedRange =
-                            selectedRangeInfo !== null &&
-                            span.index >= selectedRangeInfo.startIdx &&
-                            span.index <= selectedRangeInfo.endIdx;
-                          return (
-                            <span
-                              key={span.index}
-                              ref={isActive ? activeSentenceRef : undefined}
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => handleSentenceInteraction(span.index)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  handleSentenceInteraction(span.index);
-                                }
-                              }}
-                              className={`mr-1 cursor-pointer rounded px-1 py-0.5 transition-colors ${
-                                isInSelectedRange
-                                  ? 'bg-[#c9ded0] text-[#0d2015] ring-1 ring-[#1a3b2b]/35 dark:bg-[#2a4334] dark:text-[#f5f2eb] dark:ring-[#b8cfc0]/30'
-                                  : isActive
-                                  ? 'bg-[#dde8e0] text-[#112318] dark:bg-[#24342a] dark:text-[#f0ede6]'
-                                  : 'hover:bg-[#ebe6dc] dark:hover:bg-[#232825]'
-                              }`}
-                            >
-                              {span.text}
-                            </span>
-                          );
-                        })}
-                      </p>
-                    ))}
+                    {selectedRangeInfo && (
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={passageNoteDraft}
+                          onChange={(e) => setPassageNoteDraft(e.target.value)}
+                          placeholder="Note for this passage (optional)..."
+                          className="min-w-0 flex-1 rounded-xl border border-[#cfc9bb] bg-[#fcfbf8] px-3.5 py-2 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveRangeBookmark}
+                          className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] shrink-0 cursor-pointer whitespace-nowrap"
+                        >
+                          <BookmarkPlus className="h-4 w-4" strokeWidth={2.35} />
+                          Save ({selectedRangeInfo.wordCount}w)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  ref={transcriptContainerRef}
+                  className="folio-scroll max-h-[68vh] overflow-y-auto pr-2"
+                >
+                  <div className="mx-auto max-w-[64ch]">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
+                      {chapterDisplay.kicker}
+                    </p>
+                    <h2 className="mt-1 font-display text-2xl sm:text-3xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+                      {chapterDisplay.cleanTitle}
+                    </h2>
+
+                    <div
+                      ref={transcriptProseRef}
+                      className="mt-6 space-y-5 pb-12 font-editorial text-[#1a1f1c] dark:text-[#e2dfd7]"
+                    >
+                      {paragraphsWithSpans.map(([pIdx, spans]) => (
+                        <p key={pIdx} className={fontSizeClass}>
+                          {spans.map((span) => {
+                            const isActive = span.index === sentenceIndex;
+                            const isInSelectedRange =
+                              selectedRangeInfo !== null &&
+                              span.index >= selectedRangeInfo.startIdx &&
+                              span.index <= selectedRangeInfo.endIdx;
+                            return (
+                              <span
+                                key={span.index}
+                                ref={isActive ? activeSentenceRef : undefined}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => handleSentenceInteraction(span.index)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    handleSentenceInteraction(span.index);
+                                  }
+                                }}
+                                className={`mr-1 cursor-pointer rounded px-1 py-0.5 transition-colors ${
+                                  isInSelectedRange
+                                    ? 'bg-[#c9ded0] text-[#0d2015] ring-1 ring-[#1a3b2b]/35 dark:bg-[#2a4334] dark:text-[#f5f2eb] dark:ring-[#b8cfc0]/30'
+                                    : isActive
+                                    ? 'bg-[#dde8e0] text-[#112318] dark:bg-[#24342a] dark:text-[#f0ede6]'
+                                    : 'hover:bg-[#ebe6dc] dark:hover:bg-[#232825]'
+                                }`}
+                              >
+                                {span.text}
+                              </span>
+                            );
+                          })}
+                        </p>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           )}
 
+          {/* Chapters View */}
           {activeTab === 'chapters' && (
-            <div className="folio-scroll mt-5 max-h-[60vh] overflow-y-auto space-y-2.5 pr-1">
-              {chapterList.map((ch, idx) => {
-                const isCurrent = idx === chapterIndex;
-                const chDisplay = formatChapterDisplay(
-                  ch.number ?? idx + 1,
-                  ch.title,
-                  chapterList.length
-                );
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectChapter(idx);
-                      if (book.sourceType === 'tts') setActiveTab('transcript');
-                    }}
-                    className={`flex w-full items-center justify-between gap-4 rounded-xl border px-4 py-3.5 text-left transition-colors cursor-pointer ${
-                      isCurrent
-                        ? 'border-[#8fae9a] bg-[#dce8df] text-[#121614] dark:border-[#b8cfc0]/30 dark:bg-[#1f2b24] dark:text-[#eae7e0]'
-                        : 'border-[#c4bdb0] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#2c322e] dark:bg-[#141715] dark:text-[#d5d8d3] dark:hover:bg-[#222723]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#49524b] dark:text-[#a4aba5] tabular-nums">
-                        Chapter {String(ch.number ?? idx + 1).padStart(2, '0')}
-                      </p>
-                      <p className="text-sm sm:text-base font-semibold truncate">{chDisplay.cleanTitle}</p>
-                    </div>
-                    <span className="text-xs sm:text-sm font-medium tabular-nums shrink-0 text-[#49524b] dark:text-[#a4aba5]">
-                      {formatDuration(
-                        book.sourceType === 'audio' && chapterDuration > 0
-                          ? chapterDuration
-                          : ch.durationSeconds
+            <div className="folio-scroll max-h-[68vh] overflow-y-auto p-5 sm:p-7 space-y-2.5">
+              {book.sourceType === 'tts' &&
+                voiceConfig?.voiceEngine === 'browser' &&
+                chapterList.length > 0 && (
+                  <div className="mb-3 pb-3 border-b border-[#e5e0d4] dark:border-[#2a302c] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[#353d37] dark:text-[#b4bbb5] tabular-nums">
+                        <HardDrive
+                          className={`h-4 w-4 shrink-0 ${
+                            bookStats.isFullBookSaved
+                              ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                              : 'text-[#59635b] dark:text-[#8d968f]'
+                          }`}
+                          strokeWidth={2.2}
+                        />
+                        {isDownloadingBook && bookDownloadState
+                          ? `Saving chapter ${bookDownloadState.chapterNumber}/${bookDownloadState.totalChapters} (${bookProgressPct}%)`
+                          : bookStats.isFullBookSaved
+                          ? `Full book offline (${formatVoiceBytes(bookStats.totalBytes)}) · 0 data`
+                          : `${bookStats.savedCount}/${bookStats.totalCount} chapters saved offline${
+                              bookStats.totalBytes > 0
+                                ? ` · ${formatVoiceBytes(bookStats.totalBytes)}`
+                                : ''
+                            }`}
+                      </span>
+
+                      {isDownloadingBook ? (
+                        <button
+                          type="button"
+                          onClick={handleCancelDownload}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#c8a5ad] bg-[#f4e8eb] px-3 py-1 text-xs font-semibold text-[#5d2833] cursor-pointer whitespace-nowrap"
+                        >
+                          <X className="h-3.5 w-3.5" strokeWidth={2.4} />
+                          Cancel
+                        </button>
+                      ) : bookStats.isFullBookSaved ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveBookOffline()}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#cfc9bb] px-3 py-1 text-xs font-semibold text-[#5d2833] hover:bg-[#f4e8eb] dark:border-[#353c37] dark:text-[#d4aeb4] cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
+                          Remove Book
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartBookDownload()}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3.5 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
+                          {bookStats.savedCount > 0 ? 'Download Remaining' : 'Download Full Book'}
+                        </button>
                       )}
-                    </span>
-                  </button>
-                );
-              })}
+                    </div>
+
+                    {isDownloadingBook && (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
+                        <div
+                          className="h-full rounded-full bg-[#1a3b2b] transition-all duration-200 dark:bg-[#b8cfc0]"
+                          style={{ width: `${Math.max(4, bookProgressPct)}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              <div className="divide-y divide-[#e8e3d7] dark:divide-[#262c28]">
+                {chapterList.map((ch, idx) => {
+                  const isCurrent = idx === chapterIndex;
+                  const chDisplay = formatChapterDisplay(
+                    ch.number ?? idx + 1,
+                    ch.title,
+                    chapterList.length
+                  );
+                  const isSaved =
+                    book.sourceType === 'tts' &&
+                    voiceConfig?.voiceEngine === 'browser' &&
+                    offlineSummary?.chaptersById.has(
+                      buildOfflineChapterId(
+                        book.id,
+                        idx,
+                        freeVoiceId,
+                        freePitch
+                      )
+                    );
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectChapter(idx);
+                        if (book.sourceType === 'tts') setActiveTab('transcript');
+                      }}
+                      className={`flex w-full items-center justify-between gap-4 rounded-xl px-4 py-3.5 text-left transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'bg-[#e2ece5] text-[#121614] dark:bg-[#1f2b24] dark:text-[#eae7e0]'
+                          : 'text-[#121614] hover:bg-[#f4f0e7] dark:text-[#d5d8d3] dark:hover:bg-[#222723]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#5a635c] dark:text-[#98a19a] tabular-nums">
+                          Chapter {String(ch.number ?? idx + 1).padStart(2, '0')}
+                        </p>
+                        <p className="text-sm sm:text-base font-semibold truncate">
+                          {chDisplay.cleanTitle}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        {isSaved && (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
+                            <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
+                            Offline
+                          </span>
+                        )}
+                        <span className="text-xs sm:text-sm font-medium tabular-nums text-[#5a635c] dark:text-[#98a19a]">
+                          {formatDuration(
+                            book.sourceType === 'audio' && chapterDuration > 0
+                              ? chapterDuration
+                              : ch.durationSeconds
+                          )}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
+          {/* Notes View */}
           {activeTab === 'notes' && (
-            <div className="mt-5 space-y-3">
+            <div className="p-5 sm:p-7 space-y-5">
+              {/* Inline Quick Note Form right inside Notes */}
+              <form
+                onSubmit={handleSaveBookmark}
+                className="flex flex-col sm:flex-row gap-2 pb-4 border-b border-[#e5e0d4] dark:border-[#2a302c]"
+              >
+                <input
+                  type="text"
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder={`Add a note at ${formatDuration(currentTime)}...`}
+                  className="min-w-0 flex-1 rounded-xl border border-[#cfc9bb] bg-[#f6f3ec] px-3.5 py-2.5 text-sm font-medium text-[#121614] placeholder:text-[#636b64] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+                />
+                <button
+                  type="submit"
+                  className="folio-btn inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  <BookmarkPlus className="h-4 w-4" strokeWidth={2.35} />
+                  Save Note
+                </button>
+              </form>
+
               {bookBookmarks.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[#b0a99b] p-8 text-center dark:border-[#39413c]">
+                <div className="py-10 text-center">
                   <p className="font-display text-xl font-semibold text-[#121614] dark:text-[#eae7e0]">
-                    No bookmarks yet
+                    No notes for this book yet
                   </p>
-                  <p className="mt-1.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
-                    Use Select Passage in Read Along, highlight any text, or save from the player console.
+                  <p className="mt-1.5 text-sm text-[#5a635c] dark:text-[#98a19a]">
+                    Tap Bookmark on the player or highlight lines in Read Along to save moments here.
                   </p>
                 </div>
               ) : (
-                bookBookmarks.map((bm) => {
-                  const bmMeta = resolveBookmarkMetadata(bm, book);
-                  const words = countWords(bm.excerpt || '');
-                  return (
-                    <div
-                      key={bm.id}
-                      className="rounded-xl border border-[#b8b1a3] bg-[#f1ede4] p-4 dark:border-[#2c322e] dark:bg-[#141715]"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => onJumpToBookmark(bm)}
-                          className="text-left cursor-pointer min-w-0 flex-1"
-                        >
-                          <p className="text-xs font-semibold uppercase tracking-[0.11em] text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
-                            {bmMeta.compactChapter} · {bmMeta.timeLabel}
-                            {words > 0 && ` · ${words}w`}
-                          </p>
-                          {bm.excerpt && (
-                            <p className="mt-2 font-editorial text-base sm:text-lg italic leading-relaxed text-[#1d221f] dark:text-[#d5d8d3] line-clamp-3">
-                              “{bm.excerpt}”
-                            </p>
-                          )}
-                          {bm.note && (
-                            <p className="mt-2 text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
-                              {bm.note}
-                            </p>
-                          )}
-                        </button>
-                        <div className="flex items-center gap-2 shrink-0">
+                <div className="divide-y divide-[#e8e3d7] dark:divide-[#262c28]">
+                  {bookBookmarks.map((bm) => {
+                    const bmMeta = resolveBookmarkMetadata(bm, book);
+                    const words = countWords(bm.excerpt || '');
+                    return (
+                      <div key={bm.id} className="py-4 first:pt-0 last:pb-0">
+                        <div className="flex items-start justify-between gap-3">
                           <button
                             type="button"
-                            onClick={() => setShareTarget(bm)}
-                            aria-label="Share bookmark"
-                            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#8fae9a] bg-[#dce8df] text-[#163626] hover:bg-[#cfe0d4] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#b8cfc0] cursor-pointer"
+                            onClick={() => onJumpToBookmark(bm)}
+                            className="text-left cursor-pointer min-w-0 flex-1 group"
                           >
-                            <Share2 className="h-[18px] w-[18px]" strokeWidth={2.35} />
+                            <p className="text-[11px] font-semibold uppercase tracking-[0.11em] text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
+                              {bmMeta.compactChapter} · {bmMeta.timeLabel}
+                              {words > 0 && ` · ${words}w`}
+                            </p>
+                            {bm.excerpt && (
+                              <p className="mt-1.5 font-editorial text-base sm:text-lg italic leading-relaxed text-[#1d221f] group-hover:text-[#1a3b2b] dark:text-[#d5d8d3] dark:group-hover:text-[#b8cfc0] line-clamp-3 transition-colors">
+                                “{bm.excerpt}”
+                              </p>
+                            )}
+                            {bm.note && (
+                              <p className="mt-1.5 text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+                                {bm.note}
+                              </p>
+                            )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteBookmark(bm.id)}
-                            aria-label="Delete bookmark"
-                            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#fcfbf8] text-[#49524b] hover:border-[#b57a7a] hover:bg-[#f9eded] hover:text-[#8f2e2e] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#a4aba5] cursor-pointer"
-                          >
-                            <Trash2 className="h-[18px] w-[18px]" strokeWidth={2.35} />
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setShareTarget(bm)}
+                              aria-label="Share bookmark"
+                              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#163626] hover:bg-[#e2ece5] dark:text-[#b8cfc0] dark:hover:bg-[#1f2b24] cursor-pointer transition-colors"
+                            >
+                              <Share2 className="h-[17px] w-[17px]" strokeWidth={2.3} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteBookmark(bm.id)}
+                              aria-label="Delete bookmark"
+                              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#5a635c] hover:bg-[#f9eded] hover:text-[#8f2e2e] dark:text-[#98a19a] dark:hover:bg-[#2e1e1e] dark:hover:text-[#e4aaaa] cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="h-[17px] w-[17px]" strokeWidth={2.3} />
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
 
+          {/* Companion View */}
           {activeTab === 'companion' && (
-            <div className="p-4 sm:p-6">
+            <div className="p-5 sm:p-7">
               <BookCompanionPanel
                 book={book}
                 chapters={chapterList}

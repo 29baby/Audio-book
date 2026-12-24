@@ -50,7 +50,7 @@ export const DEFAULT_STATE: StoredState = {
 export function loadStoredState(): StoredState {
   try {
     let raw = window.localStorage.getItem(STORAGE_KEY);
-    // Migrate ONLY user-imported books & preferences from v1 (drop old curated books!)
+    // Migrate ONLY user-imported books & preferences from v1 (strictly ignore any sample/curated books)
     if (!raw) {
       for (const oldKey of LEGACY_KEYS) {
         const legacy = window.localStorage.getItem(oldKey);
@@ -63,16 +63,40 @@ export function loadStoredState(): StoredState {
     if (!raw) return DEFAULT_STATE;
 
     const parsed = JSON.parse(raw) as Partial<StoredState>;
+    const sampleTitles = [
+      'frankenstein',
+      'pride and prejudice',
+      'walden',
+      'meditations',
+      'the time machine',
+      'the adventures of sherlock holmes',
+    ];
+
     const importedBooks = Array.isArray(parsed.importedBooks)
-      ? parsed.importedBooks.map((book) => ({
-          ...book,
-          importFormat: book.importFormat ?? (book.sourceType === 'audio' ? 'audio' : 'text'),
-          genre: (['Books', 'Articles', 'Study & Notes', 'Audio Files'].includes(book.genre)
-            ? book.genre
-            : book.sourceType === 'audio'
-            ? 'Audio Files'
-            : 'Books') as StoredState['importedBooks'][number]['genre'],
-        }))
+      ? parsed.importedBooks
+          .filter((book) => {
+            if (!book || typeof book !== 'object') return false;
+            if (book.id?.startsWith('curated-') || book.id?.startsWith('sample-') || book.id?.startsWith('demo-')) {
+              return false;
+            }
+            if ((book as unknown as { isCurated?: boolean }).isCurated) {
+              return false;
+            }
+            // If it matches an old built-in classic title and is not a local user import, drop it
+            if (sampleTitles.includes(book.title?.trim().toLowerCase()) && !book.id?.startsWith('local-')) {
+              return false;
+            }
+            return true;
+          })
+          .map((book) => ({
+            ...book,
+            importFormat: book.importFormat ?? (book.sourceType === 'audio' ? 'audio' : 'text'),
+            genre: (['Books', 'Articles', 'Study & Notes', 'Audio Files'].includes(book.genre)
+              ? book.genre
+              : book.sourceType === 'audio'
+              ? 'Audio Files'
+              : 'Books') as StoredState['importedBooks'][number]['genre'],
+          }))
       : [];
 
     const validIds = new Set(importedBooks.map((b) => b.id));

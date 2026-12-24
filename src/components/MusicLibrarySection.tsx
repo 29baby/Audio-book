@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   Check,
+  Download,
+  HardDrive,
+  Headphones,
   Heart,
   Layers,
   Loader2,
@@ -17,13 +20,21 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
+  WifiOff,
 } from 'lucide-react';
-import { MUSIC_CATALOG, MUSIC_GENRES, type MusicGenre } from '../data/musicCatalog';
+import {
+  MUSIC_CATALOG,
+  MUSIC_GENRES,
+  type MusicGenre,
+  type MusicTrack,
+} from '../data/musicCatalog';
 import {
   musicEngine,
   type MusicFilter,
   type MusicPlayerState,
 } from '../services/musicEngine';
+import { formatBytes } from '../services/musicOfflineStore';
+import { MusicPreviewPage } from './MusicPreviewPage';
 
 function formatClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -40,9 +51,20 @@ interface MusicLibrarySectionProps {
 export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
   const [state, setState] = useState<MusicPlayerState>(() => musicEngine.getState());
   const [query, setQuery] = useState('');
+  const [showPreviewPage, setShowPreviewPage] = useState(false);
+  const [previewInitialTrack, setPreviewInitialTrack] = useState<MusicTrack | null>(null);
 
   useEffect(() => {
     return musicEngine.subscribe(setState);
+  }, []);
+
+  useEffect(() => {
+    const handleOpenFull = () => {
+      setShowPreviewPage(false);
+      setPreviewInitialTrack(null);
+    };
+    window.addEventListener('folio:open-full-music-library', handleOpenFull);
+    return () => window.removeEventListener('folio:open-full-music-library', handleOpenFull);
   }, []);
 
   const favoriteIdSet = useMemo(
@@ -55,20 +77,27 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
     [state.savedGenres]
   );
 
+  const downloadedIdSet = useMemo(
+    () => new Set(state.downloadedIds),
+    [state.downloadedIds]
+  );
+
   const allMusicGenres = useMemo<MusicGenre[]>(
     () => MUSIC_GENRES.filter((g): g is MusicGenre => g !== 'All'),
     []
   );
 
   const categories = useMemo<MusicFilter[]>(
-    () => ['All', 'Favorites', 'Saved Genres', ...allMusicGenres],
+    () => ['All', 'Offline', 'Favorites', 'Saved Genres', ...allMusicGenres],
     [allMusicGenres]
   );
 
   const visibleTracks = useMemo(() => {
     const q = query.trim().toLowerCase();
     return MUSIC_CATALOG.filter((track) => {
-      if (state.genreFilter === 'Favorites') {
+      if (state.genreFilter === 'Offline') {
+        if (!downloadedIdSet.has(track.id)) return false;
+      } else if (state.genreFilter === 'Favorites') {
         if (!favoriteIdSet.has(track.id)) return false;
       } else if (state.genreFilter === 'Saved Genres') {
         if (!savedGenreSet.has(track.genre)) return false;
@@ -82,11 +111,12 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
         track.genre.toLowerCase().includes(q)
       );
     });
-  }, [favoriteIdSet, query, savedGenreSet, state.genreFilter]);
+  }, [downloadedIdSet, favoriteIdSet, query, savedGenreSet, state.genreFilter]);
 
   const genreCounts = useMemo(() => {
     const counts: Record<string, number> = {
       All: MUSIC_CATALOG.length,
+      Offline: state.downloadedIds.length,
       Favorites: state.favoriteIds.length,
       'Saved Genres': 0,
     };
@@ -97,10 +127,11 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
       }
     }
     return counts;
-  }, [savedGenreSet, state.favoriteIds.length]);
+  }, [savedGenreSet, state.downloadedIds.length, state.favoriteIds.length]);
 
   const activeSpecificGenre: MusicGenre | null =
     state.genreFilter !== 'All' &&
+    state.genreFilter !== 'Offline' &&
     state.genreFilter !== 'Favorites' &&
     state.genreFilter !== 'Saved Genres'
       ? state.genreFilter
@@ -110,7 +141,9 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
     : false;
 
   const canShuffleCurrent =
-    state.genreFilter === 'Favorites'
+    state.genreFilter === 'Offline'
+      ? downloadedIdSet.size > 0
+      : state.genreFilter === 'Favorites'
       ? favoriteIdSet.size > 0
       : state.genreFilter === 'Saved Genres'
       ? savedGenreSet.size > 0
@@ -123,6 +156,37 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
     state.duration > 0
       ? Math.min(100, Math.max(0, (state.currentTime / state.duration) * 100))
       : 0;
+
+  const openPreviewFor = (track: MusicTrack | null) => {
+    setPreviewInitialTrack(track);
+    setShowPreviewPage(true);
+    if (id && typeof document !== 'undefined') {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  if (showPreviewPage) {
+    return (
+      <section
+        id={id}
+        tabIndex={-1}
+        aria-label="Song previews and offline downloads"
+        className="folio-card scroll-mt-4 rounded-2xl bg-[#fcfbf8] p-5 sm:p-7 dark:bg-[#1c201d] space-y-6 focus:outline-none"
+      >
+        <MusicPreviewPage
+          initialTrack={previewInitialTrack}
+          onBack={() => {
+            setPreviewInitialTrack(null);
+            setShowPreviewPage(false);
+          }}
+          onPlayFullOffline={() => {
+            setPreviewInitialTrack(null);
+            setShowPreviewPage(false);
+          }}
+        />
+      </section>
+    );
+  }
 
   return (
     <section
@@ -148,6 +212,16 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => openPreviewFor(state.currentTrack)}
+            className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#c4bdb0] bg-[#f4f0e7] px-4 py-2 text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:bg-[#e5eee8] dark:border-[#353c37] dark:bg-[#151a17] dark:text-[#b8cfc0] dark:hover:bg-[#222824] cursor-pointer whitespace-nowrap transition-colors tabular-nums"
+          >
+            <Headphones className="h-[18px] w-[18px]" strokeWidth={2.35} />
+            Preview &amp; Offline
+            {state.downloadedIds.length > 0 ? ` (${state.downloadedIds.length})` : ''}
+          </button>
+
           {activeSpecificGenre && (
             <button
               type="button"
@@ -192,7 +266,9 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                       : state.queueLength > 0
                       ? ` · ${state.queuePosition}/${state.queueLength}`
                       : ''
-                  }`
+                  }${state.isPlayingOffline ? ' · Offline (0 data)' : ''}`
+                : state.offlineOnly
+                ? 'Offline Only mode · 0 mobile data'
                 : 'Ready to play'}
             </p>
             <h3 className="mt-0.5 font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#f2efe9] truncate">
@@ -360,6 +436,28 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
           </span>
         </div>
 
+        {/* Data Saver / Offline Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-[#ddd7c9] dark:border-[#262d28]">
+          <p className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#9ca59e] tabular-nums">
+            {state.downloadedIds.length > 0
+              ? `${state.downloadedIds.length} offline (${formatBytes(state.offlineBytes)}) · plays with zero mobile data`
+              : 'Save songs offline or preview ~130 KB clips to save mobile data'}
+          </p>
+          <button
+            type="button"
+            onClick={() => musicEngine.setOfflineOnly(!state.offlineOnly)}
+            aria-pressed={state.offlineOnly}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+              state.offlineOnly
+                ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                : 'border-[#c4bdb0] bg-[#fcfbf8] text-[#353d37] hover:bg-[#e9e3d6] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#cfd4cf]'
+            }`}
+          >
+            <WifiOff className="h-3.5 w-3.5" strokeWidth={2.35} />
+            {state.offlineOnly ? 'Offline Only: On' : 'Offline Only'}
+          </button>
+        </div>
+
         {state.error && (
           <p
             role="alert"
@@ -377,6 +475,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
             const active = state.genreFilter === category;
             const isFavorites = category === 'Favorites';
             const isSavedGenres = category === 'Saved Genres';
+            const isOfflineTab = category === 'Offline';
             return (
               <button
                 key={category}
@@ -390,6 +489,19 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                     : 'border-[#c4bdb0] bg-[#f4f0e7] text-[#353d37] hover:bg-[#e9e3d6] dark:border-[#353c37] dark:bg-[#151a17] dark:text-[#b2b9b3] dark:hover:bg-[#222824]'
                 }`}
               >
+                {isOfflineTab && (
+                  <HardDrive
+                    className={`h-4 w-4 shrink-0 ${
+                      active
+                        ? ''
+                        : downloadedIdSet.size > 0
+                        ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                        : 'text-[#5a635c] dark:text-[#98a19a]'
+                    }`}
+                    strokeWidth={2.35}
+                    aria-hidden="true"
+                  />
+                )}
                 {isFavorites && (
                   <Heart
                     className={`h-4 w-4 shrink-0 ${
@@ -501,7 +613,31 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
 
       {/* Scrollable Tracklist */}
       <div className="max-h-[340px] overflow-y-auto divide-y divide-[#e4dfd3] rounded-xl border border-[#cfc9bb] bg-[#f8f5ef] dark:divide-[#262c28] dark:border-[#2c322e] dark:bg-[#161b18]">
-        {state.genreFilter === 'Favorites' && favoriteIdSet.size === 0 ? (
+        {state.genreFilter === 'Offline' && downloadedIdSet.size === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 px-4 py-10 text-center">
+            <HardDrive
+              className="h-7 w-7 text-[#1a3b2b] dark:text-[#b8cfc0]"
+              strokeWidth={2.3}
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <p className="text-sm sm:text-base font-semibold text-[#1e2620] dark:text-[#eae7e0]">
+                No offline songs downloaded yet
+              </p>
+              <p className="text-sm font-medium text-[#5a635c] dark:text-[#98a19a]">
+                Preview a tiny teaser first, then tap Download on any song for zero-data offline playback.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openPreviewFor(null)}
+              className="mt-1 inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+            >
+              <Headphones className="h-4 w-4" strokeWidth={2.35} />
+              Open Song Previews
+            </button>
+          </div>
+        ) : state.genreFilter === 'Favorites' && favoriteIdSet.size === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 px-4 py-10 text-center">
             <Heart
               className="h-7 w-7 text-[#6d2c3a] dark:text-[#d4aeb4]"
@@ -549,10 +685,13 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
             const isCurrent = state.currentTrack?.id === track.id;
             const isThisPlaying = isCurrent && state.isPlaying;
             const isFav = favoriteIdSet.has(track.id);
+            const isOffline = downloadedIdSet.has(track.id);
+            const dlPct = state.downloadingMap[track.id];
+            const isDl = dlPct !== undefined;
             return (
               <div
                 key={track.id}
-                className={`flex w-full items-center gap-2 pr-2.5 transition-colors ${
+                className={`flex w-full items-center gap-1 pr-2 transition-colors ${
                   isCurrent
                     ? 'bg-[#e6efe9] dark:bg-[#202d25]'
                     : 'hover:bg-[#efebe1] dark:hover:bg-[#1f2521]'
@@ -560,6 +699,9 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
               >
                 <button
                   type="button"
+                  onPointerDown={() => {
+                    if (isOffline) musicEngine.warmOfflineTrack(track.id);
+                  }}
                   onClick={() => {
                     if (isCurrent) {
                       musicEngine.togglePlayPause();
@@ -567,9 +709,9 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                       musicEngine.playTrack(track);
                     }
                   }}
-                  className="flex min-w-0 flex-1 items-center justify-between gap-3.5 py-3 pl-4 pr-1 text-left cursor-pointer"
+                  className="flex min-w-0 flex-1 items-center justify-between gap-3 py-3 pl-4 pr-1 text-left cursor-pointer"
                 >
-                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#ebe6da] text-[#1a3b2b] dark:bg-[#232b26] dark:text-[#b8cfc0] text-xs font-bold tabular-nums">
                       {isCurrent && state.isLoading ? (
                         <Loader2 className="h-[18px] w-[18px] animate-spin" />
@@ -591,14 +733,59 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                       >
                         {track.title}
                       </p>
-                      <p className="truncate text-xs sm:text-sm font-medium text-[#5a635c] dark:text-[#98a19a]">
+                      <p className="truncate text-xs sm:text-sm font-medium text-[#5a635c] dark:text-[#98a19a] tabular-nums">
                         {track.artist}
+                        {isOffline && state.downloadedSizes[track.id]
+                          ? ` · Offline (${formatBytes(state.downloadedSizes[track.id])})`
+                          : ''}
                       </p>
                     </div>
                   </div>
-                  <span className="hidden sm:inline shrink-0 text-xs font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
+                  <span className="hidden md:inline shrink-0 text-xs font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
                     {track.genre}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPreviewFor(track)}
+                  aria-label={`Preview ${track.title}`}
+                  title="Preview low-data teaser (~130 KB)"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#5a635c] hover:bg-[#e5e0d4] hover:text-[#1a3b2b] dark:text-[#8e9790] dark:hover:bg-[#28302b] dark:hover:text-[#b8cfc0] cursor-pointer transition-colors"
+                >
+                  <Headphones className="h-[18px] w-[18px]" strokeWidth={2.3} />
+                </button>
+                <button
+                  type="button"
+                  disabled={isDl}
+                  onClick={() => {
+                    if (isOffline) {
+                      void musicEngine.removeDownload(track.id);
+                    } else {
+                      void musicEngine.downloadTrack(track);
+                    }
+                  }}
+                  aria-label={
+                    isOffline
+                      ? `Remove offline download for ${track.title}`
+                      : `Download ${track.title} for offline listening`
+                  }
+                  title={isOffline ? 'Saved offline — click to remove' : 'Download for offline (0 data)'}
+                  className={`flex h-10 min-w-[40px] shrink-0 items-center justify-center rounded-xl px-1.5 cursor-pointer transition-colors text-xs font-semibold tabular-nums ${
+                    isOffline
+                      ? 'text-[#1a3b2b] hover:bg-[#f1e1e1] hover:text-[#6d2828] dark:text-[#b8cfc0] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8]'
+                      : 'text-[#5a635c] hover:bg-[#e5eee8] hover:text-[#1a3b2b] dark:text-[#8e9790] dark:hover:bg-[#243129] dark:hover:text-[#b8cfc0]'
+                  }`}
+                >
+                  {isDl ? (
+                    <span className="inline-flex items-center gap-1">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      {dlPct >= 0 ? `${dlPct}%` : ''}
+                    </span>
+                  ) : isOffline ? (
+                    <Check className="h-[18px] w-[18px]" strokeWidth={2.5} />
+                  ) : (
+                    <Download className="h-[18px] w-[18px]" strokeWidth={2.3} />
+                  )}
                 </button>
                 <button
                   type="button"

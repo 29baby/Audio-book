@@ -3,15 +3,28 @@ import {
   type MusicGenre,
   type MusicTrack,
 } from '../data/musicCatalog';
+import {
+  clearAllOfflineTracks,
+  deleteOfflineTrack,
+  getOfflineTrackBlob,
+  listOfflineTrackMeta,
+  saveOfflineTrack,
+} from './musicOfflineStore';
 
 export type RepeatMode = 'all' | 'one' | 'off';
-export type MusicFilter = 'All' | 'Favorites' | 'Saved Genres' | MusicGenre;
+export type MusicFilter = 'All' | 'Favorites' | 'Saved Genres' | 'Offline' | MusicGenre;
 
 export interface MusicPlayerState {
   currentTrack: MusicTrack | null;
   genreFilter: MusicFilter;
   favoriteIds: string[];
   savedGenres: MusicGenre[];
+  downloadedIds: string[];
+  downloadedSizes: Record<string, number>;
+  downloadingMap: Record<string, number>;
+  offlineBytes: number;
+  offlineOnly: boolean;
+  isPlayingOffline: boolean;
   isPlaying: boolean;
   isLoading: boolean;
   currentTime: number;
@@ -22,6 +35,133 @@ export interface MusicPlayerState {
   error: string | null;
   queueLength: number;
   queuePosition: number;
+  previewTrack: MusicTrack | null;
+  previewPlaying: boolean;
+  previewLoading: boolean;
+  previewCurrentTime: number;
+  previewDuration: number;
+  previewBytes: number;
+  previewFullBytes: number | null;
+  previewFromOffline: boolean;
+  previewError: string | null;
+}
+
+interface CachedPreviewEntry {
+  blob: Blob;
+  duration: number;
+  fullBytes: number | null;
+  fromOffline: boolean;
+}
+
+const MAX_PREVIEW_CACHE_ITEMS = 15;
+const MAX_OFFLINE_BLOB_CACHE_ITEMS = 8;
+const PREVIEW_CAP_SECONDS = 22;
+const DOWNLOAD_STALL_TIMEOUT_MS = 25_000;
+
+interface SniffedAudioInfo {
+  valid: boolean;
+  mimeType: string;
+  trimOffset: number;
+}
+
+function inspectAudioHeader(bytes: Uint8Array, fallbackMime = 'audio/mpeg'): SniffedAudioInfo {
+  if (bytes.byteLength < 16) {
+    return { valid: false, mimeType: fallbackMime, trimOffset: 0 };
+  }
+
+  // Skip leading null padding bytes (some Internet Archive MP3s start with hundreds of 0x00 bytes)
+  let offset = 0;
+  while (offset < bytes.byteLength && offset < 2048 && bytes[offset] === 0x00) {
+    offset += 1;
+  }
+  if (offset + 4 >= bytes.byteLength) {
+    return { valid: false, mimeType: fallbackMime, trimOffset: 0 };
+  }
+
+  const b0 = bytes[offset];
+  const b1 = bytes[offset + 1];
+  const b2 = bytes[offset + 2];
+  const b3 = bytes[offset + 3];
+
+  // ID3v2 MP3 tag
+  if (b0 === 0x49 && b1 === 0x44 && b2 === 0x33) {
+    return { valid: true, mimeType: 'audio/mpeg', trimOffset: offset };
+  }
+  // MPEG ADTS frame sync (MP3 / AAC)
+  if (b0 === 0xff && (b1 & 0xe0) === 0xe0) {
+    return { valid: true, mimeType: 'audio/mpeg', trimOffset: offset };
+  }
+  // Ogg container
+  if (b0 === 0x4f && b1 === 0x67 && b2 === 0x67 && b3 === 0x53) {
+    return { valid: true, mimeType: 'audio/ogg', trimOffset: offset };
+  }
+  // FLAC
+  if (b0 === 0x66 && b1 === 0x4c && b2 === 0x61 && b3 === 0x43) {
+    return { valid: true, mimeType: 'audio/flac', trimOffset: offset };
+  }
+  // WAV / RIFF
+  if (b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46) {
+    return { valid: true, mimeType: 'audio/wav', trimOffset: offset };
+  }
+  // MP4 / M4A ftyp box at offset+4
+  if (
+    offset + 8 <= bytes.byteLength &&
+    bytes[offset + 4] === 0x66 &&
+    bytes[offset + 5] === 0x74 &&
+    bytes[offset + 6] === 0x79 &&
+    bytes[offset + 7] === 0x70
+  ) {
+    return { valid: true, mimeType: 'audio/mp4', trimOffset: offset };
+  }
+  // Reject obvious HTML/JSON error payloads
+  if (b0 === 0x3c || b0 === 0x7b || b0 === 0x5b) {
+    return { valid: false, mimeType: fallbackMime, trimOffset: 0 };
+  }
+  // Scan further in the first 4KB for an MP3 frame sync just in case of custom headers
+  const scanLimit = Math.min(bytes.byteLength - 2, 4096);
+  for (let i = offset; i < scanLimit; i += 1) {
+    if (bytes[i] === 0xff && (bytes[i + 1] & 0xf6) === 0xf2) {
+      return { valid: true, mimeType: 'audio/mpeg', trimOffset: i };
+    }
+  }
+
+  return {
+    valid: fallbackMime.startsWith('audio/'),
+    mimeType: fallbackMime.startsWith('audio/') ? fallbackMime : 'audio/mpeg',
+    trimOffset: 0,
+  };
+}
+
+async function normalizeAudioBlob(blob: Blob, hintedMime?: string): Promise<Blob> {
+  const cleanHint =
+    hintedMime && hintedMime.startsWith('audio/')
+      ? hintedMime.split(';')[0].trim()
+      : blob.type && blob.type.startsWith('audio/')
+      ? blob.type.split(';')[0].trim()
+      : 'audio/mpeg';
+  const headBuf = new Uint8Array(await blob.slice(0, 4096).arrayBuffer());
+  const info = inspectAudioHeader(headBuf, cleanHint);
+  if (!info.valid) {
+    throw new Error('Downloaded file was not valid audio.');
+  }
+  const sliced = info.trimOffset > 0 ? blob.slice(info.trimOffset) : blob;
+  if (sliced.type === info.mimeType && info.trimOffset === 0) {
+    return sliced;
+  }
+  return new Blob([sliced], { type: info.mimeType });
+}
+
+function isNetworkSaveDataActive(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }
+  ).connection;
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  if (conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g') return true;
+  return false;
 }
 
 type MusicListener = (state: MusicPlayerState) => void;
@@ -197,6 +337,7 @@ interface SavedMusicPrefs {
   genreFilter?: MusicFilter;
   favoriteIds?: string[];
   savedGenres?: MusicGenre[];
+  offlineOnly?: boolean;
 }
 
 function loadSavedMusicPrefs(): SavedMusicPrefs {
@@ -228,10 +369,33 @@ function saveMusicPrefs(prefs: SavedMusicPrefs): void {
  */
 class MusicPlayerEngine {
   private audio: HTMLAudioElement | null = null;
+  private previewAudio: HTMLAudioElement | null = null;
   private listeners = new Set<MusicListener>();
   private genreFilter: MusicFilter = 'All';
   private favoriteIds = new Set<string>();
   private savedGenres = new Set<MusicGenre>();
+  private downloadedIds = new Set<string>();
+  private downloadedSizes = new Map<string, number>();
+  private downloadingMap = new Map<string, number>();
+  private downloadInFlight = new Map<string, Promise<boolean>>();
+  private offlineBytes = 0;
+  private offlineOnly = false;
+  private isPlayingOffline = false;
+  private offlineBlobCache = new Map<string, Blob>();
+  private activeObjectUrl: string | null = null;
+  private previewObjectUrl: string | null = null;
+  private retriedOfflineRepairForGen = false;
+  private previewCache = new Map<string, CachedPreviewEntry>();
+  private previewTrack: MusicTrack | null = null;
+  private previewPlaying = false;
+  private previewLoading = false;
+  private previewCurrentTime = 0;
+  private previewDuration = 0;
+  private previewBytes = 0;
+  private previewFullBytes: number | null = null;
+  private previewFromOffline = false;
+  private previewError: string | null = null;
+  private previewGeneration = 0;
   private queue: string[] = [];
   private currentIndex = -1;
   private currentTrack: MusicTrack | null = null;
@@ -265,6 +429,9 @@ class MusicPlayerEngine {
     if (typeof saved.shuffle === 'boolean') {
       this.shuffle = saved.shuffle;
     }
+    if (typeof saved.offlineOnly === 'boolean') {
+      this.offlineOnly = saved.offlineOnly;
+    }
     if (saved.repeat === 'all' || saved.repeat === 'one' || saved.repeat === 'off') {
       this.repeat = saved.repeat;
     }
@@ -288,10 +455,55 @@ class MusicPlayerEngine {
         saved.genreFilter === 'All' ||
         saved.genreFilter === 'Favorites' ||
         saved.genreFilter === 'Saved Genres' ||
+        saved.genreFilter === 'Offline' ||
         validGenres.has(saved.genreFilter as MusicGenre);
       if (valid) this.genreFilter = saved.genreFilter;
     }
     this.rebuildQueue(undefined, false);
+    if (typeof window !== 'undefined') {
+      void this.hydrateOfflineIndex();
+    }
+  }
+
+  private cacheOfflineBlob(id: string, blob: Blob): void {
+    if (this.offlineBlobCache.has(id)) {
+      this.offlineBlobCache.delete(id);
+    }
+    this.offlineBlobCache.set(id, blob);
+    if (this.offlineBlobCache.size > MAX_OFFLINE_BLOB_CACHE_ITEMS) {
+      const oldestKey = this.offlineBlobCache.keys().next().value;
+      if (oldestKey) this.offlineBlobCache.delete(oldestKey);
+    }
+  }
+
+  public warmOfflineTrack(trackId: string): void {
+    if (!this.downloadedIds.has(trackId) || this.offlineBlobCache.has(trackId)) return;
+    void getOfflineTrackBlob(trackId).then((blob) => {
+      if (blob && this.downloadedIds.has(trackId)) {
+        this.cacheOfflineBlob(trackId, blob);
+      }
+    });
+  }
+
+  private async hydrateOfflineIndex(): Promise<void> {
+    const metaList = await listOfflineTrackMeta();
+    this.downloadedIds.clear();
+    this.downloadedSizes.clear();
+    let total = 0;
+    for (const item of metaList) {
+      this.downloadedIds.add(item.id);
+      this.downloadedSizes.set(item.id, item.sizeBytes);
+      total += item.sizeBytes;
+    }
+    this.offlineBytes = total;
+    if (this.genreFilter === 'Offline') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
+    // Pre-warm the 2 most recently saved offline tracks so tapping Play works synchronously on mobile
+    for (const item of metaList.slice(0, 2)) {
+      this.warmOfflineTrack(item.id);
+    }
+    this.emit();
   }
 
   private persist(): void {
@@ -302,7 +514,22 @@ class MusicPlayerEngine {
       genreFilter: this.genreFilter,
       favoriteIds: Array.from(this.favoriteIds),
       savedGenres: Array.from(this.savedGenres),
+      offlineOnly: this.offlineOnly,
     });
+  }
+
+  private revokeActiveObjectUrl(): void {
+    if (this.activeObjectUrl) {
+      URL.revokeObjectURL(this.activeObjectUrl);
+      this.activeObjectUrl = null;
+    }
+  }
+
+  private revokePreviewObjectUrl(): void {
+    if (this.previewObjectUrl) {
+      URL.revokeObjectURL(this.previewObjectUrl);
+      this.previewObjectUrl = null;
+    }
   }
 
   private clearAsyncTimers(): void {
@@ -334,6 +561,9 @@ class MusicPlayerEngine {
     }
     if (genre === 'Saved Genres') {
       return MUSIC_CATALOG.filter((t) => this.savedGenres.has(t.genre));
+    }
+    if (genre === 'Offline') {
+      return MUSIC_CATALOG.filter((t) => this.downloadedIds.has(t.id));
     }
     return MUSIC_CATALOG.filter((t) => t.genre === genre);
   }
@@ -400,12 +630,14 @@ class MusicPlayerEngine {
 
   private scheduleNextPrefetch(): void {
     if (typeof window === 'undefined' || this.queue.length <= 1 || this.currentIndex < 0) return;
+    // Never waste mobile data prefetching full upcoming songs when Offline Only or Save-Data is active
+    if (this.offlineOnly || isNetworkSaveDataActive()) return;
     if (this.prefetchTimer !== null) {
       window.clearTimeout(this.prefetchTimer);
     }
     const nextIdx = (this.currentIndex + 1) % this.queue.length;
     const nextId = this.queue[nextIdx];
-    if (!nextId || nextId === this.currentTrack?.id) return;
+    if (!nextId || nextId === this.currentTrack?.id || this.downloadedIds.has(nextId)) return;
 
     const gainStep = this.isVolumeLocked() ? quantizeGainStep(this.volume) || 100 : 100;
     const gainQuery = gainStep > 0 && gainStep < 100 ? `?gain=${gainStep}` : '';
@@ -413,7 +645,15 @@ class MusicPlayerEngine {
 
     this.prefetchTimer = window.setTimeout(() => {
       this.prefetchTimer = null;
-      if (this.playGeneration !== gen || !this.isPlaying) return;
+      if (
+        this.playGeneration !== gen ||
+        !this.isPlaying ||
+        this.offlineOnly ||
+        this.downloadedIds.has(nextId) ||
+        isNetworkSaveDataActive()
+      ) {
+        return;
+      }
       fetch(`/api/music/prefetch/${encodeURIComponent(nextId)}${gainQuery}`, {
         method: 'POST',
       }).catch(() => {});
@@ -437,6 +677,59 @@ class MusicPlayerEngine {
     if (this.loadGuardTimer !== null) {
       window.clearTimeout(this.loadGuardTimer);
       this.loadGuardTimer = null;
+    }
+
+    // 0. Dedicated recovery for offline blob: tracks (never silently skip or loop endlessly)
+    if (this.isPlayingOffline) {
+      if (!this.retriedOfflineRepairForGen) {
+        this.retriedOfflineRepairForGen = true;
+        this.isLoading = true;
+        this.isPlaying = false;
+        this.error = null;
+        this.emit();
+        void (async () => {
+          try {
+            const rawBlob =
+              this.offlineBlobCache.get(track.id) ?? (await getOfflineTrackBlob(track.id));
+            if (this.playGeneration !== gen || this.currentTrack?.id !== track.id) return;
+            if (!rawBlob) {
+              throw new Error('Missing offline audio');
+            }
+            const repaired = await normalizeAudioBlob(rawBlob);
+            if (this.playGeneration !== gen || this.currentTrack?.id !== track.id) return;
+            this.cacheOfflineBlob(track.id, repaired);
+            const el = this.ensureAudio();
+            if (!el) return;
+            this.revokeActiveObjectUrl();
+            const url = URL.createObjectURL(repaired);
+            this.activeObjectUrl = url;
+            el.src = url;
+            this.loadGuardTimer = window.setTimeout(() => {
+              this.loadGuardTimer = null;
+              if (this.playGeneration !== gen || !this.isLoading || this.isPlaying) return;
+              this.isLoading = false;
+              this.isPlaying = false;
+              this.error = `Could not play offline copy of "${track.title}". Remove and re-download it.`;
+              this.emit();
+            }, 6000);
+            await el.play();
+          } catch {
+            if (this.playGeneration !== gen || this.currentTrack?.id !== track.id) return;
+            this.clearAsyncTimers();
+            this.isLoading = false;
+            this.isPlaying = false;
+            this.error = `Could not play offline copy of "${track.title}". Remove and re-download it.`;
+            this.emit();
+          }
+        })();
+        return;
+      }
+
+      this.isLoading = false;
+      this.isPlaying = false;
+      this.error = `Could not play offline copy of "${track.title}". Remove and re-download it.`;
+      this.emit();
+      return;
     }
 
     // 1. On iOS/iPad, fall back immediately from ?gain=XX to fast direct stream
@@ -486,7 +779,8 @@ class MusicPlayerEngine {
     if (this.audio) return this.audio;
 
     const el = new Audio();
-    el.preload = 'auto';
+    // Use metadata preload instead of auto so unused tracks don't burn mobile data
+    el.preload = 'metadata';
     el.setAttribute('playsinline', '');
     el.setAttribute('webkit-playsinline', '');
     this.applyElementVolume(el, this.volume);
@@ -564,11 +858,25 @@ class MusicPlayerEngine {
   }
 
   public getState(): MusicPlayerState {
+    const sizesObj: Record<string, number> = {};
+    for (const [k, v] of this.downloadedSizes) {
+      sizesObj[k] = v;
+    }
+    const downloadingObj: Record<string, number> = {};
+    for (const [k, v] of this.downloadingMap) {
+      downloadingObj[k] = v;
+    }
     return {
       currentTrack: this.currentTrack,
       genreFilter: this.genreFilter,
       favoriteIds: Array.from(this.favoriteIds),
       savedGenres: Array.from(this.savedGenres),
+      downloadedIds: Array.from(this.downloadedIds),
+      downloadedSizes: sizesObj,
+      downloadingMap: downloadingObj,
+      offlineBytes: this.offlineBytes,
+      offlineOnly: this.offlineOnly,
+      isPlayingOffline: this.isPlayingOffline,
       isPlaying: this.isPlaying,
       isLoading: this.isLoading,
       currentTime: this.currentTime,
@@ -579,6 +887,15 @@ class MusicPlayerEngine {
       error: this.error,
       queueLength: this.queue.length,
       queuePosition: this.currentTrack && this.currentIndex >= 0 ? this.currentIndex + 1 : 0,
+      previewTrack: this.previewTrack,
+      previewPlaying: this.previewPlaying,
+      previewLoading: this.previewLoading,
+      previewCurrentTime: this.previewCurrentTime,
+      previewDuration: this.previewDuration,
+      previewBytes: this.previewBytes,
+      previewFullBytes: this.previewFullBytes,
+      previewFromOffline: this.previewFromOffline,
+      previewError: this.previewError,
     };
   }
 
@@ -669,6 +986,9 @@ class MusicPlayerEngine {
     const el = this.ensureAudio();
     if (!el) return;
 
+    // Pause any active low-data teaser so full track and preview never overlap
+    this.stopPreview(true);
+
     this.clearAsyncTimers();
     this.playGeneration += 1;
     const gen = this.playGeneration;
@@ -676,6 +996,7 @@ class MusicPlayerEngine {
     if (!options?.isInternalRetry) {
       this.retriedDirectForGen = Boolean(options?.forceDirectStream);
       this.retriedTransientForGen = false;
+      this.retriedOfflineRepairForGen = false;
       if (!options?.isAutoAdvance) {
         this.consecutiveErrors = 0;
       }
@@ -688,9 +1009,11 @@ class MusicPlayerEngine {
           ? this.favoriteIds.has(track.id)
           : this.genreFilter === 'Saved Genres'
           ? this.savedGenres.has(track.genre)
+          : this.genreFilter === 'Offline'
+          ? this.downloadedIds.has(track.id)
           : track.genre === this.genreFilter);
       if (!inCurrentGenre) {
-        this.genreFilter = track.genre;
+        this.genreFilter = this.downloadedIds.has(track.id) && this.offlineOnly ? 'Offline' : track.genre;
       }
       this.rebuildQueue(track.id, false);
     } else {
@@ -703,45 +1026,520 @@ class MusicPlayerEngine {
     this.currentTime = 0;
     this.duration = 0;
     this.error = null;
+    this.isPlayingOffline = false;
     this.isLoading = true;
-    const desiredStep = options?.forceDirectStream
-      ? 100
-      : this.isVolumeLocked()
-      ? quantizeGainStep(this.volume) || 100
-      : 100;
-    this.activeGainStep = desiredStep;
-    this.activeTrackUsingGain = this.isVolumeLocked() && desiredStep > 0 && desiredStep < 100;
-    this.applyElementVolume(el, this.volume);
-    el.src = this.buildTrackSrc(track, desiredStep, Boolean(options?.cacheBust));
-    el.load();
     this.emit();
 
-    const stallTimeoutMs = this.activeTrackUsingGain ? 8500 : 16000;
-    this.loadGuardTimer = window.setTimeout(() => {
-      this.loadGuardTimer = null;
-      if (this.playGeneration !== gen || !this.isLoading || this.isPlaying) return;
-      this.handleTrackLoadFailure();
-    }, stallTimeoutMs);
+    const playOfflineBlob = (blob: Blob) => {
+      if (this.playGeneration !== gen) return;
+      this.revokeActiveObjectUrl();
+      const url = URL.createObjectURL(blob);
+      this.activeObjectUrl = url;
+      this.isPlayingOffline = true;
+      this.activeGainStep = 100;
+      this.activeTrackUsingGain = false;
+      this.applyElementVolume(el, this.volume);
+      // Do NOT call el.load() right before el.play() on blob: URLs — preserves mobile Safari gesture tokens
+      el.src = url;
+      this.emit();
 
-    el.play()
-      .then(() => {
-        if (this.playGeneration !== gen) return;
-        this.updateMediaSession();
-      })
-      .catch((err: unknown) => {
-        if (this.playGeneration !== gen) return;
-        const name = (err as { name?: string })?.name;
-        if (name === 'AbortError') return;
-        if (name === 'NotAllowedError') {
+      this.loadGuardTimer = window.setTimeout(() => {
+        this.loadGuardTimer = null;
+        if (this.playGeneration !== gen || !this.isLoading || this.isPlaying) return;
+        this.handleTrackLoadFailure();
+      }, 6000);
+
+      el.play()
+        .then(() => {
+          if (this.playGeneration !== gen) return;
+          this.updateMediaSession();
+        })
+        .catch((err: unknown) => {
+          if (this.playGeneration !== gen) return;
+          const name = (err as { name?: string })?.name;
+          if (name === 'AbortError') return;
           this.clearAsyncTimers();
           this.isPlaying = false;
           this.isLoading = false;
-          this.error = null;
+          if (name === 'NotAllowedError') {
+            this.error = 'Tap Play again to start this offline song.';
+          } else {
+            this.handleTrackLoadFailure();
+            return;
+          }
           this.emit();
-          return;
+        });
+    };
+
+    // Fast synchronous path: if offline blob is already warmed in memory, start playing
+    // inside the user gesture with zero async IndexedDB gap!
+    const cachedOfflineBlob = this.offlineBlobCache.get(track.id);
+    if (cachedOfflineBlob && this.downloadedIds.has(track.id)) {
+      playOfflineBlob(cachedOfflineBlob);
+      return;
+    }
+
+    const startPlayback = async () => {
+      const offlineBlob = await getOfflineTrackBlob(track.id);
+      if (this.playGeneration !== gen) return;
+
+      if (offlineBlob) {
+        this.cacheOfflineBlob(track.id, offlineBlob);
+        playOfflineBlob(offlineBlob);
+        return;
+      }
+
+      if (this.offlineOnly) {
+        this.revokeActiveObjectUrl();
+        el.pause();
+        this.isPlaying = false;
+        this.isLoading = false;
+        this.isPlayingOffline = false;
+        if (options?.isAutoAdvance) {
+          const nextOffline = this.queue
+            .map((id) => this.findTrackById(id))
+            .find((t): t is MusicTrack => Boolean(t && this.downloadedIds.has(t.id) && t.id !== track.id));
+          if (nextOffline) {
+            this.playTrack(nextOffline, { keepQueue: true, isAutoAdvance: true });
+            return;
+          }
         }
-        // Let the audio error/load-guard handler manage stream fallbacks cleanly
+        this.error = 'Offline Only is on — download this song first or turn off Offline Only to stream.';
+        this.emit();
+        return;
+      }
+
+      this.revokeActiveObjectUrl();
+      const desiredStep = options?.forceDirectStream
+        ? 100
+        : this.isVolumeLocked()
+        ? quantizeGainStep(this.volume) || 100
+        : 100;
+      this.activeGainStep = desiredStep;
+      this.activeTrackUsingGain = this.isVolumeLocked() && desiredStep > 0 && desiredStep < 100;
+      this.applyElementVolume(el, this.volume);
+      el.src = this.buildTrackSrc(track, desiredStep, Boolean(options?.cacheBust));
+      el.load();
+      this.emit();
+
+      const stallTimeoutMs = this.activeTrackUsingGain ? 8500 : 16000;
+      this.loadGuardTimer = window.setTimeout(() => {
+        this.loadGuardTimer = null;
+        if (this.playGeneration !== gen || !this.isLoading || this.isPlaying) return;
+        this.handleTrackLoadFailure();
+      }, stallTimeoutMs);
+
+      el.play()
+        .then(() => {
+          if (this.playGeneration !== gen) return;
+          this.updateMediaSession();
+        })
+        .catch((err: unknown) => {
+          if (this.playGeneration !== gen) return;
+          const name = (err as { name?: string })?.name;
+          if (name === 'AbortError') return;
+          if (name === 'NotAllowedError') {
+            this.clearAsyncTimers();
+            this.isPlaying = false;
+            this.isLoading = false;
+            this.error = null;
+            this.emit();
+            return;
+          }
+          // Let the audio error/load-guard handler manage stream fallbacks cleanly
+        });
+    };
+
+    void startPlayback();
+  }
+
+  public isDownloaded(trackId: string): boolean {
+    return this.downloadedIds.has(trackId);
+  }
+
+  public setOfflineOnly(enabled: boolean): void {
+    this.offlineOnly = enabled;
+    if (enabled && this.prefetchTimer !== null) {
+      window.clearTimeout(this.prefetchTimer);
+      this.prefetchTimer = null;
+    }
+    this.persist();
+    this.emit();
+  }
+
+  public async downloadTrack(track: MusicTrack): Promise<boolean> {
+    if (this.downloadedIds.has(track.id)) return true;
+    const pending = this.downloadInFlight.get(track.id);
+    if (pending) return pending;
+
+    const task = (async (): Promise<boolean> => {
+      this.downloadingMap.set(track.id, 0);
+      this.error = null;
+      this.emit();
+      const controller = new AbortController();
+      let stallTimer: number | null = window.setTimeout(
+        () => controller.abort(),
+        DOWNLOAD_STALL_TIMEOUT_MS
+      );
+      const resetStallTimer = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => controller.abort(), DOWNLOAD_STALL_TIMEOUT_MS);
+      };
+      try {
+        const sep = track.streamUrl.includes('?') ? '&' : '?';
+        const downloadUrl = `${track.streamUrl}${sep}download=1`;
+        const res = await fetch(downloadUrl, { method: 'GET', signal: controller.signal });
+        resetStallTimer();
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || ct.includes('text/html') || ct.includes('application/json')) {
+          throw new Error('Could not download song.');
+        }
+
+        const totalHeader = Number(res.headers.get('content-length') || 0);
+        let rawBlob: Blob;
+
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader();
+          const chunks: BlobPart[] = [];
+          let received = 0;
+          let lastPct = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            resetStallTimer();
+            if (value) {
+              chunks.push(value);
+              received += value.byteLength;
+              if (totalHeader > 0) {
+                const pct = Math.min(99, Math.round((received / totalHeader) * 100));
+                if (pct !== lastPct) {
+                  lastPct = pct;
+                  this.downloadingMap.set(track.id, pct);
+                  this.emit();
+                }
+              } else if (this.downloadingMap.get(track.id) !== -1) {
+                this.downloadingMap.set(track.id, -1);
+                this.emit();
+              }
+            }
+          }
+          if (totalHeader > 0 && received < totalHeader * 0.98) {
+            throw new Error('Download ended early before the full song finished.');
+          }
+          rawBlob = new Blob(chunks, {
+            type: ct.startsWith('audio/') ? ct.split(';')[0].trim() : 'audio/mpeg',
+          });
+        } else {
+          rawBlob = await res.blob();
+        }
+
+        if (rawBlob.size < 8_000) {
+          throw new Error('Downloaded audio file was too small.');
+        }
+
+        const blob = await normalizeAudioBlob(rawBlob, ct);
+        const meta = await saveOfflineTrack(track, blob);
+        this.cacheOfflineBlob(track.id, blob);
+        const prevSize = this.downloadedSizes.get(track.id) ?? 0;
+        this.downloadedIds.add(track.id);
+        this.downloadedSizes.set(track.id, meta.sizeBytes);
+        this.offlineBytes = Math.max(0, this.offlineBytes - prevSize + meta.sizeBytes);
+        if (this.genreFilter === 'Offline') {
+          this.rebuildQueue(this.currentTrack?.id, true);
+        }
+        return true;
+      } catch {
+        this.error = `Could not download "${track.title}" right now. Try again on a stronger connection.`;
+        return false;
+      } finally {
+        if (stallTimer !== null) {
+          window.clearTimeout(stallTimer);
+          stallTimer = null;
+        }
+        this.downloadingMap.delete(track.id);
+        this.downloadInFlight.delete(track.id);
+        this.emit();
+      }
+    })();
+
+    this.downloadInFlight.set(track.id, task);
+    return task;
+  }
+
+  public async downloadTracks(tracks: MusicTrack[]): Promise<number> {
+    let savedCount = 0;
+    for (const track of tracks) {
+      if (this.downloadedIds.has(track.id)) continue;
+      const ok = await this.downloadTrack(track);
+      if (ok) savedCount += 1;
+    }
+    return savedCount;
+  }
+
+  public async removeDownload(trackId: string): Promise<void> {
+    await deleteOfflineTrack(trackId);
+    this.offlineBlobCache.delete(trackId);
+    const prevSize = this.downloadedSizes.get(trackId) ?? 0;
+    this.downloadedIds.delete(trackId);
+    this.downloadedSizes.delete(trackId);
+    this.offlineBytes = Math.max(0, this.offlineBytes - prevSize);
+    if (this.currentTrack?.id === trackId && this.isPlayingOffline) {
+      this.isPlayingOffline = false;
+    }
+    if (this.genreFilter === 'Offline') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
+    this.emit();
+  }
+
+  public async clearAllDownloads(): Promise<void> {
+    await clearAllOfflineTracks();
+    this.offlineBlobCache.clear();
+    this.downloadedIds.clear();
+    this.downloadedSizes.clear();
+    this.offlineBytes = 0;
+    this.isPlayingOffline = false;
+    if (this.genreFilter === 'Offline') {
+      this.rebuildQueue(undefined, false);
+    }
+    this.emit();
+  }
+
+  private ensurePreviewAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (this.previewAudio) return this.previewAudio;
+
+    const el = new Audio();
+    el.preload = 'none';
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    this.applyElementVolume(el, this.volume);
+
+    el.addEventListener('loadedmetadata', () => {
+      const nativeDur = Number.isFinite(el.duration) ? el.duration : 0;
+      if (this.previewFromOffline) {
+        this.previewDuration = Math.min(PREVIEW_CAP_SECONDS, nativeDur || PREVIEW_CAP_SECONDS);
+      } else if (nativeDur > 0) {
+        this.previewDuration = nativeDur;
+      }
+      this.emit();
+    });
+
+    el.addEventListener('timeupdate', () => {
+      const t = el.currentTime || 0;
+      // Soft cap offline track teasers at 22s in the preview deck
+      if (this.previewFromOffline && t >= PREVIEW_CAP_SECONDS) {
+        el.pause();
+        el.currentTime = 0;
+        this.previewCurrentTime = 0;
+        this.previewPlaying = false;
+        this.emit();
+        return;
+      }
+      this.previewCurrentTime = t;
+      this.emit();
+    });
+
+    el.addEventListener('playing', () => {
+      this.previewPlaying = true;
+      this.previewLoading = false;
+      this.previewError = null;
+      this.emit();
+    });
+
+    el.addEventListener('pause', () => {
+      this.previewPlaying = false;
+      this.previewLoading = false;
+      this.emit();
+    });
+
+    el.addEventListener('ended', () => {
+      this.previewPlaying = false;
+      this.previewCurrentTime = 0;
+      this.emit();
+    });
+
+    el.addEventListener('error', () => {
+      this.previewPlaying = false;
+      this.previewLoading = false;
+      this.previewError = 'Could not play preview right now.';
+      this.emit();
+    });
+
+    this.previewAudio = el;
+    return el;
+  }
+
+  private setPreviewCacheEntry(id: string, entry: CachedPreviewEntry): void {
+    if (this.previewCache.has(id)) {
+      this.previewCache.delete(id);
+    }
+    this.previewCache.set(id, entry);
+    if (this.previewCache.size > MAX_PREVIEW_CACHE_ITEMS) {
+      const oldestKey = this.previewCache.keys().next().value;
+      if (oldestKey) this.previewCache.delete(oldestKey);
+    }
+  }
+
+  public async startPreview(track: MusicTrack): Promise<void> {
+    const el = this.ensurePreviewAudio();
+    if (!el) return;
+
+    // Pause full-track player cleanly so only one song plays at a time
+    if (this.isPlaying || this.isLoading) {
+      this.pause();
+    }
+
+    this.previewGeneration += 1;
+    const gen = this.previewGeneration;
+
+    this.previewTrack = track;
+    this.previewLoading = true;
+    this.previewPlaying = false;
+    this.previewCurrentTime = 0;
+    this.previewDuration = PREVIEW_CAP_SECONDS;
+    this.previewBytes = 0;
+    this.previewFullBytes = this.downloadedSizes.get(track.id) ?? null;
+    this.previewFromOffline = false;
+    this.previewError = null;
+    this.emit();
+
+    try {
+      // 1. If full track is already saved offline, play teaser directly from IndexedDB (0 data!)
+      const offlineBlob = await getOfflineTrackBlob(track.id);
+      if (this.previewGeneration !== gen) return;
+      if (offlineBlob) {
+        this.revokePreviewObjectUrl();
+        const url = URL.createObjectURL(offlineBlob);
+        this.previewObjectUrl = url;
+        this.previewFromOffline = true;
+        this.previewBytes = 0;
+        this.previewFullBytes = offlineBlob.size;
+        this.previewDuration = PREVIEW_CAP_SECONDS;
+        this.applyElementVolume(el, this.volume);
+        el.src = url;
+        el.load();
+        await el.play().catch(() => {});
+        return;
+      }
+
+      // 2. Check small in-memory LRU cache so repeat previews cost 0 extra mobile data
+      const cached = this.previewCache.get(track.id);
+      if (cached) {
+        this.revokePreviewObjectUrl();
+        const url = URL.createObjectURL(cached.blob);
+        this.previewObjectUrl = url;
+        this.previewFromOffline = false;
+        this.previewBytes = cached.blob.size;
+        this.previewFullBytes = cached.fullBytes;
+        this.previewDuration = cached.duration;
+        this.applyElementVolume(el, this.volume);
+        el.src = url;
+        el.load();
+        await el.play().catch(() => {});
+        return;
+      }
+
+      // 3. Fetch compact low-bitrate 22s mono teaser from /api/music/preview/:id
+      const res = await fetch(`/api/music/preview/${encodeURIComponent(track.id)}`, {
+        method: 'GET',
       });
+      if (this.previewGeneration !== gen) return;
+      if (!res.ok) {
+        throw new Error('Preview unavailable');
+      }
+      const durHeader = Number(res.headers.get('X-Folio-Preview-Duration') || PREVIEW_CAP_SECONDS);
+      const fullHeader = Number(res.headers.get('X-Folio-Full-Bytes') || 0);
+      const blob = await res.blob();
+      if (this.previewGeneration !== gen) return;
+      if (blob.size < 2_000) {
+        throw new Error('Preview too short');
+      }
+
+      const fullBytes = fullHeader > blob.size ? fullHeader : null;
+      const duration = Number.isFinite(durHeader) && durHeader > 0 ? durHeader : PREVIEW_CAP_SECONDS;
+      this.setPreviewCacheEntry(track.id, {
+        blob,
+        duration,
+        fullBytes,
+        fromOffline: false,
+      });
+
+      this.revokePreviewObjectUrl();
+      const url = URL.createObjectURL(blob);
+      this.previewObjectUrl = url;
+      this.previewFromOffline = false;
+      this.previewBytes = blob.size;
+      this.previewFullBytes = fullBytes;
+      this.previewDuration = duration;
+      this.applyElementVolume(el, this.volume);
+      el.src = url;
+      el.load();
+      await el.play().catch(() => {});
+    } catch {
+      if (this.previewGeneration !== gen) return;
+      this.previewLoading = false;
+      this.previewPlaying = false;
+      this.previewError = 'Could not load preview for this song right now.';
+      this.emit();
+    }
+  }
+
+  public async togglePreview(track: MusicTrack): Promise<void> {
+    if (this.previewTrack?.id === track.id) {
+      if (this.previewPlaying) {
+        this.pausePreview();
+      } else if (this.previewAudio && this.previewAudio.src && !this.previewError) {
+        this.resumePreview();
+      } else {
+        await this.startPreview(track);
+      }
+      return;
+    }
+    await this.startPreview(track);
+  }
+
+  public pausePreview(): void {
+    if (this.previewAudio) {
+      this.previewAudio.pause();
+    }
+  }
+
+  public resumePreview(): void {
+    const el = this.previewAudio;
+    if (!el || !this.previewTrack) return;
+    if (this.isPlaying || this.isLoading) {
+      this.pause();
+    }
+    this.applyElementVolume(el, this.volume);
+    el.play().catch(() => {});
+  }
+
+  public stopPreview(clearTrack = false): void {
+    this.previewGeneration += 1;
+    if (this.previewAudio) {
+      this.previewAudio.pause();
+      this.previewAudio.currentTime = 0;
+    }
+    this.previewPlaying = false;
+    this.previewLoading = false;
+    this.previewCurrentTime = 0;
+    if (clearTrack) {
+      this.revokePreviewObjectUrl();
+      this.previewTrack = null;
+      this.previewError = null;
+    }
+    this.emit();
+  }
+
+  public seekPreview(seconds: number): void {
+    const el = this.previewAudio;
+    if (!el || !Number.isFinite(seconds)) return;
+    const cap = this.previewDuration > 0 ? this.previewDuration : PREVIEW_CAP_SECONDS;
+    const clamped = Math.max(0, Math.min(cap, seconds));
+    el.currentTime = clamped;
+    this.previewCurrentTime = clamped;
+    this.emit();
   }
 
   public playShuffleMix(genre?: MusicFilter): void {
@@ -910,9 +1708,13 @@ class MusicPlayerEngine {
     this.volume = next;
     this.persist();
     const el = this.audio;
+    if (this.previewAudio) {
+      this.applyElementVolume(this.previewAudio, next);
+    }
     if (el) {
       this.applyElementVolume(el, next);
-      if (this.currentTrack && next > 0 && this.isVolumeLocked()) {
+      // Never trigger a server ?gain= reload when playing a local offline blob: track
+      if (this.currentTrack && next > 0 && this.isVolumeLocked() && !this.isPlayingOffline) {
         const nextStep = quantizeGainStep(next);
         if (nextStep !== this.activeGainStep && nextStep > 0) {
           if (this.gainReloadTimer !== null) {
@@ -921,7 +1723,13 @@ class MusicPlayerEngine {
           const trackSnapshot = this.currentTrack;
           this.gainReloadTimer = window.setTimeout(() => {
             this.gainReloadTimer = null;
-            if (!this.currentTrack || this.currentTrack.id !== trackSnapshot.id || this.volume <= 0 || !this.audio) {
+            if (
+              !this.currentTrack ||
+              this.currentTrack.id !== trackSnapshot.id ||
+              this.volume <= 0 ||
+              !this.audio ||
+              this.isPlayingOffline
+            ) {
               return;
             }
             const prevTime = this.audio.currentTime || 0;

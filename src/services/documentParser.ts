@@ -214,6 +214,12 @@ export function segmentParagraphsIntoChapters(
   }
 
   flush();
+  if (sections.length === 0 && paragraphs.length > 0) {
+    sections.push({
+      title: currentTitle || `${defaultTitlePrefix} 1`,
+      paragraphs: paragraphs.map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean),
+    });
+  }
   return sections;
 }
 

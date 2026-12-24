@@ -23,7 +23,7 @@ export function BookmarkShareModal({
   onClose,
   onNotice,
 }: BookmarkShareModalProps) {
-  const [themeId, setThemeId] = useState<QuoteCardThemeId>('paper');
+  const [themeId, setThemeId] = useState<QuoteCardThemeId>('adaptive');
   const [includeNote, setIncludeNote] = useState(true);
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
@@ -173,7 +173,7 @@ export function BookmarkShareModal({
 
         {/* Compact Edition Picker & Note Toggle */}
         <div className="mt-4 space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
             {QUOTE_CARD_THEMES.map((t) => {
               const active = themeId === t.id;
               return (
@@ -181,15 +181,22 @@ export function BookmarkShareModal({
                   key={t.id}
                   type="button"
                   onClick={() => setThemeId(t.id)}
-                  className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
+                  className={`flex min-h-[40px] items-center justify-center sm:justify-start gap-1.5 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                     active
                       ? 'border-[#1a3b2b] bg-[#dce8df] text-[#121614] dark:border-[#b8cfc0] dark:bg-[#1f2b24] dark:text-[#eae7e0]'
                       : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#a4aba5]'
                   }`}
                 >
                   <span
-                    className="h-4 w-4 shrink-0 rounded-full border border-black/25"
-                    style={{ backgroundColor: t.cardBg }}
+                    className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/25"
+                    style={
+                      t.id === 'adaptive'
+                        ? {
+                            backgroundImage:
+                              'linear-gradient(135deg, #2d3f85 0%, #cf7440 52%, #e5a93c 100%)',
+                          }
+                        : { backgroundColor: t.cardBg }
+                    }
                   />
                   <span className="truncate">{t.label.split(' ')[0]}</span>
                 </button>

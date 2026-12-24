@@ -173,6 +173,7 @@ export function ImportModal({
     const chosenAbstract =
       ABSTRACT_COVERS.find((c) => c.id === selectedCoverId) ??
       ABSTRACT_COVERS[Math.floor(Math.random() * ABSTRACT_COVERS.length)];
+    const resolveCoverUrl = (detected?: string) => (selectedCoverId ? undefined : detected);
     const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     setIsSaving(true);
@@ -199,7 +200,7 @@ export function ImportModal({
             genre,
             narratorLabel: 'Local Audio',
             description: `Imported locally from ${selectedFile.name}.`,
-            coverUrl: audioCoverUrl,
+            coverUrl: resolveCoverUrl(audioCoverUrl),
             abstractCoverId: chosenAbstract.id,
             coverGradient: chosenAbstract.gradient,
             coverAccent: chosenAbstract.accent,
@@ -263,7 +264,7 @@ export function ImportModal({
           genre,
           narratorLabel: 'Voice Studio',
           description: parsed.description,
-          coverUrl: parsed.coverUrl,
+          coverUrl: resolveCoverUrl(parsed.coverUrl),
           abstractCoverId: chosenAbstract.id,
           coverGradient: chosenAbstract.gradient,
           coverAccent: chosenAbstract.accent,
@@ -305,7 +306,7 @@ export function ImportModal({
           genre,
           narratorLabel: 'Voice Studio',
           description: parsed.description,
-          coverUrl: parsed.coverUrl,
+          coverUrl: resolveCoverUrl(parsed.coverUrl),
           abstractCoverId: chosenAbstract.id,
           coverGradient: chosenAbstract.gradient,
           coverAccent: chosenAbstract.accent,
@@ -344,7 +345,7 @@ export function ImportModal({
           genre,
           narratorLabel: 'Voice Studio',
           description: parsed.description,
-          coverUrl: parsed.coverUrl,
+          coverUrl: resolveCoverUrl(parsed.coverUrl),
           abstractCoverId: chosenAbstract.id,
           coverGradient: chosenAbstract.gradient,
           coverAccent: chosenAbstract.accent,
@@ -383,7 +384,7 @@ export function ImportModal({
           genre: genre === 'Articles' ? 'Audio Files' : genre,
           narratorLabel: 'Web Audio',
           description: `Imported from HTTPS link (${result.fileName}).`,
-          coverUrl: audioCoverUrl,
+          coverUrl: resolveCoverUrl(audioCoverUrl),
           abstractCoverId: chosenAbstract.id,
           coverGradient: chosenAbstract.gradient,
           coverAccent: chosenAbstract.accent,
@@ -423,7 +424,7 @@ export function ImportModal({
         genre: result.sourceFormat === 'link' ? genre : genre === 'Articles' ? 'Books' : genre,
         narratorLabel: 'Voice Studio',
         description: parsed.description,
-        coverUrl: parsed.coverUrl,
+        coverUrl: resolveCoverUrl(parsed.coverUrl),
         abstractCoverId: chosenAbstract.id,
         coverGradient: chosenAbstract.gradient,
         coverAccent: chosenAbstract.accent,

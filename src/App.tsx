@@ -20,6 +20,7 @@ import {
   loadStoredState,
   saveStoredState,
 } from './services/storage';
+import { ABSTRACT_COVERS } from './utils/coverArt';
 import {
   loadOrCreateUserProfile,
   type UserProfileRecord,
@@ -470,6 +471,30 @@ export default function App() {
     [activeBook?.id, engine, showToast]
   );
 
+  const handleUpdateBookCoverStyle = useCallback(
+    (bookId: string, abstractCoverId: string) => {
+      const chosen = ABSTRACT_COVERS.find((c) => c.id === abstractCoverId);
+      setState((prev) => ({
+        ...prev,
+        importedBooks: prev.importedBooks.map((b) =>
+          b.id === bookId
+            ? {
+                ...b,
+                abstractCoverId,
+                coverUrl: undefined,
+                coverGradient: chosen ? chosen.gradient : b.coverGradient,
+                coverAccent: chosen ? chosen.accent : b.coverAccent,
+              }
+            : b
+        ),
+      }));
+      if (chosen) {
+        showToast(`Cover style updated to ${chosen.label}`);
+      }
+    },
+    [showToast]
+  );
+
   const handleAddBookmark = useCallback(
     (input: string | CreateBookmarkInput = '') => {
       if (!activeBook) return;
@@ -801,6 +826,8 @@ export default function App() {
       <Header
         activeView={activeView}
         profileLabel={profileLabel}
+        theme={state.preferences.theme}
+        onToggleTheme={handleToggleTheme}
         onNavigate={setActiveView}
         onOpenImport={() => openImport('file')}
       />
@@ -822,17 +849,13 @@ export default function App() {
             activeCurrentTime={engine.currentTime}
             playbackRate={state.preferences.playbackRate}
             isPlaying={engine.isPlaying}
-            minutesToday={minutesToday}
             bookmarkCount={state.bookmarks.length}
-            activeVoiceLabel={activeVoiceLabel}
             voiceConfig={companionVoiceConfig}
             dailyGoalMinutes={state.preferences.dailyGoalMinutes}
             weeklyGoalDays={state.preferences.weeklyGoalDays}
             celebrateGoals={state.preferences.celebrateGoals}
             lastCelebratedDailyDate={state.preferences.lastCelebratedDailyDate}
             lastCelebratedWeeklyKey={state.preferences.lastCelebratedWeeklyKey}
-            theme={state.preferences.theme}
-            onToggleTheme={handleToggleTheme}
             onUpdateGoals={handleUpdatePrefs}
             onPlayBook={handlePlayBook}
             onTogglePlayInline={handleTogglePlayBookInline}
@@ -844,8 +867,8 @@ export default function App() {
             onJumpToBookmark={handleJumpToBookmark}
             onDeleteBookmark={handleDeleteBookmark}
             onDeleteBook={handleDeleteBook}
+            onUpdateBookCoverStyle={handleUpdateBookCoverStyle}
             onOpenImport={openImport}
-            onOpenVoices={() => setActiveView('voices')}
             onOpenBookmarks={() => setActiveView('bookmarks')}
             onNotice={showToast}
           />
@@ -862,6 +885,7 @@ export default function App() {
             chapterDuration={engine.chapterDuration}
             isPlaying={engine.isPlaying}
             isBuffering={engine.isBuffering}
+            isPlayingOfflineVoice={engine.isPlayingOfflineVoice}
             isLoadingAudio={engine.isLoadingAudio}
             audioError={engine.audioError}
             speechNotice={engine.speechNotice}
@@ -967,7 +991,7 @@ export default function App() {
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between px-8">
           <div className="flex items-center gap-2.5">
-            <div className="h-7 w-7 overflow-hidden rounded-full flex items-center justify-center">
+            <div className="h-[38px] w-[38px] overflow-hidden rounded-full flex items-center justify-center">
               <img
                 src="/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png"
                 alt="Folio logo"

@@ -1,8 +1,17 @@
 import type { Audiobook, Bookmark } from '../types/audiobook';
-import { buildCoverProxyUrl, pickAbstractCoverForBook } from './coverArt';
-import { formatChapterDisplay, formatCleanBookTitle, formatTimeRange } from './textAndTime';
+import { buildCoverProxyUrl } from './coverArt';
+import {
+  buildEpicArtworkSvgDataUrl,
+  extractBookmarkPalette,
+} from './bookmarkPalette';
+import {
+  countWords,
+  formatChapterDisplay,
+  formatCleanBookTitle,
+  formatTimeRange,
+} from './textAndTime';
 
-export type QuoteCardThemeId = 'paper' | 'forest' | 'burgundy' | 'midnight';
+export type QuoteCardThemeId = 'adaptive' | 'paper' | 'forest' | 'burgundy' | 'midnight';
 
 export interface QuoteCardTheme {
   id: QuoteCardThemeId;
@@ -19,6 +28,19 @@ export interface QuoteCardTheme {
 }
 
 export const QUOTE_CARD_THEMES: QuoteCardTheme[] = [
+  {
+    id: 'adaptive',
+    label: 'Match Cover',
+    bgTop: '#161b26',
+    bgBottom: '#0f131b',
+    cardBg: '#283f78',
+    cardGlow: 'rgba(229, 169, 60, 0.25)',
+    border: 'rgba(255, 255, 255, 0.22)',
+    ink: '#f9f6f0',
+    muted: 'rgba(249, 246, 240, 0.78)',
+    accent: '#e5a93c',
+    quoteMark: 'rgba(229, 169, 60, 0.55)',
+  },
   {
     id: 'paper',
     label: 'Archival Paper',
@@ -187,22 +209,31 @@ function loadImageWithCors(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-async function resolveCoverImage(
+async function resolveRealCoverImage(
   book: Audiobook | undefined | null
 ): Promise<HTMLImageElement | null> {
   if (!book) return null;
   const raw = book.coverUrl?.trim();
-  if (raw) {
-    if (raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('/')) {
-      const localImg = await loadImageWithCors(raw);
-      if (localImg) return localImg;
-    } else if (/^https?:\/\//i.test(raw)) {
-      const proxied = await loadImageWithCors(buildCoverProxyUrl(raw));
-      if (proxied) return proxied;
-    }
+  if (!raw) return null;
+  if (raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('/')) {
+    return loadImageWithCors(raw);
   }
-  const abstractCover = pickAbstractCoverForBook(book);
-  return loadImageWithCors(abstractCover.src);
+  if (/^https?:\/\//i.test(raw)) {
+    return loadImageWithCors(buildCoverProxyUrl(raw));
+  }
+  return null;
+}
+
+function getMonogram(title: string): string {
+  const words = title
+    .replace(/^(the|a|an)\s+/i, '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] ?? ''}${words[1][0] ?? ''}`.toUpperCase();
+  }
+  return title.slice(0, 2).toUpperCase() || 'FO';
 }
 
 export async function renderQuoteCardToCanvas(
@@ -219,66 +250,115 @@ export async function renderQuoteCardToCanvas(
     }
   }
 
-  const theme =
+  const isAdaptive = themeId === 'adaptive';
+  const baseTheme =
     QUOTE_CARD_THEMES.find((t) => t.id === themeId) ?? QUOTE_CARD_THEMES[0];
   const meta = resolveBookmarkMetadata(bm, book);
-  const coverImg = await resolveCoverImage(book);
+  const realCoverImg = await resolveRealCoverImage(book);
+  const palette = await extractBookmarkPalette(book, bm);
+
+  const epicJacketUrl = !realCoverImg
+    ? buildEpicArtworkSvgDataUrl(
+        palette.epicId,
+        palette,
+        240,
+        320,
+        getMonogram(meta.title)
+      )
+    : null;
+  const epicJacketImg = epicJacketUrl ? await loadImageWithCors(epicJacketUrl) : null;
+  const epicBackdropUrl =
+    isAdaptive && !realCoverImg
+      ? buildEpicArtworkSvgDataUrl(palette.epicId, palette, 984, 760)
+      : null;
+  const epicBackdropImg = epicBackdropUrl
+    ? await loadImageWithCors(epicBackdropUrl)
+    : null;
+
+  const theme: QuoteCardTheme = isAdaptive
+    ? {
+        ...baseTheme,
+        bgTop: palette.deep,
+        bgBottom: palette.deep,
+        cardBg: palette.deep,
+        cardGlow: palette.primary,
+        border: 'rgba(249, 246, 240, 0.22)',
+        ink: '#f9f6f0',
+        muted: 'rgba(249, 246, 240, 0.78)',
+        accent: palette.accent,
+        quoteMark: palette.accent,
+      }
+    : baseTheme;
 
   const width = 1080;
-  const outerPad = 48;
+  const outerPad = isAdaptive ? 36 : 48;
   const plateX = outerPad;
   const plateY = outerPad;
   const plateW = width - outerPad * 2;
-  const innerPadX = 68;
+  const innerPadX = 72;
   const contentX = plateX + innerPadX;
   const contentW = plateW - innerPadX * 2;
 
-  // Measure copy dynamically so short quotes stay compact & long passages expand gracefully
   const measureCanvas = document.createElement('canvas');
   const mctx = measureCanvas.getContext('2d');
 
   const rawExcerpt = (bm.excerpt || bm.note || meta.cleanChapterTitle).trim();
+  const excerptWords = countWords(rawExcerpt);
   const displayQuote =
     rawExcerpt.length > 560 ? `${rawExcerpt.slice(0, 557).trimEnd()}…` : rawExcerpt;
 
-  const fontSize =
-    displayQuote.length > 380
-      ? 33
+  const fontSize = isAdaptive
+    ? displayQuote.length > 360
+      ? 36
       : displayQuote.length > 220
-      ? 38
-      : displayQuote.length > 100
       ? 44
-      : 50;
-  const lineHeight = Math.round(fontSize * 1.48);
+      : displayQuote.length > 120
+      ? 54
+      : displayQuote.length > 60
+      ? 64
+      : 74
+    : displayQuote.length > 380
+    ? 34
+    : displayQuote.length > 220
+    ? 40
+    : displayQuote.length > 100
+    ? 48
+    : 56;
+  const lineHeight = Math.round(fontSize * (isAdaptive ? 1.18 : 1.38));
+
+  const quoteFont = isAdaptive
+    ? `700 ${fontSize}px "Fraunces", Georgia, serif`
+    : `italic 500 ${fontSize}px "Source Serif 4", Georgia, serif`;
 
   let quoteLines: string[] = [displayQuote];
   let noteLines: string[] = [];
 
   if (mctx) {
-    mctx.font = `italic 400 ${fontSize}px "Source Serif 4", Georgia, serif`;
-    quoteLines = wrapTextLines(mctx, `“${displayQuote}”`, contentW).slice(0, 12);
-    if (quoteLines.length === 12) {
-      const last = quoteLines[11];
-      if (!last.endsWith('”')) {
-        quoteLines[11] = `${last.replace(/[”".,;:\s]+$/, '')}…”`;
+    mctx.font = quoteFont;
+    quoteLines = wrapTextLines(mctx, displayQuote, contentW).slice(0, 11);
+    if (quoteLines.length === 11) {
+      const last = quoteLines[10];
+      if (!last.endsWith('…')) {
+        quoteLines[10] = `${last.replace(/[”".,;:\s]+$/, '')}…`;
       }
     }
 
     if (includeNote && bm.note.trim() && bm.excerpt.trim()) {
-      mctx.font = '500 24px "DM Sans", system-ui, sans-serif';
+      mctx.font = '400 22px "DM Sans", system-ui, sans-serif';
       noteLines = wrapTextLines(mctx, bm.note.trim(), contentW).slice(0, 3);
     }
   }
 
-  const headerZoneH = 128;
-  const quoteZoneH = quoteLines.length * lineHeight;
-  const noteZoneH = noteLines.length > 0 ? 48 + noteLines.length * 36 : 0;
-  const footerZoneH = 166;
-  const bodyGap = 44;
+  const headerZoneH = 114;
+  const quoteMarkSpace = 44;
+  const quoteZoneH = quoteMarkSpace + quoteLines.length * lineHeight;
+  const noteZoneH = noteLines.length > 0 ? 64 + noteLines.length * 32 : 0;
+  const footerZoneH = 152;
+  const bodyGap = 48;
 
   const plateH = Math.max(
-    520,
-    Math.min(1320, headerZoneH + quoteZoneH + noteZoneH + bodyGap + footerZoneH)
+    620,
+    Math.min(1360, headerZoneH + quoteZoneH + noteZoneH + bodyGap + footerZoneH)
   );
   const height = plateH + outerPad * 2;
 
@@ -288,125 +368,191 @@ export async function renderQuoteCardToCanvas(
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  // Soft studio backdrop gradient
+  // Outer canvas backdrop
   const bgGrad = ctx.createLinearGradient(0, 0, width, height);
   bgGrad.addColorStop(0, theme.bgTop);
   bgGrad.addColorStop(1, theme.bgBottom);
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle ambient vignette behind plate
-  const glowGrad = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.28,
-    40,
-    width * 0.5,
-    height * 0.4,
-    width * 0.72
-  );
-  glowGrad.addColorStop(0, theme.cardGlow);
-  glowGrad.addColorStop(1, 'transparent');
-  ctx.fillStyle = glowGrad;
-  ctx.fillRect(0, 0, width, height);
+  if (isAdaptive) {
+    const outerOrb = ctx.createRadialGradient(
+      width * 0.25,
+      height * 0.2,
+      40,
+      width * 0.25,
+      height * 0.2,
+      width * 0.85
+    );
+    outerOrb.addColorStop(0, `${palette.primary}88`);
+    outerOrb.addColorStop(1, 'transparent');
+    ctx.fillStyle = outerOrb;
+    ctx.fillRect(0, 0, width, height);
+  }
 
-  // Elevated rounded editorial plate
+  // Elevated poster plate clip
   ctx.save();
-  ctx.shadowColor = 'rgba(12, 16, 14, 0.22)';
-  ctx.shadowBlur = 34;
-  ctx.shadowOffsetY = 14;
-  traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 26);
+  ctx.shadowColor = 'rgba(8, 10, 14, 0.34)';
+  ctx.shadowBlur = 40;
+  ctx.shadowOffsetY = 16;
+  traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 30);
   ctx.fillStyle = theme.cardBg;
   ctx.fill();
   ctx.restore();
 
-  traceRoundedRect(ctx, plateX + 0.5, plateY + 0.5, plateW - 1, plateH - 1, 26);
+  ctx.save();
+  traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 30);
+  ctx.clip();
+
+  if (isAdaptive) {
+    // Rich blurred cover photo or bespoke epic vector backdrop
+    if (realCoverImg) {
+      ctx.save();
+      try {
+        ctx.filter = 'blur(52px) saturate(1.55)';
+      } catch {
+        // Fallback smoothly if browser lacks CanvasRenderingContext2D.filter
+      }
+      const scale = Math.max(plateW / realCoverImg.width, plateH / realCoverImg.height) * 1.3;
+      const drawW = realCoverImg.width * scale;
+      const drawH = realCoverImg.height * scale;
+      ctx.globalAlpha = 0.78;
+      ctx.drawImage(
+        realCoverImg,
+        plateX + (plateW - drawW) / 2,
+        plateY + (plateH - drawH) / 2,
+        drawW,
+        drawH
+      );
+      ctx.restore();
+    }
+
+    // Layered diffused color-wash orbs
+    const drawOrb = (cx: number, cy: number, radius: number, color: string, alpha: number) => {
+      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+      grad.addColorStop(0, color);
+      grad.addColorStop(1, 'transparent');
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = grad;
+      ctx.fillRect(plateX, plateY, plateW, plateH);
+      ctx.restore();
+    };
+
+    drawOrb(plateX + plateW * 0.16, plateY + plateH * 0.16, plateW * 0.7, palette.primary, 0.72);
+    drawOrb(plateX + plateW * 0.88, plateY + plateH * 0.82, plateW * 0.76, palette.secondary, 0.65);
+    drawOrb(plateX + plateW * 0.78, plateY + plateH * 0.22, plateW * 0.45, palette.accent, 0.34);
+
+    if (epicBackdropImg) {
+      ctx.save();
+      ctx.globalAlpha = 0.38;
+      const scale = Math.max(plateW / epicBackdropImg.width, plateH / epicBackdropImg.height);
+      const drawW = epicBackdropImg.width * scale;
+      const drawH = epicBackdropImg.height * scale;
+      ctx.drawImage(
+        epicBackdropImg,
+        plateX + (plateW - drawW) / 2,
+        plateY + (plateH - drawH) / 2,
+        drawW,
+        drawH
+      );
+      ctx.restore();
+    }
+
+    // Velvet scrim for crisp WCAG AA+ contrast
+    const scrim = ctx.createLinearGradient(plateX, plateY, plateX + plateW, plateY + plateH);
+    scrim.addColorStop(0, palette.scrimTop);
+    scrim.addColorStop(0.45, palette.scrimMid);
+    scrim.addColorStop(1, palette.scrimBottom);
+    ctx.fillStyle = scrim;
+    ctx.fillRect(plateX, plateY, plateW, plateH);
+  }
+  ctx.restore();
+
+  traceRoundedRect(ctx, plateX + 0.75, plateY + 0.75, plateW - 1.5, plateH - 1.5, 30);
   ctx.strokeStyle = theme.border;
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // Top Header Kicker
-  ctx.fillStyle = theme.accent;
-  ctx.font = '600 20px "DM Sans", system-ui, sans-serif';
+  // Quiet top metadata line (small scale, unboxed)
   ctx.textBaseline = 'top';
-  const topLeftLabel = `${meta.kicker.toUpperCase()}  ·  ${meta.timeLabel}`;
-  ctx.fillText(topLeftLabel, contentX, plateY + 52);
+  ctx.fillStyle = isAdaptive ? palette.highlight : theme.accent;
+  ctx.font = '500 19px "DM Sans", system-ui, sans-serif';
+  const topLeftLabel = `${meta.kicker}  ·  ${meta.timeLabel}${
+    excerptWords > 0 ? `  ·  ${excerptWords} words` : ''
+  }`;
+  ctx.fillText(topLeftLabel, contentX, plateY + 48);
 
   ctx.fillStyle = theme.muted;
   ctx.font = '600 18px "Fraunces", Georgia, serif';
   ctx.textAlign = 'right';
-  ctx.fillText('FOLIO', contentX + contentW, plateY + 52);
+  ctx.fillText('Folio', contentX + contentW, plateY + 48);
   ctx.textAlign = 'left';
 
-  // Crisp 1px top hairline divider
-  ctx.fillStyle = theme.border;
-  ctx.fillRect(contentX, plateY + 94, contentW, 1.5);
-
-  // Subtle decorative quote mark tucked unobtrusively
+  // Opening quote mark
   ctx.fillStyle = theme.quoteMark;
-  ctx.font = '600 140px "Fraunces", Georgia, serif';
-  ctx.fillText('“', contentX - 10, plateY + 104);
+  ctx.font = '700 96px "Fraunces", Georgia, serif';
+  ctx.fillText('“', contentX - 6, plateY + headerZoneH - 26);
 
-  // Render Quote Prose
+  // Monumental bold quote
   ctx.fillStyle = theme.ink;
-  ctx.font = `italic 400 ${fontSize}px "Source Serif 4", Georgia, serif`;
-  let cursorY = plateY + headerZoneH + 14;
+  ctx.font = quoteFont;
+  let cursorY = plateY + headerZoneH + quoteMarkSpace;
   for (const line of quoteLines) {
     if (line) ctx.fillText(line, contentX, cursorY);
     cursorY += lineHeight;
   }
 
-  // Optional Personal Note
+  // Quiet Margin Note
   if (noteLines.length > 0) {
+    cursorY += 26;
+    ctx.fillStyle = theme.border;
+    ctx.fillRect(contentX, cursorY, contentW, 1);
     cursorY += 20;
-    ctx.fillStyle = theme.accent;
-    ctx.fillRect(contentX, cursorY, 44, 2);
-    cursorY += 18;
+    ctx.fillStyle = isAdaptive ? palette.highlight : theme.muted;
+    ctx.font = '600 15px "DM Sans", system-ui, sans-serif';
+    ctx.fillText('Margin note', contentX, cursorY);
+    cursorY += 24;
     ctx.fillStyle = theme.muted;
-    ctx.font = '500 24px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 22px "DM Sans", system-ui, sans-serif';
     for (const nl of noteLines) {
       if (nl) ctx.fillText(nl, contentX, cursorY);
-      cursorY += 36;
+      cursorY += 32;
     }
   }
 
-  // Attribution Footer with Miniature Book Jacket
+  // Attribution Footer
   const footerTop = plateY + plateH - footerZoneH;
   ctx.fillStyle = theme.border;
-  ctx.fillRect(contentX, footerTop, contentW, 1.5);
+  ctx.fillRect(contentX, footerTop, contentW, 1);
 
-  const thumbW = 76;
-  const thumbH = 102;
+  const thumbW = 68;
+  const thumbH = 92;
   const thumbX = contentX;
-  const thumbY = footerTop + 30;
+  const thumbY = footerTop + 28;
+  const jacketToDraw = realCoverImg ?? epicJacketImg;
 
   ctx.save();
-  traceRoundedRect(ctx, thumbX, thumbY, thumbW, thumbH, 8);
+  traceRoundedRect(ctx, thumbX, thumbY, thumbW, thumbH, 9);
   ctx.clip();
-  if (coverImg) {
-    const scale = Math.max(thumbW / coverImg.width, thumbH / coverImg.height);
-    const drawW = coverImg.width * scale;
-    const drawH = coverImg.height * scale;
+  if (jacketToDraw) {
+    const scale = Math.max(thumbW / jacketToDraw.width, thumbH / jacketToDraw.height);
+    const drawW = jacketToDraw.width * scale;
+    const drawH = jacketToDraw.height * scale;
     ctx.drawImage(
-      coverImg,
+      jacketToDraw,
       thumbX + (thumbW - drawW) / 2,
-      thumbY + (thumbH - drawH) * 0.2,
+      thumbY + (thumbH - drawH) * 0.25,
       drawW,
       drawH
     );
   } else {
     ctx.fillStyle = theme.accent;
     ctx.fillRect(thumbX, thumbY, thumbW, thumbH);
-    ctx.fillStyle = theme.cardBg;
-    ctx.font = '700 32px "Fraunces", Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(meta.title.charAt(0).toUpperCase(), thumbX + thumbW / 2, thumbY + thumbH / 2);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
   }
   ctx.restore();
 
-  traceRoundedRect(ctx, thumbX + 0.5, thumbY + 0.5, thumbW - 1, thumbH - 1, 8);
+  traceRoundedRect(ctx, thumbX + 0.5, thumbY + 0.5, thumbW - 1, thumbH - 1, 9);
   ctx.strokeStyle = theme.border;
   ctx.lineWidth = 1;
   ctx.stroke();
@@ -415,20 +561,34 @@ export async function renderQuoteCardToCanvas(
   const textMaxW = contentX + contentW - textStartX;
 
   ctx.fillStyle = theme.ink;
-  ctx.font = '600 30px "Fraunces", Georgia, serif';
-  const titleLines = wrapTextLines(ctx, meta.title, textMaxW).slice(0, 2);
-  let titleY = thumbY + (titleLines.length === 1 ? 16 : 4);
-  for (const tl of titleLines) {
-    ctx.fillText(tl, textStartX, titleY);
-    titleY += 38;
+  ctx.font = '600 26px "Fraunces", Georgia, serif';
+  const titleLines = wrapTextLines(ctx, meta.title, textMaxW).slice(0, 1);
+  if (titleLines[0]) {
+    ctx.fillText(titleLines[0], textStartX, thumbY + 12);
   }
 
   ctx.fillStyle = theme.muted;
-  ctx.font = '500 22px "DM Sans", system-ui, sans-serif';
-  const subText = `${meta.author}  ·  ${meta.cleanChapterTitle}`;
-  const subLines = wrapTextLines(ctx, subText, textMaxW).slice(0, 1);
+  ctx.font = '500 20px "DM Sans", system-ui, sans-serif';
+  const authorLines = wrapTextLines(ctx, meta.author, textMaxW).slice(0, 1);
+  if (authorLines[0]) {
+    ctx.fillText(authorLines[0], textStartX, thumbY + 46);
+  }
+
+  ctx.fillStyle = isAdaptive ? 'rgba(249, 246, 240, 0.58)' : theme.muted;
+  ctx.font = '400 17px "DM Sans", system-ui, sans-serif';
+  const savedDate = new Date(bm.createdAt).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const chSub =
+    meta.cleanChapterTitle &&
+    meta.cleanChapterTitle.toLowerCase() !== meta.title.toLowerCase()
+      ? `${meta.cleanChapterTitle}  ·  ${savedDate}`
+      : savedDate;
+  const subLines = wrapTextLines(ctx, chSub, textMaxW).slice(0, 1);
   if (subLines[0]) {
-    ctx.fillText(subLines[0], textStartX, titleY + 6);
+    ctx.fillText(subLines[0], textStartX, thumbY + 73);
   }
 
   return canvas;

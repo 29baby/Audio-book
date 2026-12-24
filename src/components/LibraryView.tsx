@@ -1,21 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioWaveform,
   Bookmark as BookmarkIcon,
   BookOpen,
+  Check,
+  Download,
   FileText,
+  HardDrive,
   LayoutGrid,
   Link2,
   List,
-  Moon,
   Pause,
   Play,
   Plus,
   RotateCcw,
   RotateCw,
-  Search,
-  Sliders,
-  Sun,
   Trash2,
   Upload,
   X,
@@ -38,10 +36,23 @@ import {
 } from '../utils/textAndTime';
 import { CoverArt } from './CoverArt';
 import { BookCompanionPanel } from './BookCompanionPanel';
-import { BookshelfMusicBranch } from './BookshelfMusicBranch';
 import { ModernFireplaceRoom } from './ModernFireplaceRoom';
 import { ListeningRhythmCard } from './ListeningRhythmCard';
 import { MusicLibrarySection } from './MusicLibrarySection';
+import { BookshelfMusicBranch } from './BookshelfMusicBranch';
+import { ABSTRACT_COVERS } from '../utils/coverArt';
+import shelfTopArt from '../assets/images/shelf_top_roman_flowers_1798109993602.jpg';
+import shelfEmptyBayArt from '../assets/images/shelf_empty_oak_bay_1798114776681.jpg';
+import {
+  buildOfflineChapterId,
+  deleteOfflineBook,
+  downloadBookWithFreeVoice,
+  formatVoiceBytes,
+  getBookOfflineStats,
+  getOfflineVoiceSummary,
+  subscribeFreeVoiceOffline,
+  type OfflineVoiceSummary,
+} from '../services/freeVoiceOfflineStore';
 
 interface LibraryViewProps {
   books: Audiobook[];
@@ -54,17 +65,13 @@ interface LibraryViewProps {
   activeCurrentTime: number;
   playbackRate: number;
   isPlaying: boolean;
-  minutesToday: number;
   bookmarkCount: number;
-  activeVoiceLabel: string;
   voiceConfig?: CompanionVoiceConfig;
   dailyGoalMinutes: number;
   weeklyGoalDays: number;
   celebrateGoals: boolean;
   lastCelebratedDailyDate?: string;
   lastCelebratedWeeklyKey?: string;
-  theme: 'light' | 'dark';
-  onToggleTheme: () => void;
   onUpdateGoals: (patch: {
     dailyGoalMinutes?: number;
     weeklyGoalDays?: number;
@@ -83,9 +90,9 @@ interface LibraryViewProps {
   onDeleteBookmark: (id: string) => void;
   onDeleteBook: (bookId: string) => void;
   onOpenImport: (tab?: 'file' | 'text' | 'link') => void;
-  onOpenVoices: () => void;
   onOpenBookmarks: () => void;
   onNotice?: (message: string) => void;
+  onUpdateBookCoverStyle?: (bookId: string, abstractCoverId: string) => void;
 }
 
 const GENRE_FILTERS: Genre[] = [
@@ -110,17 +117,13 @@ export function LibraryView({
   activeCurrentTime,
   playbackRate,
   isPlaying,
-  minutesToday,
   bookmarkCount,
-  activeVoiceLabel,
   voiceConfig,
   dailyGoalMinutes,
   weeklyGoalDays,
   celebrateGoals,
   lastCelebratedDailyDate,
   lastCelebratedWeeklyKey,
-  theme,
-  onToggleTheme,
   onUpdateGoals,
   onPlayBook,
   onTogglePlayInline,
@@ -133,9 +136,9 @@ export function LibraryView({
   onDeleteBookmark,
   onDeleteBook,
   onOpenImport,
-  onOpenVoices,
   onOpenBookmarks,
   onNotice,
+  onUpdateBookCoverStyle,
 }: LibraryViewProps) {
   const [genreFilter, setGenreFilter] = useState<Genre>('All');
   const [layoutMode, setLayoutMode] = useState<LibraryLayoutMode>('shelf');
@@ -147,41 +150,39 @@ export function LibraryView({
   const [noteComposerOpen, setNoteComposerOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [shelfCapacity, setShelfCapacity] = useState<number>(5);
-  const [isFinderOpen, setIsFinderOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const finderInputRef = useRef<HTMLInputElement | null>(null);
+  const [offlineSummary, setOfflineSummary] = useState<OfflineVoiceSummary | null>(null);
+  const [deskBookDlProgress, setDeskBookDlProgress] = useState<{
+    bookId: string;
+    chapterNumber: number;
+    totalChapters: number;
+    completedClips: number;
+    totalClips: number;
+  } | null>(null);
+  const [deskBookDlError, setDeskBookDlError] = useState<string | null>(null);
+  const deskBookAbortRef = useRef<AbortController | null>(null);
   const bookcaseRef = useRef<HTMLDivElement | null>(null);
   const deskRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inEditable =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-
-      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable) {
-        e.preventDefault();
-        setIsFinderOpen(true);
-        requestAnimationFrame(() => finderInputRef.current?.focus());
-      } else if (e.key === 'Escape' && (isFinderOpen || searchQuery)) {
-        setSearchQuery('');
-        setIsFinderOpen(false);
-      }
+    let active = true;
+    const refresh = () => {
+      void getOfflineVoiceSummary().then((summary) => {
+        if (active) setOfflineSummary(summary);
+      });
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFinderOpen, searchQuery]);
+    refresh();
+    const unsub = subscribeFreeVoiceOffline(refresh);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
-  const handleGoToFullPlayer = () => {
-    const el = document.getElementById('music-library-section');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
+  useEffect(() => {
+    return () => {
+      deskBookAbortRef.current?.abort();
+    };
+  }, []);
 
   // Adapt books-per-shelf dynamically so every row sits squarely on a real plank
   useEffect(() => {
@@ -190,8 +191,7 @@ export function LibraryView({
     const updateCapacity = (width: number) => {
       if (width < 520) setShelfCapacity(2);
       else if (width < 760) setShelfCapacity(3);
-      else if (width < 1040) setShelfCapacity(4);
-      else setShelfCapacity(5);
+      else setShelfCapacity(4);
     };
     updateCapacity(el.clientWidth);
     const observer = new ResizeObserver((entries) => {
@@ -230,22 +230,14 @@ export function LibraryView({
   }, [activeBookId, activeChapterIndex, deskBook?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredBooks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return [...books]
       .sort(
         (a, b) =>
           (progressByBookId[b.id]?.lastPlayedAt ?? b.addedAt) -
           (progressByBookId[a.id]?.lastPlayedAt ?? a.addedAt)
       )
-      .filter((b) => {
-        if (genreFilter !== 'All' && b.genre !== genreFilter) return false;
-        if (q) {
-          const hay = `${b.title} ${b.author} ${b.genre} ${b.importFormat}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-  }, [books, genreFilter, progressByBookId, searchQuery]);
+      .filter((b) => genreFilter === 'All' || b.genre === genreFilter);
+  }, [books, genreFilter, progressByBookId]);
 
   const shelfRows = useMemo(() => {
     const rows: Audiobook[][] = [];
@@ -362,227 +354,7 @@ export function LibraryView({
       <ModernFireplaceRoom />
 
       {/* ====================================================================
-          0. PRECISION ACOUSTIC STUDIO HEADER
-         ==================================================================== */}
-      <section
-        id="library"
-        aria-label="Library studio header"
-        className="folio-card relative overflow-hidden rounded-2xl bg-[#f7f4ec] dark:bg-[#171b18]"
-      >
-        {/* Subtle engineered precision grid backdrop */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-[0.42] dark:opacity-[0.22]"
-          style={{
-            backgroundImage:
-              'radial-gradient(circle, rgba(26, 59, 43, 0.22) 1px, transparent 1px)',
-            backgroundSize: '18px 18px',
-          }}
-        />
-
-        <div className="relative z-10 flex flex-col gap-5 p-5 sm:px-7 sm:py-6 lg:flex-row lg:items-center lg:justify-between lg:gap-8">
-          {/* Left Wing: Title + Live Acoustic Spectrum + Tabular Telemetry */}
-          <div className="min-w-0 space-y-3">
-            <div className="flex flex-wrap items-center gap-4">
-              <h1 className="font-display text-3xl sm:text-[38px] font-semibold tracking-tight leading-none text-[#121614] dark:text-[#f2efe9]">
-                Your Library
-              </h1>
-
-              {/* Precision Harmonic Signal Array */}
-              <div
-                aria-hidden="true"
-                className="flex h-6 items-end gap-[3px] px-1"
-                title={isPlaying ? 'Audio active' : 'Audio idle'}
-              >
-                {[0.3, 0.58, 0.85, 0.48, 1, 0.72, 0.42, 0.88, 0.6, 0.35, 0.76, 0.46].map(
-                  (ratio, idx) => (
-                    <span
-                      key={idx}
-                      className={`w-[2.5px] rounded-full transition-colors ${
-                        isPlaying
-                          ? 'folio-wave-bar bg-[#1a3b2b] dark:bg-[#b8cfc0]'
-                          : 'bg-[#a8a193] opacity-75 dark:bg-[#3f4842]'
-                      }`}
-                      style={{
-                        height: `${Math.round(ratio * 22)}px`,
-                        animationDelay: isPlaying ? `${(idx % 6) * 115}ms` : undefined,
-                      }}
-                    />
-                  )
-                )}
-              </div>
-            </div>
-
-            {/* Calibrated Unboxed Telemetry Strip */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 tabular-nums">
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-base sm:text-lg font-bold tracking-tight text-[#121614] dark:text-[#f2efe9]">
-                  {books.length}
-                </span>
-                <span className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#9ca59e]">
-                  {books.length === 1 ? 'volume' : 'volumes'}
-                </span>
-              </div>
-
-              <span aria-hidden="true" className="h-4 w-px bg-[#c2bbb0] dark:bg-[#2f3631]" />
-
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-base sm:text-lg font-bold tracking-tight text-[#1a3b2b] dark:text-[#b8cfc0]">
-                  {minutesToday}m
-                </span>
-                <span className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#9ca59e]">
-                  today
-                </span>
-              </div>
-
-              <span aria-hidden="true" className="h-4 w-px bg-[#c2bbb0] dark:bg-[#2f3631]" />
-
-              <button
-                type="button"
-                onClick={onOpenBookmarks}
-                className="group inline-flex items-baseline gap-1.5 cursor-pointer rounded-md focus-visible:outline-none"
-                title="Open bookmarks & notes"
-              >
-                <span className="font-mono text-base sm:text-lg font-bold tracking-tight text-[#121614] group-hover:text-[#1a3b2b] dark:text-[#f2efe9] dark:group-hover:text-[#b8cfc0] transition-colors">
-                  {bookmarkCount}
-                </span>
-                <span className="text-xs sm:text-sm font-medium text-[#49524b] group-hover:text-[#121614] dark:text-[#9ca59e] dark:group-hover:text-[#eae7e0] group-hover:underline underline-offset-4 transition-colors">
-                  {bookmarkCount === 1 ? 'note' : 'notes'}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Right Wing: Engineered Hardware Dock */}
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 shrink-0">
-            {/* Shelf Quick-Find Trigger (/ shortcut) */}
-            {books.length > 0 && (
-              <button
-                type="button"
-                aria-expanded={isFinderOpen}
-                onClick={() => {
-                  if (isFinderOpen) {
-                    setSearchQuery('');
-                    setIsFinderOpen(false);
-                  } else {
-                    setIsFinderOpen(true);
-                    requestAnimationFrame(() => finderInputRef.current?.focus());
-                  }
-                }}
-                className={`folio-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
-                  isFinderOpen || searchQuery
-                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                    : 'border-[#b8b1a3] bg-[#fcfbf8] text-[#121614] hover:bg-[#efebe1] dark:border-[#353c37] dark:bg-[#1e2320] dark:text-[#eae7e0] dark:hover:bg-[#262d29]'
-                }`}
-              >
-                <Search className="h-[18px] w-[18px]" strokeWidth={2.4} />
-                <span>Find</span>
-                <kbd
-                  className={`hidden sm:inline-flex items-center justify-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-none font-semibold ${
-                    isFinderOpen || searchQuery
-                      ? 'border-current/30 opacity-85'
-                      : 'border-[#c7c0b2] bg-[#f1ede4] text-[#49524b] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#9ca59e]'
-                  }`}
-                >
-                  /
-                </kbd>
-              </button>
-            )}
-
-            {/* Narrator Engine Module */}
-            <button
-              type="button"
-              onClick={onOpenVoices}
-              aria-label={`Open Voice Studio, active voice ${activeVoiceLabel}`}
-              className="folio-btn inline-flex min-h-[46px] items-center gap-2.5 rounded-xl border-[#8fae9a] bg-[#e1ebe4] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#163626] hover:bg-[#d2e2d7] dark:border-[#34493c] dark:bg-[#1d2922] dark:text-[#b8cfc0] dark:hover:bg-[#25352b] cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <AudioWaveform className="h-5 w-5 shrink-0" strokeWidth={2.35} />
-              <span className="truncate max-w-[160px] sm:max-w-none">{activeVoiceLabel}</span>
-              <Sliders className="h-4 w-4 opacity-75 shrink-0" strokeWidth={2.35} />
-            </button>
-
-            {/* Sliding Hardware Theme Rocker */}
-            <div
-              role="group"
-              aria-label="Appearance theme"
-              className="relative inline-grid grid-cols-2 rounded-xl border border-[#b8b1a3] bg-[#eae5da] p-1 dark:border-[#353c37] dark:bg-[#111512] shrink-0"
-            >
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-[#1a3b2b] shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] dark:bg-[#b8cfc0] ${
-                  theme === 'dark' ? 'translate-x-full' : 'translate-x-0'
-                }`}
-              />
-              <button
-                type="button"
-                aria-pressed={theme === 'light'}
-                onClick={() => {
-                  if (theme !== 'light') onToggleTheme();
-                }}
-                className={`relative z-10 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  theme === 'light'
-                    ? 'text-[#fcfbf8]'
-                    : 'text-[#9ca59e] hover:text-[#eae7e0]'
-                }`}
-              >
-                <Sun className="h-[18px] w-[18px]" strokeWidth={2.4} />
-                <span>Light</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={theme === 'dark'}
-                onClick={() => {
-                  if (theme !== 'dark') onToggleTheme();
-                }}
-                className={`relative z-10 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  theme === 'dark'
-                    ? 'text-[#141f19]'
-                    : 'text-[#49524b] hover:text-[#121614]'
-                }`}
-              >
-                <Moon className="h-[18px] w-[18px]" strokeWidth={2.4} />
-                <span>Dark</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Expandable Live Shelf Filter Strip (Activated via Find button or '/' key) */}
-        {(isFinderOpen || searchQuery.length > 0) && (
-          <div className="relative z-10 flex items-center gap-3 border-t border-[#d8d2c5] bg-[#fcfbf8]/95 px-5 py-3 sm:px-7 dark:border-[#2c322e] dark:bg-[#121614]/95">
-            <Search
-              className="h-5 w-5 shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]"
-              strokeWidth={2.4}
-            />
-            <input
-              ref={finderInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter shelf by title, author, genre, or format..."
-              aria-label="Filter library shelf"
-              className="min-w-0 flex-1 bg-transparent text-sm sm:text-base font-medium text-[#121614] placeholder:text-[#6c746d] focus:outline-none dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
-            />
-            <span className="shrink-0 font-mono text-xs font-semibold text-[#49524b] dark:text-[#8d968f] tabular-nums">
-              {filteredBooks.length}/{books.length}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setIsFinderOpen(false);
-              }}
-              aria-label="Close shelf finder"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#c7c0b2] bg-[#f1ede4] text-[#49524b] hover:text-[#121614] dark:border-[#353c37] dark:bg-[#1e2320] dark:text-[#a4aba5] dark:hover:text-[#eae7e0] cursor-pointer"
-            >
-              <X className="h-[18px] w-[18px]" strokeWidth={2.4} />
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* ====================================================================
-          1. DEEP HONEY-PINE SKEUOMORPHIC WOODEN BOOKCASE (FRONT & CENTER)
+          1. UNIFIED WHITE-OAK BOOKCASE (FRONT & CENTER)
          ==================================================================== */}
       <section
         ref={bookcaseRef}
@@ -622,7 +394,7 @@ export function LibraryView({
             </div>
 
             {/* Center Label */}
-            <span className="hidden md:block font-display text-lg font-bold tracking-tight text-[#2d1805] dark:text-[#e8dfd2]">
+            <span className="hidden md:block font-display text-lg font-bold tracking-tight text-[#2b1b0e] dark:text-[#ebe3d5]">
               {genreFilter === 'All' ? 'Bookshelf' : genreFilter}
             </span>
 
@@ -631,7 +403,7 @@ export function LibraryView({
               <div
                 role="group"
                 aria-label="Library view mode"
-                className="inline-flex overflow-hidden rounded-lg border border-[#4c2b07]/60 dark:border-white/15"
+                className="inline-flex overflow-hidden rounded-lg border border-[#624222]/45 dark:border-[#1c130c]"
               >
                 <button
                   type="button"
@@ -649,7 +421,7 @@ export function LibraryView({
                   onClick={() => setLayoutMode('list')}
                   aria-label="List view"
                   title="List view"
-                  className="folio-wood-btn flex h-10 w-11 items-center justify-center border-0 border-l border-[#4c2b07]/45 dark:border-white/10 rounded-none cursor-pointer"
+                  className="folio-wood-btn flex h-10 w-11 items-center justify-center border-0 border-l border-[#624222]/38 dark:border-[#1c130c] rounded-none cursor-pointer"
                 >
                   <List className="h-[18px] w-[18px]" strokeWidth={2.4} />
                 </button>
@@ -677,277 +449,286 @@ export function LibraryView({
           <div className="folio-bookcase-stile-left" aria-hidden="true" />
 
           <div className="folio-bookcase-interior">
-            {/* Compact Music Player Extension Header (replaces Search Bookshelf) */}
-            <div className="folio-search-beam">
-              <BookshelfMusicBranch onGoToFullPlayer={handleGoToFullPlayer} />
+            {/* Flat wooden top shelf display with jars of flowers, stone Roman carvings, and centered round Music Medallion */}
+            <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
+              <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                <img
+                  src={shelfTopArt}
+                  alt="Warm wooden top shelf holding glass and stoneware jars of flowers beside carved stone Roman sculptures"
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(16, 11, 7, 0.36) 0%, rgba(28, 19, 12, 0.16) 55%, rgba(20, 14, 9, 0.34) 100%)',
+                  }}
+                />
+                {/* Straight embroidered Music Library strip positioned comfortably in the center oak wall clear of top wall and artifacts */}
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-start justify-center pt-6 sm:pt-9 lg:pt-12">
+                  <BookshelfMusicBranch
+                    variant="wall-round"
+                    onGoToFullPlayer={() => {
+                      window.dispatchEvent(new CustomEvent('folio:open-full-music-library'));
+                      const el = document.getElementById('music-library-section');
+                      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      el?.focus({ preventScroll: true });
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="folio-shelf-lip" aria-hidden="true" />
             </div>
 
             {books.length === 0 ? (
-              /* EMPTY LIBRARY — Real wooden shelves displaying three tactile import cards */
+              /* EMPTY LIBRARY — Exact replicated wooden shelf bays displaying three tactile import cards */
               <div>
-                <div className="folio-shelf-bay">
-                  <div className="folio-bay-wall-left" aria-hidden="true" />
-                  <div className="folio-bay-wall-right" aria-hidden="true" />
-                  <div className="folio-bay-top-shadow" aria-hidden="true" />
+                <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
+                  <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                    <img
+                      src={shelfEmptyBayArt}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(16, 11, 7, 0.36) 0%, rgba(28, 19, 12, 0.16) 55%, rgba(20, 14, 9, 0.34) 100%)',
+                      }}
+                    />
 
-                  <div className="folio-shelf-books-wrap">
-                    <div className="flex flex-wrap items-end justify-center gap-6 sm:gap-9">
+                    <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-6 text-center">
+                      <p className="font-display text-xl sm:text-2xl font-semibold text-[#2b1b0e] dark:text-[#ebe3d5]">
+                        Your Bookshelf is Ready
+                      </p>
+                      <p className="mt-1.5 max-w-md text-xs sm:text-sm font-medium text-[#442810]/85 dark:text-[#d5c7b3]/85">
+                        Import an EPUB, PDF, audio track, web article, or text to place your first volume on the shelf.
+                      </p>
                       <button
                         type="button"
                         onClick={() => onOpenImport('file')}
-                        className="group relative"
+                        className="folio-wood-btn mt-4 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold cursor-pointer shadow-md"
                       >
-                        <div className="folio-book-contact-shadow" aria-hidden="true" />
-                        <div className="folio-shelf-book flex aspect-[3/4] w-40 sm:w-48 flex-col justify-between bg-[#254636] p-4 sm:p-5 text-left text-[#f6f4ef] cursor-pointer">
-                          <div className="flex items-center justify-between text-[#b8cfc0]">
-                            <Upload className="h-6 w-6" strokeWidth={2.4} />
-                            <span className="text-xs font-semibold uppercase tracking-widest">
-                              File
-                            </span>
-                          </div>
-                          <div>
-                            <p className="font-display text-xl font-semibold leading-tight">
-                              Upload File
-                            </p>
-                            <p className="mt-1.5 text-xs sm:text-sm text-[#cfe0d5] leading-snug">
-                              EPUB, PDF, TXT, or audio
-                            </p>
-                          </div>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onOpenImport('text')}
-                        className="group relative"
-                      >
-                        <div className="folio-book-contact-shadow" aria-hidden="true" />
-                        <div className="folio-shelf-book flex aspect-[3/4] w-40 sm:w-48 flex-col justify-between bg-[#6d434b] p-4 sm:p-5 text-left text-[#f6f4ef] cursor-pointer">
-                          <div className="flex items-center justify-between text-[#eed6da]">
-                            <FileText className="h-6 w-6" strokeWidth={2.4} />
-                            <span className="text-xs font-semibold uppercase tracking-widest">
-                              Text
-                            </span>
-                          </div>
-                          <div>
-                            <p className="font-display text-xl font-semibold leading-tight">
-                              Paste Text
-                            </p>
-                            <p className="mt-1.5 text-xs sm:text-sm text-[#eed6da] leading-snug">
-                              Notes, drafts, or chapters
-                            </p>
-                          </div>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onOpenImport('link')}
-                        className="group relative"
-                      >
-                        <div className="folio-book-contact-shadow" aria-hidden="true" />
-                        <div className="folio-shelf-book flex aspect-[3/4] w-40 sm:w-48 flex-col justify-between bg-[#2e3531] p-4 sm:p-5 text-left text-[#f6f4ef] cursor-pointer">
-                          <div className="flex items-center justify-between text-[#c8d4cc]">
-                            <Link2 className="h-6 w-6" strokeWidth={2.4} />
-                            <span className="text-xs font-semibold uppercase tracking-widest">
-                              Web
-                            </span>
-                          </div>
-                          <div>
-                            <p className="font-display text-xl font-semibold leading-tight">
-                              Add Link
-                            </p>
-                            <p className="mt-1.5 text-xs sm:text-sm text-[#c8d4cc] leading-snug">
-                              Narrate any web article
-                            </p>
-                          </div>
-                        </div>
+                        <Plus className="h-4 w-4" strokeWidth={2.5} />
+                        <span>Add Your First Book</span>
                       </button>
                     </div>
                   </div>
-
-                  <div className="folio-shelf-unit">
-                    <div className="folio-shelf-deck" />
-                    <div className="folio-shelf-lip flex items-center justify-center px-3">
-                      <span className="truncate text-xs font-semibold tracking-wide text-[#2d1805] dark:text-[#d1c5b6]">
-                        Pick a volume above to place your first project on the shelf
-                      </span>
-                    </div>
+                  <div className="folio-shelf-lip flex items-center justify-center px-3">
+                    <span className="truncate text-xs font-semibold tracking-wide text-[#2b1b0e] dark:text-[#ebe3d5]">
+                      Empty oak bookcase · Ready for your reading collection
+                    </span>
                   </div>
                 </div>
 
-                <div className="folio-shelf-bay">
-                  <div className="folio-bay-wall-left" aria-hidden="true" />
-                  <div className="folio-bay-wall-right" aria-hidden="true" />
-                  <div className="folio-bay-top-shadow" aria-hidden="true" />
-                  <div className="h-20 sm:h-28" aria-hidden="true" />
-                  <div className="folio-shelf-unit">
-                    <div className="folio-shelf-deck" />
-                    <div className="folio-shelf-lip" />
+                <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
+                  <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                    <img
+                      src={shelfEmptyBayArt}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(16, 11, 7, 0.36) 0%, rgba(28, 19, 12, 0.16) 55%, rgba(20, 14, 9, 0.34) 100%)',
+                      }}
+                    />
                   </div>
+                  <div className="folio-shelf-lip" aria-hidden="true" />
                 </div>
               </div>
             ) : filteredBooks.length === 0 ? (
               /* NO MATCHING FILTER */
-              <div className="folio-shelf-bay">
-                <div className="folio-bay-wall-left" aria-hidden="true" />
-                <div className="folio-bay-wall-right" aria-hidden="true" />
-                <div className="folio-bay-top-shadow" aria-hidden="true" />
-                <div className="relative z-10 py-14 px-8 text-center">
-                  <p className="font-display text-2xl font-semibold text-[#2d1805] dark:text-[#eae4da]">
-                    No matching items on this shelf
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGenreFilter('All');
-                      setSearchQuery('');
+              <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
+                <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                  <img
+                    src={shelfEmptyBayArt}
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, rgba(16, 11, 7, 0.36) 0%, rgba(28, 19, 12, 0.16) 55%, rgba(20, 14, 9, 0.34) 100%)',
                     }}
-                    className="folio-wood-btn mt-4 rounded-xl px-5 py-2.5 text-sm font-semibold cursor-pointer"
-                  >
-                    Reset Filters
-                  </button>
+                  />
+                  <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-8 text-center">
+                    <p className="font-display text-2xl font-semibold text-[#2b1b0e] dark:text-[#ebe3d5]">
+                      No matching items on this shelf
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGenreFilter('All');
+                      }}
+                      className="folio-wood-btn mt-4 rounded-xl px-5 py-2.5 text-sm font-semibold cursor-pointer"
+                    >
+                      Reset Filters
+                    </button>
+                  </div>
                 </div>
-                <div className="folio-shelf-unit">
-                  <div className="folio-shelf-deck" />
-                  <div className="folio-shelf-lip" />
-                </div>
+                <div className="folio-shelf-lip" aria-hidden="true" />
               </div>
             ) : layoutMode === 'shelf' ? (
               /* ================================================================
-                 SHELF VIEW — Real Deep Recessed Honey-Pine Bays
+                 SHELF VIEW — Exact Replicated Photographic Oak Bays Top to Bottom
                  ================================================================ */
               <div>
                 {shelfRows.map((row, rowIdx) => (
-                  <div key={`shelf-${rowIdx}`} className="folio-shelf-bay">
-                    <div className="folio-bay-wall-left" aria-hidden="true" />
-                    <div className="folio-bay-wall-right" aria-hidden="true" />
-                    <div className="folio-bay-top-shadow" aria-hidden="true" />
-
-                    <div className="folio-shelf-books-wrap">
+                  <div
+                    key={`shelf-${rowIdx}`}
+                    className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]"
+                  >
+                    <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                      <img
+                        src={shelfEmptyBayArt}
+                        alt=""
+                        aria-hidden="true"
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                      />
                       <div
-                        className="grid items-end justify-items-center gap-5 sm:gap-7"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
                         style={{
-                          gridTemplateColumns: `repeat(${shelfCapacity}, minmax(0, 1fr))`,
+                          background:
+                            'linear-gradient(180deg, rgba(16, 11, 7, 0.36) 0%, rgba(28, 19, 12, 0.16) 55%, rgba(20, 14, 9, 0.34) 100%)',
                         }}
-                      >
-                        {row.length === 0 ? (
-                          <div className="col-span-full h-32 sm:h-40" aria-hidden="true" />
-                        ) : (
-                          row.map((book) => {
-                            const prog = progressByBookId[book.id];
-                            const pct = prog ? Math.round(prog.completionRatio * 100) : 0;
-                            const isThisPlaying = activeBookId === book.id && isPlaying;
-                            const isNoteOrLink =
-                              book.importFormat === 'text' || book.importFormat === 'link';
-                            const useNaturalBookSize =
-                              !isNoteOrLink && Boolean(book.coverUrl?.trim());
+                      />
 
-                            return (
-                              <div key={book.id} className="group relative flex flex-col items-center max-w-full">
-                                <div className="relative inline-block max-w-full">
-                                  <div className="folio-book-contact-shadow" aria-hidden="true" />
-                                  <div className="folio-shelf-book">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        isEditMode
-                                          ? undefined
-                                          : handleSelectBookForDesk(book, true)
-                                      }
-                                      aria-label={`Open ${book.title} below shelf`}
-                                      className="relative block max-w-full cursor-pointer text-left focus-visible:outline-none"
-                                    >
-                                      {useNaturalBookSize ? (
-                                        <CoverArt
-                                          book={book}
-                                          showTitleOnFallback={false}
-                                          naturalSize={true}
-                                          naturalMaxHeightClass="max-h-[235px] sm:max-h-[285px]"
-                                          aspectClass="aspect-[2/3]"
-                                          disableZoom={true}
-                                          className="block max-w-full"
-                                        />
-                                      ) : (
-                                        <CoverArt
-                                          book={book}
-                                          showTitleOnFallback={false}
-                                          aspectClass="aspect-[2/3]"
-                                          disableZoom={true}
-                                          className="w-[148px] sm:w-[176px] max-w-full"
-                                        />
-                                      )}
+                      <div className="relative z-10 flex h-full w-full flex-col justify-end px-[24px] pb-[15px] sm:px-[54px] sm:pb-[21px] lg:px-[62px] lg:pb-[25px]">
+                        <div
+                          className="grid items-end justify-items-center gap-3.5 sm:gap-5 lg:gap-6"
+                          style={{
+                            gridTemplateColumns: `repeat(${shelfCapacity}, minmax(0, 1fr))`,
+                          }}
+                        >
+                          {row.length === 0 ? (
+                            <div className="col-span-full h-1" aria-hidden="true" />
+                          ) : (
+                            row.map((book) => {
+                              const prog = progressByBookId[book.id];
+                              const pct = prog ? Math.round(prog.completionRatio * 100) : 0;
+                              const isThisPlaying = activeBookId === book.id && isPlaying;
+                              const hasOriginalCover = Boolean(book.coverUrl?.trim());
 
-                                      {/* Bookmark ribbon for in-progress / currently playing book */}
-                                      {(pct > 0 || isThisPlaying) && !isEditMode && (
-                                        <span
-                                          aria-hidden="true"
-                                          className="absolute top-0 right-2.5 h-5 w-2.5 bg-[#1a3b2b] shadow-sm"
-                                          style={{
-                                            clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 74%, 0 100%)',
-                                          }}
-                                        />
-                                      )}
-
-                                      {/* Subtle bottom progress bar inset on the cover */}
-                                      {pct > 0 && !isEditMode && (
-                                        <div className="absolute inset-x-0 bottom-0 h-1 bg-black/45">
-                                          <div
-                                            className="h-full bg-[#dce8df]"
-                                            style={{ width: `${pct}%` }}
+                              return (
+                                <div key={book.id} className="group relative flex w-full flex-col items-center max-w-full">
+                                  <div className="relative flex w-full justify-center max-w-full">
+                                    <div className="folio-book-contact-shadow" aria-hidden="true" />
+                                    <div className="folio-shelf-book max-w-full">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          isEditMode
+                                            ? undefined
+                                            : handleSelectBookForDesk(book, true)
+                                        }
+                                        aria-label={`Open ${book.title} below shelf`}
+                                        className="relative block max-w-full cursor-pointer text-left focus-visible:outline-none"
+                                      >
+                                        {hasOriginalCover ? (
+                                          <CoverArt
+                                            book={book}
+                                            showTitleOnFallback={false}
+                                            naturalSize={true}
+                                            naturalMaxHeightClass="max-h-[184px] sm:max-h-[240px] lg:max-h-[292px]"
+                                            aspectClass="aspect-[2/3]"
+                                            disableZoom={true}
+                                            className="block max-w-full"
                                           />
+                                        ) : (
+                                          <CoverArt
+                                            book={book}
+                                            showTitleOnFallback={false}
+                                            aspectClass="aspect-[2/3]"
+                                            objectFit="cover"
+                                            className="w-[122px] sm:w-[152px] lg:w-[178px] max-w-full"
+                                          />
+                                        )}
+
+                                        {/* Bookmark ribbon for in-progress / currently playing book */}
+                                        {(pct > 0 || isThisPlaying) && !isEditMode && (
+                                          <span
+                                            aria-hidden="true"
+                                            className="absolute top-0 right-2.5 h-5 w-2.5 bg-[#1a3b2b] shadow-sm"
+                                            style={{
+                                              clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 74%, 0 100%)',
+                                            }}
+                                          />
+                                        )}
+
+                                        {/* Subtle bottom progress bar inset on the cover */}
+                                        {pct > 0 && !isEditMode && (
+                                          <div className="absolute inset-x-0 bottom-0 h-1 bg-black/45">
+                                            <div
+                                              className="h-full bg-[#dce8df]"
+                                              style={{ width: `${pct}%` }}
+                                            />
+                                          </div>
+                                        )}
+                                      </button>
+
+                                      {/* Edit / Delete Mode Overlay */}
+                                      {isEditMode && (
+                                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/52 p-2.5 backdrop-blur-[1px]">
+                                          {confirmDeleteId === book.id ? (
+                                            <div className="flex flex-col gap-2 w-full">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  onDeleteBook(book.id);
+                                                  setConfirmDeleteId(null);
+                                                }}
+                                                className="w-full rounded-lg bg-[#9b3a3a] px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+                                              >
+                                                Delete
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmDeleteId(null)}
+                                                className="w-full rounded-lg bg-[#fcfbf8]/95 px-3 py-1.5 text-xs font-semibold text-[#121614] cursor-pointer"
+                                              >
+                                                Cancel
+                                              </button>
+                                            </div>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmDeleteId(book.id)}
+                                              aria-label={`Remove ${book.title}`}
+                                              className="flex h-12 w-12 items-center justify-center rounded-full bg-[#9b3a3a] text-white shadow-md hover:bg-[#b54444] cursor-pointer"
+                                            >
+                                              <Trash2 className="h-6 w-6" strokeWidth={2.4} />
+                                            </button>
+                                          )}
                                         </div>
                                       )}
-                                    </button>
-
-                                    {/* Edit / Delete Mode Overlay */}
-                                    {isEditMode && (
-                                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/52 p-2.5 backdrop-blur-[1px]">
-                                        {confirmDeleteId === book.id ? (
-                                          <div className="flex flex-col gap-2 w-full">
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                onDeleteBook(book.id);
-                                                setConfirmDeleteId(null);
-                                              }}
-                                              className="w-full rounded-lg bg-[#9b3a3a] px-3 py-2 text-xs font-semibold text-white cursor-pointer"
-                                            >
-                                              Delete
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => setConfirmDeleteId(null)}
-                                              className="w-full rounded-lg bg-[#fcfbf8]/95 px-3 py-1.5 text-xs font-semibold text-[#121614] cursor-pointer"
-                                            >
-                                              Cancel
-                                            </button>
-                                          </div>
-                                        ) : (
-                                          <button
-                                            type="button"
-                                            onClick={() => setConfirmDeleteId(book.id)}
-                                            aria-label={`Remove ${book.title}`}
-                                            className="flex h-12 w-12 items-center justify-center rounded-full bg-[#9b3a3a] text-white shadow-md hover:bg-[#b54444] cursor-pointer"
-                                          >
-                                            <Trash2 className="h-6 w-6" strokeWidth={2.4} />
-                                          </button>
-                                        )}
-                                      </div>
-                                    )}
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                            );
-                          })
-                        )}
+                              );
+                            })
+                          )}
+                        </div>
                       </div>
                     </div>
-
-                    <div className="folio-shelf-unit">
-                      <div className="folio-shelf-deck" />
-                      <div className="folio-shelf-lip" />
-                    </div>
+                    <div className="folio-shelf-lip" aria-hidden="true" />
                   </div>
                 ))}
               </div>
@@ -1118,8 +899,8 @@ export function LibraryView({
                   <CoverArt
                     book={deskBook}
                     showTitleOnFallback={false}
-                    objectFit="contain"
-                    aspectClass=""
+                    objectFit={deskBook.coverUrl?.trim() ? 'contain' : 'cover'}
+                    aspectClass={deskBook.coverUrl?.trim() ? '' : 'aspect-[2/3]'}
                     disableZoom={true}
                     className="w-full rounded-xl border border-[#c7c0b2] dark:border-[#313833] shadow-sm"
                   />
@@ -1163,6 +944,43 @@ export function LibraryView({
                       {deskIsActive &&
                         ` · Position ${formatDuration(activeCurrentTime)}`}
                     </p>
+                  </div>
+
+                  {/* Fallback Cover Style Selector */}
+                  <div className="pt-1">
+                    <div className="flex items-center justify-between text-xs font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
+                      <span>Cover Style</span>
+                      <span className="text-[11px] font-medium text-[#49524b] dark:text-[#a4aba5]">
+                        {ABSTRACT_COVERS.find((c) => c.id === deskBook.abstractCoverId)?.label || 'Botanical Noir'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2 overflow-x-auto pb-1">
+                      {ABSTRACT_COVERS.map((cover) => {
+                        const isCurrent =
+                          (deskBook.abstractCoverId || 'botanical-noir') === cover.id &&
+                          !deskBook.coverUrl;
+                        return (
+                          <button
+                            key={cover.id}
+                            type="button"
+                            title={`Use ${cover.label} cover`}
+                            aria-label={`Use ${cover.label} cover`}
+                            onClick={() => onUpdateBookCoverStyle?.(deskBook.id, cover.id)}
+                            className={`relative h-10 w-8 shrink-0 overflow-hidden rounded-md border border-[#b0a99b] dark:border-[#353c37] cursor-pointer transition-transform ${
+                              isCurrent
+                                ? 'scale-105 ring-2 ring-[#1a3b2b] dark:ring-[#b8cfc0]'
+                                : 'opacity-70 hover:opacity-100'
+                            }`}
+                          >
+                            <img
+                              src={cover.src}
+                              alt={cover.label}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1368,76 +1186,244 @@ export function LibraryView({
                   />
                 )}
                 {deskTab === 'chapters' && (
-                  <div className="divide-y divide-[#e4dfd3] dark:divide-[#262c28]">
-                    {deskBook.chapters.length === 0 ? (
-                      <p className="py-8 text-center text-sm text-[#4f5851] dark:text-[#9ca59e]">
-                        Audio file ready for playback.
-                      </p>
-                    ) : (
-                      deskBook.chapters.map((ch, idx) => {
-                        const info = formatChapterDisplay(
-                          ch.number ?? idx + 1,
-                          ch.title,
-                          deskBook.chapters.length
+                  <div className="space-y-2">
+                    {deskBook.sourceType === 'tts' &&
+                      voiceConfig?.voiceEngine === 'browser' &&
+                      deskBook.chapters.length > 0 && (() => {
+                        const freeVoiceId = voiceConfig.voiceProfileId || 'clara-us';
+                        const freePitch = voiceConfig.voicePitch ?? 1;
+                        const bookStats = getBookOfflineStats(
+                          offlineSummary,
+                          deskBook.id,
+                          deskBook.chapters,
+                          freeVoiceId,
+                          freePitch
                         );
-                        const isCurChapter =
-                          deskIsActive && activeChapterIndex === idx;
+                        const isDownloadingThisBook =
+                          deskBookDlProgress?.bookId === deskBook.id;
+                        const pctDl =
+                          isDownloadingThisBook && deskBookDlProgress.totalClips > 0
+                            ? Math.round(
+                                (deskBookDlProgress.completedClips /
+                                  deskBookDlProgress.totalClips) *
+                                  100
+                              )
+                            : 0;
+
+                        const handleStartDeskBookDownload = async () => {
+                          setDeskBookDlError(null);
+                          deskBookAbortRef.current?.abort();
+                          const controller = new AbortController();
+                          deskBookAbortRef.current = controller;
+                          setDeskBookDlProgress({
+                            bookId: deskBook.id,
+                            chapterNumber: 1,
+                            totalChapters: deskBook.chapters.length,
+                            completedClips: 0,
+                            totalClips: 1,
+                          });
+                          try {
+                            const res = await downloadBookWithFreeVoice({
+                              bookId: deskBook.id,
+                              chapters: deskBook.chapters,
+                              voiceId: freeVoiceId,
+                              pitch: freePitch,
+                              signal: controller.signal,
+                              onProgress: (info) => {
+                                setDeskBookDlProgress({
+                                  bookId: deskBook.id,
+                                  chapterNumber: info.chapterNumber,
+                                  totalChapters: info.totalChapters,
+                                  completedClips: info.completedClips,
+                                  totalClips: info.totalClips,
+                                });
+                              },
+                            });
+                            onNotice?.(
+                              `Full book saved offline (${formatVoiceBytes(res.totalBytes)}) — 0 data to replay.`
+                            );
+                          } catch (err) {
+                            if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                              setDeskBookDlError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Could not download this book right now.'
+                              );
+                            }
+                          } finally {
+                            if (deskBookAbortRef.current === controller) {
+                              deskBookAbortRef.current = null;
+                              setDeskBookDlProgress(null);
+                            }
+                          }
+                        };
 
                         return (
-                          <div
-                            key={ch.id}
-                            className="flex items-center justify-between gap-3 py-2.5"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPreviewChapterIdx(idx);
-                                onPlayChapterInline(deskBook, idx);
-                              }}
-                              className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer group"
-                            >
-                              <span
-                                className={`text-xs sm:text-sm font-semibold tabular-nums shrink-0 ${
-                                  isCurChapter
-                                    ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
-                                    : 'text-[#6c746d] dark:text-[#8d968f]'
-                                }`}
-                              >
-                                {String(ch.number ?? idx + 1).padStart(2, '0')}.
+                          <div className="mb-1 rounded-xl border border-[#d7d1c3] bg-[#f4f0e6] px-3 py-2.5 dark:border-[#2c322e] dark:bg-[#141715] space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#353d37] dark:text-[#b4bbb5] tabular-nums">
+                                <HardDrive
+                                  className={`h-3.5 w-3.5 shrink-0 ${
+                                    bookStats.isFullBookSaved
+                                      ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                                      : 'text-[#59635b] dark:text-[#8d968f]'
+                                  }`}
+                                  strokeWidth={2.2}
+                                />
+                                {isDownloadingThisBook
+                                  ? `Saving ch ${deskBookDlProgress.chapterNumber}/${deskBookDlProgress.totalChapters} · ${deskBookDlProgress.completedClips}/${deskBookDlProgress.totalClips} clips (${pctDl}%)`
+                                  : bookStats.isFullBookSaved
+                                  ? `Full book offline (${formatVoiceBytes(bookStats.totalBytes)})`
+                                  : bookStats.savedCount > 0
+                                  ? `${bookStats.savedCount}/${bookStats.totalCount} ch offline · ${formatVoiceBytes(bookStats.totalBytes)}`
+                                  : `Save full book (${bookStats.totalCount} ch) offline`}
                               </span>
-                              <span
-                                className={`truncate text-sm sm:text-base group-hover:underline underline-offset-2 ${
-                                  isCurChapter
-                                    ? 'font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]'
-                                    : 'font-medium text-[#121614] dark:text-[#eae7e0]'
-                                }`}
-                              >
-                                {info.cleanTitle}
-                              </span>
-                            </button>
 
-                            <div className="flex items-center gap-3 shrink-0">
-                              {ch.durationSeconds > 0 && (
-                                <span className="text-xs sm:text-sm font-medium text-[#6c746d] dark:text-[#8d968f] tabular-nums">
-                                  {formatDuration(ch.durationSeconds)}
-                                </span>
+                              {isDownloadingThisBook ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    deskBookAbortRef.current?.abort();
+                                    deskBookAbortRef.current = null;
+                                    setDeskBookDlProgress(null);
+                                  }}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#c8a5ad] bg-[#f4e8eb] px-2.5 py-1 text-xs font-semibold text-[#5d2833] cursor-pointer whitespace-nowrap"
+                                >
+                                  <X className="h-3.5 w-3.5" strokeWidth={2.4} />
+                                  Cancel
+                                </button>
+                              ) : bookStats.isFullBookSaved ? (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await deleteOfflineBook(deskBook.id, freeVoiceId, freePitch);
+                                    onNotice?.('Removed offline book audio from this device.');
+                                  }}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#b8b1a3] bg-[#fcfbf8] px-2.5 py-1 text-xs font-semibold text-[#5d2833] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#d4aeb4] cursor-pointer whitespace-nowrap"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
+                                  Remove Book
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleStartDeskBookDownload()}
+                                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3 py-1 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                                >
+                                  <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
+                                  {bookStats.savedCount > 0 ? 'Download Rest' : 'Download Book'}
+                                </button>
                               )}
+                            </div>
+
+                            {isDownloadingThisBook && (
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
+                                <div
+                                  className="h-full rounded-full bg-[#1a3b2b] transition-all duration-200 dark:bg-[#b8cfc0]"
+                                  style={{ width: `${pctDl}%` }}
+                                />
+                              </div>
+                            )}
+
+                            {deskBookDlError && (
+                              <p role="alert" className="text-xs font-medium text-[#8c2727] dark:text-[#e4aaaa]">
+                                {deskBookDlError}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                    <div className="divide-y divide-[#e4dfd3] dark:divide-[#262c28]">
+                      {deskBook.chapters.length === 0 ? (
+                        <p className="py-8 text-center text-sm text-[#4f5851] dark:text-[#9ca59e]">
+                          Audio file ready for playback.
+                        </p>
+                      ) : (
+                        deskBook.chapters.map((ch, idx) => {
+                          const info = formatChapterDisplay(
+                            ch.number ?? idx + 1,
+                            ch.title,
+                            deskBook.chapters.length
+                          );
+                          const isCurChapter =
+                            deskIsActive && activeChapterIndex === idx;
+                          const isChOffline =
+                            deskBook.sourceType === 'tts' &&
+                            voiceConfig?.voiceEngine === 'browser' &&
+                            Boolean(
+                              offlineSummary?.chaptersById.has(
+                                buildOfflineChapterId(
+                                  deskBook.id,
+                                  idx,
+                                  voiceConfig.voiceProfileId || 'clara-us',
+                                  voiceConfig.voicePitch ?? 1
+                                )
+                              )
+                            );
+
+                          return (
+                            <div
+                              key={ch.id}
+                              className="flex items-center justify-between gap-3 py-2.5"
+                            >
                               <button
                                 type="button"
                                 onClick={() => {
                                   setPreviewChapterIdx(idx);
-                                  setDeskTab('preview');
+                                  onPlayChapterInline(deskBook, idx);
                                 }}
-                                aria-label={`Preview ${info.cleanTitle}`}
-                                className="text-xs sm:text-sm font-semibold text-[#49524b] hover:text-[#1a3b2b] dark:text-[#9ca59e] dark:hover:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                                className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer group"
                               >
-                                Read
+                                <span
+                                  className={`text-xs sm:text-sm font-semibold tabular-nums shrink-0 ${
+                                    isCurChapter
+                                      ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                                      : 'text-[#6c746d] dark:text-[#8d968f]'
+                                  }`}
+                                >
+                                  {String(ch.number ?? idx + 1).padStart(2, '0')}.
+                                </span>
+                                <span
+                                  className={`truncate text-sm sm:text-base group-hover:underline underline-offset-2 ${
+                                    isCurChapter
+                                      ? 'font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]'
+                                      : 'font-medium text-[#121614] dark:text-[#eae7e0]'
+                                  }`}
+                                >
+                                  {info.cleanTitle}
+                                </span>
                               </button>
+
+                              <div className="flex items-center gap-3 shrink-0">
+                                {isChOffline && (
+                                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
+                                    <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                                    Offline
+                                  </span>
+                                )}
+                                {ch.durationSeconds > 0 && (
+                                  <span className="text-xs sm:text-sm font-medium text-[#6c746d] dark:text-[#8d968f] tabular-nums">
+                                    {formatDuration(ch.durationSeconds)}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPreviewChapterIdx(idx);
+                                    setDeskTab('preview');
+                                  }}
+                                  aria-label={`Preview ${info.cleanTitle}`}
+                                  className="text-xs sm:text-sm font-semibold text-[#49524b] hover:text-[#1a3b2b] dark:text-[#9ca59e] dark:hover:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                                >
+                                  Read
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })
-                    )}
+                          );
+                        })
+                      )}
+                    </div>
                   </div>
                 )}
 

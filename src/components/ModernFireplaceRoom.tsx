@@ -4,15 +4,38 @@ export function ModernFireplaceRoom() {
       aria-label="Modern Fireplace Living Room"
       className="relative mb-6 overflow-hidden rounded-2xl border border-[#b8b1a3] bg-[#0d0d0d] shadow-sm dark:border-[#2c322e]"
     >
-      <div
-        className="relative w-full aspect-[16/9] max-h-[620px] bg-cover bg-center overflow-hidden"
-        style={{
-          backgroundImage: "url('/assets/aistudio/IMG_6258_40a1f191.png')",
-        }}
-      >
+      <div className="relative w-full aspect-[16/9] max-h-[620px] overflow-hidden bg-[#12100e]">
+        {/* Room photograph: crisp daylight in Light Mode, deeply dimmed twilight in Dark Mode */}
+        <div
+          className="absolute inset-0 bg-cover bg-center transition-[filter] duration-300 dark:brightness-[0.36] dark:contrast-[1.16] dark:saturate-[0.82]"
+          style={{
+            backgroundImage: "url('/assets/aistudio/IMG_6258_40a1f191.png')",
+          }}
+        />
+
+        {/* Evening shadow & window-cooling vignette in Dark Mode */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+          style={{
+            background:
+              'radial-gradient(ellipse 52% 48% at 49.3% 62%, rgba(255, 138, 42, 0.14) 0%, rgba(180, 74, 18, 0.06) 36%, rgba(10, 12, 15, 0.56) 72%, rgba(6, 8, 10, 0.78) 100%)',
+          }}
+        />
+
+        {/* Warm amber firelight spill across the hearth & center living room in Dark Mode */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-0 mix-blend-screen transition-opacity duration-300 dark:opacity-100"
+          style={{
+            background:
+              'radial-gradient(ellipse 36% 24% at 49.3% 69%, rgba(255, 132, 36, 0.24) 0%, rgba(255, 92, 16, 0.09) 55%, transparent 100%)',
+          }}
+        />
+
         {/* THE FIREPLACE EFFECT: Positioned right over the fireplace hearth in the image */}
         <div
-          className="absolute pointer-events-none mix-blend-screen opacity-85 overflow-hidden"
+          className="absolute pointer-events-none mix-blend-screen opacity-85 dark:opacity-100 overflow-hidden"
           style={{
             left: '49.3%',
             top: '57.5%',

@@ -3,6 +3,8 @@ import {
   AlertCircle,
   AudioWaveform,
   Check,
+  Download,
+  HardDrive,
   Loader2,
   Music,
   Play,
@@ -11,8 +13,10 @@ import {
   Sliders,
   Sparkles,
   Square,
+  Trash2,
   Volume2,
   VolumeX,
+  WifiOff,
 } from 'lucide-react';
 import {
   ALL_ACCENTS,
@@ -26,6 +30,22 @@ import {
   ambientEngine,
   type AmbientPlaybackState,
 } from '../services/ambientAudio';
+import {
+  buildFreeVoiceClipKey,
+  clearAllOfflineVoiceData,
+  deleteOfflineVoiceClip,
+  downloadFreeVoiceSample,
+  formatVoiceBytes,
+  getOfflineVoiceClip,
+  getOfflineVoiceSummary,
+  getWarmOfflineVoiceClipSync,
+  isFreeVoiceOfflineOnly,
+  normalizeFreePitch,
+  setFreeVoiceOfflineOnly,
+  subscribeFreeVoiceOffline,
+  warmOfflineVoiceClips,
+  type OfflineVoiceSummary,
+} from '../services/freeVoiceOfflineStore';
 import type {
   AmbientSound,
   AudioEqSettings,
@@ -132,9 +152,43 @@ export function VoiceAudioStudioView({
   const [ambientState, setAmbientState] = useState<AmbientPlaybackState>(() =>
     ambientEngine.getState()
   );
+  const [offlineSummary, setOfflineSummary] = useState<OfflineVoiceSummary | null>(null);
+  const [downloadingVoiceIds, setDownloadingVoiceIds] = useState<Record<string, boolean>>({});
+  const [batchSaveProgress, setBatchSaveProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const [confirmClearOffline, setConfirmClearOffline] = useState(false);
+  const [offlineStatusNotice, setOfflineStatusNotice] = useState<string | null>(null);
+  const batchSaveAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return ambientEngine.subscribe(setAmbientState);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void getOfflineVoiceSummary().then((summary) => {
+        if (!active) return;
+        setOfflineSummary(summary);
+        if (summary.sampleKeys.size > 0) {
+          void warmOfflineVoiceClips(Array.from(summary.sampleKeys));
+        }
+      });
+    };
+    refresh();
+    const unsub = subscribeFreeVoiceOffline(refresh);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      batchSaveAbortRef.current?.abort();
+    };
   }, []);
 
   const previewUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -162,19 +216,18 @@ export function VoiceAudioStudioView({
         el.onerror = null;
         el.onplaying = null;
         el.pause();
-        el.removeAttribute('src');
-        el.load();
       } catch {
         // Ignore
       }
     }
     if (previewBlobUrlRef.current) {
+      const staleUrl = previewBlobUrlRef.current;
+      previewBlobUrlRef.current = null;
       try {
-        URL.revokeObjectURL(previewBlobUrlRef.current);
+        URL.revokeObjectURL(staleUrl);
       } catch {
         // Ignore
       }
-      previewBlobUrlRef.current = null;
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -200,8 +253,118 @@ export function VoiceAudioStudioView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const getSampleTextForProfile = (profile: VoiceProfile) =>
+    (sampleText.trim() || `Hello, I am ${profile.name}.`).slice(0, 320);
+
+  const getSampleKeyForProfile = (profile: VoiceProfile, useCurrentTuning = false) =>
+    buildFreeVoiceClipKey(
+      profile.id,
+      normalizeFreePitch(useCurrentTuning ? preferences.voicePitch : profile.defaultPitch),
+      getSampleTextForProfile(profile)
+    );
+
+  const handleDownloadSample = async (profile: VoiceProfile) => {
+    setPreviewError(null);
+    setOfflineStatusNotice(null);
+    const key = getSampleKeyForProfile(profile, false);
+    const isAlreadySaved = Boolean(offlineSummary?.sampleKeys.has(key));
+    if (isAlreadySaved) {
+      await deleteOfflineVoiceClip(key);
+      setOfflineStatusNotice(`Removed offline sample for ${profile.name}.`);
+      return;
+    }
+
+    setDownloadingVoiceIds((prev) => ({ ...prev, [profile.id]: true }));
+    try {
+      const { blob, fromOffline } = await downloadFreeVoiceSample(
+        profile,
+        getSampleTextForProfile(profile),
+        profile.defaultPitch
+      );
+      setOfflineStatusNotice(
+        fromOffline
+          ? `${profile.name} is already saved offline (${formatVoiceBytes(blob.size)}).`
+          : `Saved ${profile.name} offline (${formatVoiceBytes(blob.size)}) — 0 data to replay.`
+      );
+    } catch (err) {
+      setPreviewError(
+        err instanceof Error ? err.message : `Could not download ${profile.name} sample.`
+      );
+    } finally {
+      setDownloadingVoiceIds((prev) => {
+        const next = { ...prev };
+        delete next[profile.id];
+        return next;
+      });
+    }
+  };
+
+  const handleSaveAllSamples = async () => {
+    if (batchSaveProgress) {
+      batchSaveAbortRef.current?.abort();
+      batchSaveAbortRef.current = null;
+      setBatchSaveProgress(null);
+      return;
+    }
+    setPreviewError(null);
+    setOfflineStatusNotice(null);
+    const controller = new AbortController();
+    batchSaveAbortRef.current = controller;
+    const total = VOICE_PROFILES.length;
+    let savedBytes = 0;
+    setBatchSaveProgress({ completed: 0, total });
+
+    try {
+      for (let i = 0; i < total; i++) {
+        if (controller.signal.aborted) break;
+        const profile = VOICE_PROFILES[i];
+        setDownloadingVoiceIds((prev) => ({ ...prev, [profile.id]: true }));
+        try {
+          const { blob } = await downloadFreeVoiceSample(
+            profile,
+            getSampleTextForProfile(profile),
+            profile.defaultPitch,
+            controller.signal
+          );
+          savedBytes += blob.size;
+        } finally {
+          setDownloadingVoiceIds((prev) => {
+            const next = { ...prev };
+            delete next[profile.id];
+            return next;
+          });
+        }
+        setBatchSaveProgress({ completed: i + 1, total });
+      }
+      if (!controller.signal.aborted) {
+        setOfflineStatusNotice(
+          `All ${total} free voice samples saved offline (${formatVoiceBytes(savedBytes)}) — 0 data to replay.`
+        );
+      }
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setPreviewError(
+          err instanceof Error ? err.message : 'Could not save all voice samples right now.'
+        );
+      }
+    } finally {
+      if (batchSaveAbortRef.current === controller) {
+        batchSaveAbortRef.current = null;
+        setBatchSaveProgress(null);
+      }
+    }
+  };
+
+  const handleClearAllOffline = async () => {
+    setPreviewError(null);
+    await clearAllOfflineVoiceData();
+    setConfirmClearOffline(false);
+    setOfflineStatusNotice('Cleared all downloaded free voice samples and offline chapters.');
+  };
+
   const previewBrowserVoice = async (profile: VoiceProfile, useCurrentTuning = false) => {
     setPreviewError(null);
+    setOfflineStatusNotice(null);
     if (previewingId === profile.id || previewLoadingId === profile.id) {
       stopPreview();
       return;
@@ -211,8 +374,11 @@ export function VoiceAudioStudioView({
     stopPreview();
     const myToken = previewTokenRef.current;
 
-    const text = (sampleText.trim() || `Hello, I am ${profile.name}.`).slice(0, 320);
-    const targetPitch = useCurrentTuning ? preferences.voicePitch : profile.defaultPitch;
+    const text = getSampleTextForProfile(profile);
+    const targetPitch = normalizeFreePitch(
+      useCurrentTuning ? preferences.voicePitch : profile.defaultPitch
+    );
+    const defaultPitch = normalizeFreePitch(profile.defaultPitch);
     const targetRate = useCurrentTuning ? preferences.playbackRate : profile.defaultRate;
 
     const audio = previewAudioRef.current;
@@ -221,52 +387,112 @@ export function VoiceAudioStudioView({
       return;
     }
 
-    const params = new URLSearchParams({
-      voiceId: profile.id,
-      pitch: String(Number(Math.max(0.7, Math.min(1.35, targetPitch)).toFixed(2))),
-      text,
-    });
-    const streamUrl = `/api/free-tts/stream?${params.toString()}`;
+    const startBlobPlayback = (blob: Blob, fromOffline: boolean) => {
+      if (previewTokenRef.current !== myToken) return Promise.resolve();
+      const blobUrl = URL.createObjectURL(blob);
+      previewBlobUrlRef.current = blobUrl;
+      const clampedRate = Math.max(0.5, Math.min(2.2, targetRate));
+      audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
+      audio.defaultPlaybackRate = clampedRate;
+      audio.src = blobUrl;
+      audio.playbackRate = clampedRate;
 
-    setPreviewLoadingId(profile.id);
-    audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
-    audio.playbackRate = Math.max(0.5, Math.min(2.2, targetRate));
-    audio.src = streamUrl;
+      audio.onplaying = () => {
+        if (previewTokenRef.current !== myToken) {
+          audio.pause();
+          return;
+        }
+        setPreviewLoadingId(null);
+        setPreviewingId(profile.id);
+        if (fromOffline) {
+          setOfflineStatusNotice(`Playing ${profile.name} from device storage — 0 data used.`);
+        }
+        if (useCurrentTuning && preferences.ambientSound !== 'off') {
+          ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
+        }
+      };
+      audio.onended = () => {
+        if (previewTokenRef.current !== myToken) return;
+        setPreviewLoadingId(null);
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stopFromBook();
+      };
+      audio.onerror = () => {
+        if (previewTokenRef.current !== myToken) return;
+        setPreviewLoadingId(null);
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stopFromBook();
+        setPreviewError('Unable to play the saved free voice preview. Please try again.');
+      };
 
-    audio.onplaying = () => {
-      if (previewTokenRef.current !== myToken) {
-        audio.pause();
-        return;
-      }
-      setPreviewLoadingId(null);
-      setPreviewingId(profile.id);
-      if (useCurrentTuning && preferences.ambientSound !== 'off') {
-        ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
-      }
-    };
-    audio.onended = () => {
-      if (previewTokenRef.current !== myToken) return;
-      setPreviewLoadingId(null);
-      setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stopFromBook();
-    };
-    audio.onerror = () => {
-      if (previewTokenRef.current !== myToken) return;
-      setPreviewLoadingId(null);
-      setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stopFromBook();
-      setPreviewError('Unable to stream free voice preview right now. Please try again.');
+      return audio.play();
     };
 
     try {
-      await audio.play();
+      const clipKey = buildFreeVoiceClipKey(profile.id, targetPitch, text);
+      const defaultClipKey =
+        targetPitch !== defaultPitch
+          ? buildFreeVoiceClipKey(profile.id, defaultPitch, text)
+          : '';
+
+      // Synchronous RAM check first so mobile browsers keep the original tap gesture alive
+      let blob: Blob | null = getWarmOfflineVoiceClipSync(clipKey);
+      let fromOffline = Boolean(blob);
+      if (!blob && defaultClipKey && isFreeVoiceOfflineOnly()) {
+        blob = getWarmOfflineVoiceClipSync(defaultClipKey);
+        fromOffline = Boolean(blob);
+      }
+
+      if (blob) {
+        setPreviewingId(profile.id);
+        await startBlobPlayback(blob, fromOffline);
+        return;
+      }
+
+      setPreviewLoadingId(profile.id);
+
+      blob = await getOfflineVoiceClip(clipKey);
+      fromOffline = Boolean(blob);
+
+      if (!blob && defaultClipKey && isFreeVoiceOfflineOnly()) {
+        blob = await getOfflineVoiceClip(defaultClipKey);
+        fromOffline = Boolean(blob);
+      }
+
+      if (!blob) {
+        if (isFreeVoiceOfflineOnly()) {
+          if (previewTokenRef.current !== myToken) return;
+          setPreviewLoadingId(null);
+          setPreviewError(
+            'Offline Only is on — download this voice sample first or turn off Offline Only to stream.'
+          );
+          return;
+        }
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        const downloaded = await downloadFreeVoiceSample(
+          profile,
+          text,
+          targetPitch,
+          controller.signal
+        );
+        blob = downloaded.blob;
+        fromOffline = downloaded.fromOffline;
+      }
+
+      if (previewTokenRef.current !== myToken) return;
+      await startBlobPlayback(blob, fromOffline);
     } catch (err) {
       if (previewTokenRef.current !== myToken) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setPreviewLoadingId(null);
       setPreviewingId(null);
       if (!isBookPlaying) ambientEngine.stopFromBook();
-      setPreviewError('Unable to play the voice preview. Tap Hear again to retry.');
+      setPreviewError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to play the voice preview. Tap Hear again to retry.'
+      );
     }
   };
 
@@ -610,7 +836,7 @@ export function VoiceAudioStudioView({
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-7 sm:px-8 sm:py-10 space-y-8">
-      <audio ref={previewAudioRef} preload="auto" playsInline className="hidden" />
+      <audio ref={previewAudioRef} preload="none" playsInline className="hidden" />
       {/* Section Heading */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-[#cfc9bb] pb-6 dark:border-[#2c322e]">
         <div>
@@ -1440,9 +1666,92 @@ export function VoiceAudioStudioView({
             </div>
           </div>
 
-          <div className="folio-card-sm rounded-xl border-[#8fae9a] bg-[#dce8df] px-4 py-3.5 text-xs sm:text-sm leading-relaxed text-[#163626] dark:border-[#354b3d] dark:bg-[#1f2b24] dark:text-[#b8cfc0]">
-            <span className="font-semibold">Completely free &amp; background ready:</span>{' '}
-            These voices generate real MP3 audio with no API key required, so playback continues when you lock your phone screen or switch apps. Your device voice is kept strictly as an offline fallback.
+          <div className="folio-card-sm rounded-xl border-[#8fae9a] bg-[#dce8df] px-4 py-4 dark:border-[#354b3d] dark:bg-[#1f2b24] space-y-3.5">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#163626] dark:text-[#d7e6dc]">
+                  <HardDrive className="h-4 w-4 shrink-0" strokeWidth={2.3} />
+                  <span>Offline Free Voices &amp; Data Saver</span>
+                </div>
+                <p className="text-xs sm:text-sm leading-relaxed text-[#163626]/90 dark:text-[#b8cfc0] tabular-nums">
+                  {offlineSummary
+                    ? `${offlineSummary.sampleCount} sample${offlineSummary.sampleCount === 1 ? '' : 's'} saved · ${offlineSummary.chapterCount} chapter${offlineSummary.chapterCount === 1 ? '' : 's'} saved · ${formatVoiceBytes(offlineSummary.totalBytes)} on device`
+                    : 'Download samples or chapters once to replay with zero mobile data.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFreeVoiceOfflineOnly(!(offlineSummary?.offlineOnly ?? false))
+                  }
+                  aria-pressed={Boolean(offlineSummary?.offlineOnly)}
+                  className={`folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    offlineSummary?.offlineOnly
+                      ? 'border-transparent bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                      : 'border-[#8fae9a] bg-[#fcfbf8] text-[#163626] hover:bg-[#eef4f0] dark:border-[#354b3d] dark:bg-[#141715] dark:text-[#d7e6dc] dark:hover:bg-[#242926]'
+                  }`}
+                >
+                  <WifiOff className="h-4 w-4" strokeWidth={2.3} />
+                  {offlineSummary?.offlineOnly ? 'Offline Only: On' : 'Offline Only'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSaveAllSamples()}
+                  className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2 text-xs sm:text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer whitespace-nowrap tabular-nums"
+                >
+                  {batchSaveProgress ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.4} />
+                      Saving {batchSaveProgress.completed}/{batchSaveProgress.total} (Stop)
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-4 w-4" strokeWidth={2.3} />
+                      Save All {VOICE_PROFILES.length} Samples
+                    </>
+                  )}
+                </button>
+
+                {offlineSummary && offlineSummary.totalClips > 0 && !confirmClearOffline && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearOffline(true)}
+                    className="folio-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border-[#c8a5ad] bg-[#f4e8eb] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#5d2833] hover:bg-[#ecdbe0] dark:border-[#49383c] dark:bg-[#2a2224] dark:text-[#d4aeb4] cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="h-4 w-4" strokeWidth={2.2} />
+                    Clear Offline
+                  </button>
+                )}
+
+                {confirmClearOffline && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleClearAllOffline()}
+                      className="folio-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border-transparent bg-[#8c2727] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#fcfbf8] hover:bg-[#701f1f] cursor-pointer whitespace-nowrap"
+                    >
+                      Confirm Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearOffline(false)}
+                      className="folio-btn inline-flex min-h-[42px] items-center rounded-xl border-[#8fae9a] bg-[#fcfbf8] px-3 py-2 text-xs sm:text-sm font-semibold text-[#163626] dark:border-[#354b3d] dark:bg-[#141715] dark:text-[#d7e6dc] cursor-pointer whitespace-nowrap"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {offlineStatusNotice && (
+              <p className="text-xs sm:text-sm font-medium text-[#163626] dark:text-[#d7e6dc]">
+                {offlineStatusNotice}
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -1450,6 +1759,10 @@ export function VoiceAudioStudioView({
               const isSelected = preferences.voiceProfileId === profile.id;
               const isPreviewing = previewingId === profile.id;
               const isLoadingPreview = previewLoadingId === profile.id;
+              const sampleKey = getSampleKeyForProfile(profile, false);
+              const isSavedOffline = Boolean(offlineSummary?.sampleKeys.has(sampleKey));
+              const savedBytes = offlineSummary?.sampleBytesByKey.get(sampleKey) ?? 0;
+              const isDownloadingThis = Boolean(downloadingVoiceIds[profile.id]);
 
               return (
                 <div
@@ -1493,16 +1806,24 @@ export function VoiceAudioStudioView({
                       {profile.description}
                     </p>
 
-                    <p className="mt-2.5 truncate text-xs font-medium text-[#49524b] dark:text-[#8d968f]">
-                      Free Neural MP3 · Lock-screen ready
+                    <p
+                      className={`mt-2.5 truncate text-xs font-medium tabular-nums ${
+                        isSavedOffline
+                          ? 'text-[#1a3b2b] font-semibold dark:text-[#b8cfc0]'
+                          : 'text-[#49524b] dark:text-[#8d968f]'
+                      }`}
+                    >
+                      {isSavedOffline
+                        ? `Saved offline (${formatVoiceBytes(savedBytes)}) · 0 data`
+                        : 'Free Neural MP3 · Lock-screen ready'}
                     </p>
                   </div>
 
-                  <div className="mt-5 flex items-center gap-2.5">
+                  <div className="mt-5 flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => onApplyProfile(profile)}
-                      className={`folio-btn flex-1 min-h-[44px] rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap ${
+                      className={`folio-btn flex-1 min-h-[44px] rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap ${
                         isSelected
                           ? 'border-transparent bg-[#1a3b2b] text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19]'
                           : 'bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530]'
@@ -1512,9 +1833,37 @@ export function VoiceAudioStudioView({
                     </button>
                     <button
                       type="button"
+                      disabled={isDownloadingThis}
+                      onClick={() => void handleDownloadSample(profile)}
+                      title={
+                        isSavedOffline
+                          ? `Remove offline sample for ${profile.name}`
+                          : `Download ${profile.name} sample for offline zero-data playback`
+                      }
+                      aria-label={
+                        isSavedOffline
+                          ? `${profile.name} saved offline — remove sample`
+                          : `Download ${profile.name} sample offline`
+                      }
+                      className={`folio-btn inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-3 py-2 text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
+                        isSavedOffline
+                          ? 'border-[#8fae9a] bg-[#dce8df] text-[#163626] hover:bg-[#cfe0d3] dark:border-[#354b3d] dark:bg-[#233229] dark:text-[#b8cfc0]'
+                          : 'border-[#b0a99b] bg-[#f1ede4] text-[#121614] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#eae7e0] dark:hover:bg-[#2e3530]'
+                      }`}
+                    >
+                      {isDownloadingThis ? (
+                        <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.4} />
+                      ) : isSavedOffline ? (
+                        <Check className="h-4 w-4" strokeWidth={2.6} />
+                      ) : (
+                        <Download className="h-4 w-4" strokeWidth={2.3} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => previewBrowserVoice(profile, false)}
                       aria-label={isPreviewing ? `Stop ${profile.name} preview` : `Preview ${profile.name}`}
-                      className="folio-btn inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border-[#c8a5ad] bg-[#f4e8eb] px-4 py-2 text-xs sm:text-sm font-semibold text-[#5d2833] hover:bg-[#ecdbe0] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer whitespace-nowrap shrink-0"
+                      className="folio-btn inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border-[#c8a5ad] bg-[#f4e8eb] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#5d2833] hover:bg-[#ecdbe0] dark:border-[#3e3134] dark:bg-[#2a2224] dark:text-[#c9a4aa] dark:hover:bg-[#352a2d] cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {isLoadingPreview ? (
                         <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.4} />

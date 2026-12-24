@@ -2244,10 +2244,10 @@ const FREE_PROFILE_TO_EDGE = new Map<string, string>(
 );
 const FREE_ALLOWED_EDGE_IDS = new Set<string>(FREE_NEURAL_VOICES.map((v) => v.voiceId));
 const MAX_FREE_AUDIO_BYTES = 5 * 1024 * 1024;
-const FREE_TTS_FIRST_CHUNK_TIMEOUT_MS = 6_000;
-const FREE_TTS_TIMEOUT_MS = 26_000;
+const FREE_TTS_FIRST_CHUNK_TIMEOUT_MS = 7_000;
+const FREE_TTS_TIMEOUT_MS = 18_000;
 const FREE_TTS_CACHE_MAX_BYTES = 32 * 1024 * 1024; // ~32 MB LRU audio cache
-const FREE_TTS_MAX_CONCURRENT = 4;
+const FREE_TTS_MAX_CONCURRENT = 6;
 
 const freeTtsCache = new Map<string, Buffer>();
 let freeTtsCacheBytes = 0;
@@ -2331,7 +2331,8 @@ async function streamFreeNeuralWithPool(
   safeText: string,
   clampedPitch: number,
   onChunk: (buf: Buffer) => void,
-  isAborted: () => boolean
+  isAborted: () => boolean,
+  allowRetryAfterPartial = false
 ): Promise<Buffer> {
   let sentAny = false;
 
@@ -2459,10 +2460,10 @@ async function streamFreeNeuralWithPool(
   try {
     return await runFreshAttempt();
   } catch (err) {
-    if (isAborted() || sentAny) {
+    if (isAborted() || (sentAny && !allowRetryAfterPartial)) {
       throw err;
     }
-    // Single clean retry on a fresh socket if stalled before first audio byte
+    // Single clean retry on a fresh socket if stalled before completion (safe when caller buffers output)
     return await runFreshAttempt();
   }
 }
@@ -2470,7 +2471,8 @@ async function streamFreeNeuralWithPool(
 async function synthesizeFreeNeuralMp3(
   text: string,
   edgeVoiceId: string,
-  pitchPct: number
+  pitchPct: number,
+  isAborted?: () => boolean
 ): Promise<Buffer> {
   const clampedPitch = Math.max(-18, Math.min(18, Math.round(pitchPct)));
   const effectivePitch = Math.abs(clampedPitch) <= 2 ? 0 : clampedPitch;
@@ -2489,7 +2491,8 @@ async function synthesizeFreeNeuralMp3(
     safeText,
     effectivePitch,
     () => {},
-    () => false
+    () => Boolean(isAborted?.()),
+    true
   )
     .then((buf) => {
       setCachedFreeTts(cacheKey, buf);
@@ -2915,17 +2918,34 @@ async function startServer() {
     // Map Folio's 0.7–1.35 pitch slider to a subtle natural SSML percentage (-18% to +18%)
     const pitchPct = Math.round(((pitchMultiplier - 1.0) / 0.35) * 18);
 
+    let clientAborted = false;
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        clientAborted = true;
+      }
+    };
+    res.on('close', onResClose);
+
     try {
-      const audioBuf = await synthesizeFreeNeuralMp3(text, edgeVoiceId, pitchPct);
+      const audioBuf = await synthesizeFreeNeuralMp3(
+        text,
+        edgeVoiceId,
+        pitchPct,
+        () => clientAborted
+      );
+      if (clientAborted || res.writableEnded) return;
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.send(audioBuf);
     } catch (err) {
+      if (clientAborted || res.headersSent || res.writableEnded) return;
       const message =
         err instanceof Error && err.message
           ? err.message
           : 'Could not generate free voice audio right now.';
       res.status(502).json({ error: message });
+    } finally {
+      res.off('close', onResClose);
     }
   });
 
@@ -4450,7 +4470,8 @@ async function startServer() {
       if (res.headersSent || req.destroyed) return;
 
       res.status(upstream.status === 206 ? 206 : 200);
-      res.setHeader('Content-Type', 'audio/mpeg');
+      const responseMime = ct.startsWith('audio/') ? ct.split(';')[0].trim() : 'audio/mpeg';
+      res.setHeader('Content-Type', responseMime);
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=86400');
 
@@ -4476,15 +4497,253 @@ async function startServer() {
       });
       nodeStream.pipe(res);
 
-      // Avoid kicking off a duplicate full download during Safari's 2-byte initial probe
+      // Avoid kicking off a duplicate full download during Safari's tiny range probe
+      // or when the client itself is explicitly downloading the full file offline.
       const isTinyProbe = /^bytes=0-(?:1|15|63|511|1023)$/.test(rangeHeader);
-      if (!isTinyProbe) {
+      const isClientDownload = req.query.download === '1';
+      if (!isTinyProbe && !isClientDownload) {
         downloadAmbientSource(entry.key, entry.url).catch(() => {});
       }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       if (!res.headersSent) {
         res.status(502).json({ error: 'Music stream unavailable right now.' });
+      }
+    } finally {
+      req.off('close', onClose);
+    }
+  };
+
+  const PREVIEW_DURATION_SEC = 22;
+  const PREVIEW_FALLBACK_MAX_BYTES = 220_000;
+
+  const resolveAmbientCachePath = (filename: string): string => {
+    const base = path.resolve(AMBIENT_CACHE_DIR);
+    const resolved = path.resolve(base, path.basename(filename));
+    if (!resolved.startsWith(base + path.sep)) {
+      throw new Error('Invalid cache path');
+    }
+    return resolved;
+  };
+
+  const hasValidPreviewAudio = async (filePath: string): Promise<boolean> => {
+    if (!existsSync(filePath)) return false;
+    try {
+      const stat = await fsp.stat(filePath);
+      return stat.size > 4_000;
+    } catch {
+      return false;
+    }
+  };
+
+  const transcodePreviewMp3 = async (inputSource: string, outPath: string): Promise<string> => {
+    const isRemote = /^https?:\/\//i.test(inputSource);
+    return withFfmpegSlot(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const tmpPath = resolveAmbientCachePath(
+            `${path.basename(outPath)}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp.mp3`
+          );
+          const args = [
+            '-y',
+            '-loglevel',
+            'error',
+            ...(isRemote ? ['-rw_timeout', '12000000', '-user_agent', 'FolioReader/1.0'] : []),
+            '-t',
+            String(PREVIEW_DURATION_SEC),
+            '-i',
+            inputSource,
+            '-vn',
+            '-ac',
+            '1',
+            '-ar',
+            '22050',
+            '-af',
+            `afade=t=out:st=${PREVIEW_DURATION_SEC - 3}:d=3`,
+            '-c:a',
+            'libmp3lame',
+            '-b:a',
+            '48k',
+            '-compression_level',
+            '7',
+            tmpPath,
+          ];
+          const ff = spawn('ffmpeg', args, { shell: false });
+          const killTimer = setTimeout(() => {
+            try {
+              ff.kill('SIGKILL');
+            } catch {
+              // Ignore kill errors
+            }
+          }, 22_000);
+          ff.on('error', (err) => {
+            clearTimeout(killTimer);
+            fsp.unlink(tmpPath).catch(() => {});
+            reject(err);
+          });
+          ff.on('close', async (code) => {
+            clearTimeout(killTimer);
+            if (code !== 0) {
+              fsp.unlink(tmpPath).catch(() => {});
+              reject(new Error(`ffmpeg preview exited with code ${code}`));
+              return;
+            }
+            try {
+              const stat = await fsp.stat(tmpPath);
+              if (stat.size < 4_000) {
+                await fsp.unlink(tmpPath).catch(() => {});
+                reject(new Error('ffmpeg produced empty preview'));
+                return;
+              }
+              await fsp.rename(tmpPath, outPath);
+              resolve(outPath);
+            } catch (err) {
+              fsp.unlink(tmpPath).catch(() => {});
+              reject(err);
+            }
+          });
+        })
+    );
+  };
+
+  const getPreviewAudioPath = async (id: string, url: string): Promise<string> => {
+    ensureAmbientDir();
+    const outPath = resolveAmbientCachePath(`${id}_preview.mp3`);
+    if (await hasValidPreviewAudio(outPath)) {
+      return outPath;
+    }
+
+    const key = `preview:${id}`;
+    const pending = ambientCacheInFlight.get(key);
+    if (pending) return pending;
+
+    const task = (async () => {
+      const rawPath = resolveAmbientCachePath(`${id}_raw.mp3`);
+      if (await hasValidCachedAudio(rawPath)) {
+        return transcodePreviewMp3(rawPath, outPath);
+      }
+      // Try fast direct URL preview transcoding first so we avoid downloading full MBs
+      try {
+        return await transcodePreviewMp3(url, outPath);
+      } catch {
+        // Fallback: fetch full source into local cache, then slice/transcode preview
+        const cachedRaw = await downloadAmbientSource(id, url);
+        return transcodePreviewMp3(cachedRaw, outPath);
+      }
+    })().finally(() => {
+      ambientCacheInFlight.delete(key);
+    });
+
+    ambientCacheInFlight.set(key, task);
+    return task;
+  };
+
+  const handleMusicPreview = async (req: Request, res: Response) => {
+    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
+    const entry = resolveMusicEntry(rawId);
+    if (!entry) {
+      res.status(404).json({ error: 'Unknown music track.' });
+      return;
+    }
+
+    let fullBytes: number | null = null;
+    try {
+      const rawPath = resolveAmbientCachePath(`${entry.key}_raw.mp3`);
+      if (await hasValidCachedAudio(rawPath)) {
+        const rawStat = await fsp.stat(rawPath);
+        fullBytes = rawStat.size;
+      }
+    } catch {
+      fullBytes = null;
+    }
+
+    try {
+      const previewPath = await getPreviewAudioPath(entry.key, entry.url);
+      if (res.headersSent || req.destroyed || res.writableEnded) return;
+      const previewStat = await fsp.stat(previewPath);
+      res.setHeader('X-Folio-Preview-Duration', String(PREVIEW_DURATION_SEC));
+      res.setHeader('X-Folio-Preview-Bytes', String(previewStat.size));
+      if (fullBytes && fullBytes > previewStat.size) {
+        res.setHeader('X-Folio-Full-Bytes', String(fullBytes));
+      }
+      sendCachedMp3(req, res, previewPath);
+      return;
+    } catch {
+      if (res.headersSent || req.destroyed || res.writableEnded) return;
+    }
+
+    // Bounded byte-slice fallback if ffmpeg preview fails on this host/track
+    const abortController = new AbortController();
+    const onClose = () => abortController.abort();
+    req.on('close', onClose);
+    try {
+      const upstream = await fetchUpstreamWithRetry(
+        entry.url,
+        {
+          'User-Agent': 'FolioReader/1.0',
+          Range: `bytes=0-${PREVIEW_FALLBACK_MAX_BYTES - 1}`,
+        },
+        abortController.signal,
+        2,
+        12_000
+      );
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      if ((!upstream.ok && upstream.status !== 206) || ct.includes('text/html') || !upstream.body) {
+        if (!res.headersSent) {
+          res.status(502).json({ error: `Could not load preview for ${entry.label}.` });
+        }
+        return;
+      }
+
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) {
+        const totalMatch = contentRange.match(/\/(\d+)$/);
+        if (totalMatch) {
+          fullBytes = Number(totalMatch[1]);
+        }
+      } else {
+        const cl = upstream.headers.get('content-length');
+        if (cl && Number(cl) > 0) fullBytes = Number(cl);
+      }
+
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const reader = upstream.body.getReader();
+      try {
+        while (total < PREVIEW_FALLBACK_MAX_BYTES) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          const remaining = PREVIEW_FALLBACK_MAX_BYTES - total;
+          if (value.byteLength > remaining) {
+            chunks.push(Buffer.from(value.subarray(0, remaining)));
+            total += remaining;
+            break;
+          }
+          chunks.push(Buffer.from(value));
+          total += value.byteLength;
+        }
+      } finally {
+        reader.cancel().catch(() => {});
+      }
+
+      if (res.headersSent || req.destroyed || total < 4_000) {
+        if (!res.headersSent) {
+          res.status(502).json({ error: 'Preview unavailable right now.' });
+        }
+        return;
+      }
+
+      const buf = Buffer.concat(chunks);
+      res.setHeader('X-Folio-Preview-Duration', String(PREVIEW_DURATION_SEC));
+      res.setHeader('X-Folio-Preview-Bytes', String(buf.byteLength));
+      if (fullBytes && fullBytes > buf.byteLength) {
+        res.setHeader('X-Folio-Full-Bytes', String(fullBytes));
+      }
+      sendAudioBufferWithRange(req, res, buf);
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Preview unavailable right now.' });
       }
     } finally {
       req.off('close', onClose);
@@ -4510,6 +4769,7 @@ async function startServer() {
     }
   });
 
+  app.get('/api/music/preview/:id', handleMusicPreview);
   app.get('/api/music/stream/:id', handleMusicStream);
   app.get('/api/ambient/stream/:id', handleMusicStream);
 
