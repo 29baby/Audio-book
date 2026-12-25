@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private authenticated reader profile and listening preferences for a Folio user.",
+      "description": "Private authenticated reader profile and top-level preferences for a Folio user.",
       "type": "object",
       "properties": {
         "uid": {
@@ -83,14 +83,627 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserBook": {
+      "title": "UserBook",
+      "description": "Uploaded or imported book metadata stored privately under the user's account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "genre": {
+          "type": "string",
+          "enum": ["Books", "Articles", "Study & Notes", "Audio Files"]
+        },
+        "narratorLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 160000,
+          "description": "Original HTTPS/HTTP cover URL or compact base64 JPEG/PNG/WebP/GIF data URL."
+        },
+        "abstractCoverId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "coverGradient": {
+          "type": "array",
+          "description": "Two CSS color strings for the fallback cover gradient."
+        },
+        "coverAccent": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["tts", "audio"]
+        },
+        "importFormat": {
+          "type": "string",
+          "enum": ["audio", "epub", "pdf", "text", "link"]
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "totalDurationSeconds": {
+          "type": "number"
+        },
+        "chapterCount": {
+          "type": "integer"
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "hasLocalAudioOnly": {
+          "type": "boolean"
+        },
+        "addedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "author",
+        "year",
+        "genre",
+        "narratorLabel",
+        "description",
+        "coverUrl",
+        "abstractCoverId",
+        "coverGradient",
+        "coverAccent",
+        "sourceType",
+        "importFormat",
+        "sourceUrl",
+        "totalDurationSeconds",
+        "chapterCount",
+        "chunkCount",
+        "fileName",
+        "fileSizeBytes",
+        "mimeType",
+        "hasLocalAudioOnly",
+        "addedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookChapterChunk": {
+      "title": "BookChapterChunk",
+      "description": "Bounded slice of paragraphs for a narrated book chapter so full books sync cleanly across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "chapterIndex": {
+          "type": "integer"
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "chapterNumber": {
+          "type": "integer"
+        },
+        "chapterTitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "partIndex": {
+          "type": "integer"
+        },
+        "partCount": {
+          "type": "integer"
+        },
+        "paragraphs": {
+          "type": "array",
+          "description": "Up to 120 paragraph strings in this chunk."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "chunkIndex",
+        "chapterIndex",
+        "chapterId",
+        "chapterNumber",
+        "chapterTitle",
+        "durationSeconds",
+        "partIndex",
+        "partCount",
+        "paragraphs",
+        "createdAt"
+      ]
+    },
+    "BookProgress": {
+      "title": "BookProgress",
+      "description": "Exact playback position per book for cross-device resume to the exact sentence and second.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chapterIndex": {
+          "type": "integer"
+        },
+        "sentenceIndex": {
+          "type": "integer"
+        },
+        "currentTimeSeconds": {
+          "type": "number"
+        },
+        "completionRatio": {
+          "type": "number"
+        },
+        "lastPlayedAt": {
+          "type": "number"
+        },
+        "finished": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "chapterIndex",
+        "sentenceIndex",
+        "currentTimeSeconds",
+        "completionRatio",
+        "lastPlayedAt",
+        "finished",
+        "updatedAt"
+      ]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Saved quote, timestamp, chapter reference, and personal note belonging to the user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookTitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "bookAuthor": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "chapterIndex": {
+          "type": "integer"
+        },
+        "chapterNumber": {
+          "type": "integer"
+        },
+        "totalChapters": {
+          "type": "integer"
+        },
+        "chapterTitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "sentenceIndex": {
+          "type": "integer"
+        },
+        "endSentenceIndex": {
+          "type": "integer"
+        },
+        "timeSeconds": {
+          "type": "number"
+        },
+        "endTimeSeconds": {
+          "type": "number"
+        },
+        "excerpt": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "bookId",
+        "bookTitle",
+        "bookAuthor",
+        "chapterIndex",
+        "chapterNumber",
+        "totalChapters",
+        "chapterTitle",
+        "sentenceIndex",
+        "endSentenceIndex",
+        "timeSeconds",
+        "endTimeSeconds",
+        "excerpt",
+        "note",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ListeningDay": {
+      "title": "ListeningDay",
+      "description": "Exact total listening seconds recorded on a single calendar day (YYYY-MM-DD).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "dateKey", "seconds", "updatedAt"]
+    },
+    "ListeningEvent": {
+      "title": "ListeningEvent",
+      "description": "Granular chronological history entry for book listening sessions and music plays.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["book", "music"]
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "chapterTitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "chapterIndex": {
+          "type": "integer"
+        },
+        "sentenceIndex": {
+          "type": "integer"
+        },
+        "positionSeconds": {
+          "type": "number"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "playedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "kind",
+        "itemId",
+        "title",
+        "subtitle",
+        "chapterTitle",
+        "chapterIndex",
+        "sentenceIndex",
+        "positionSeconds",
+        "durationSeconds",
+        "playedAtMs",
+        "createdAt"
+      ]
+    },
+    "ReaderPreferences": {
+      "title": "ReaderPreferences",
+      "description": "Synced voice, EQ, ambient audio, reading goals, theme, and last active book settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastActiveBookId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "voiceEngine": {
+          "type": "string",
+          "enum": ["browser", "elevenlabs", "deepgram"]
+        },
+        "elevenLabsVoiceId": { "type": "string", "maxLength": 128 },
+        "elevenLabsVoiceName": { "type": "string", "maxLength": 120 },
+        "elevenLabsModelId": { "type": "string", "maxLength": 80 },
+        "elevenLabsStability": { "type": "number" },
+        "elevenLabsSimilarity": { "type": "number" },
+        "elevenLabsStyle": { "type": "number" },
+        "deepgramVoiceId": { "type": "string", "maxLength": 128 },
+        "deepgramVoiceName": { "type": "string", "maxLength": 120 },
+        "playbackRate": { "type": "number" },
+        "voicePitch": { "type": "number" },
+        "voiceProfileId": { "type": "string", "maxLength": 120 },
+        "voiceURI": { "type": "string", "maxLength": 240 },
+        "sentencePauseMs": { "type": "integer" },
+        "paragraphPauseMs": { "type": "integer" },
+        "ambientSound": { "type": "string", "maxLength": 60 },
+        "ambientVolume": { "type": "number" },
+        "audioVolume": { "type": "number" },
+        "bassGain": { "type": "number" },
+        "midGain": { "type": "number" },
+        "trebleGain": { "type": "number" },
+        "voiceBoost": { "type": "boolean" },
+        "eqPreset": { "type": "string", "maxLength": 80 },
+        "transcriptSize": { "type": "string", "enum": ["sm", "md", "lg"] },
+        "autoScrollTranscript": { "type": "boolean" },
+        "dailyGoalMinutes": { "type": "integer" },
+        "weeklyGoalDays": { "type": "integer" },
+        "celebrateGoals": { "type": "boolean" },
+        "lastCelebratedDailyDate": { "type": "string", "maxLength": 20 },
+        "lastCelebratedWeeklyKey": { "type": "string", "maxLength": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "lastActiveBookId",
+        "theme",
+        "voiceEngine",
+        "elevenLabsVoiceId",
+        "elevenLabsVoiceName",
+        "elevenLabsModelId",
+        "elevenLabsStability",
+        "elevenLabsSimilarity",
+        "elevenLabsStyle",
+        "deepgramVoiceId",
+        "deepgramVoiceName",
+        "playbackRate",
+        "voicePitch",
+        "voiceProfileId",
+        "voiceURI",
+        "sentencePauseMs",
+        "paragraphPauseMs",
+        "ambientSound",
+        "ambientVolume",
+        "audioVolume",
+        "bassGain",
+        "midGain",
+        "trebleGain",
+        "voiceBoost",
+        "eqPreset",
+        "transcriptSize",
+        "autoScrollTranscript",
+        "dailyGoalMinutes",
+        "weeklyGoalDays",
+        "celebrateGoals",
+        "lastCelebratedDailyDate",
+        "lastCelebratedWeeklyKey",
+        "updatedAt"
+      ]
+    },
+    "MusicState": {
+      "title": "MusicState",
+      "description": "Synced Music Library & Mix Player preferences, favorites, saved genres, recent plays, offline list, and resume track.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "volume": { "type": "number" },
+        "shuffle": { "type": "boolean" },
+        "repeat": { "type": "string", "enum": ["all", "one", "off"] },
+        "genreFilter": { "type": "string", "maxLength": 80 },
+        "offlineOnly": { "type": "boolean" },
+        "favoriteIds": { "type": "array", "description": "Up to 500 favorite track IDs." },
+        "savedGenres": { "type": "array", "description": "Up to 40 saved music genres." },
+        "downloadedIds": { "type": "array", "description": "Up to 500 track IDs saved to the account's offline library." },
+        "recentHistory": { "type": "array", "description": "Up to 50 recently played track IDs." },
+        "currentTrackId": { "type": "string", "maxLength": 128 },
+        "currentTime": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "volume",
+        "shuffle",
+        "repeat",
+        "genreFilter",
+        "offlineOnly",
+        "favoriteIds",
+        "savedGenres",
+        "downloadedIds",
+        "recentHistory",
+        "currentTrackId",
+        "currentTime",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": {
-        "$ref": "#/entities/UserProfile"
-      },
+      "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile documents owned strictly by request.auth.uid == userId."
+    },
+    "/users/{userId}/books/{bookId}": {
+      "schema": { "$ref": "#/entities/UserBook" },
+      "description": "Uploaded or imported book metadata owned by userId."
+    },
+    "/users/{userId}/books/{bookId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BookChapterChunk" },
+      "description": "Chapter text chunks for narrated books owned by userId."
+    },
+    "/users/{userId}/progress/{bookId}": {
+      "schema": { "$ref": "#/entities/BookProgress" },
+      "description": "Exact listening progress per book owned by userId."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Saved bookmarks and notes owned by userId."
+    },
+    "/users/{userId}/history/{dateKey}": {
+      "schema": { "$ref": "#/entities/ListeningDay" },
+      "description": "Exact daily listening seconds owned by userId."
+    },
+    "/users/{userId}/listeningEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ListeningEvent" },
+      "description": "Chronological book and music listening history events owned by userId."
+    },
+    "/users/{userId}/settings/preferences": {
+      "schema": { "$ref": "#/entities/ReaderPreferences" },
+      "description": "Synced reader, voice, EQ, ambient, and goal settings owned by userId."
+    },
+    "/users/{userId}/settings/music": {
+      "schema": { "$ref": "#/entities/MusicState" },
+      "description": "Synced Music Library & Mix Player state owned by userId."
     }
   }
 }

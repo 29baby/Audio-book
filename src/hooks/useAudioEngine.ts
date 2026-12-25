@@ -13,7 +13,7 @@ import {
   warmOfflineVoiceClips,
 } from '../services/freeVoiceOfflineStore';
 import { loadAudioBlob, loadBookChapters } from '../services/storage';
-import { pickAbstractCoverForBook } from '../utils/coverArt';
+import { resolveBookCoverColors } from '../utils/coverArt';
 import type {
   AmbientSound,
   Audiobook,
@@ -130,14 +130,8 @@ function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
       ];
     }
   }
-  const abstractCover = pickAbstractCoverForBook(book);
-  if (abstractCover?.src && typeof window !== 'undefined') {
-    const absUrl = abstractCover.src.startsWith('http')
-      ? abstractCover.src
-      : `${window.location.origin}${abstractCover.src}`;
-    return [{ src: absUrl, sizes: '512x512', type: 'image/jpeg' }];
-  }
-  const cacheKey = `${book.id}:${abstractCover.gradient[0]}:${abstractCover.gradient[1]}`;
+  const colors = resolveBookCoverColors(book);
+  const cacheKey = `${book.id}:${colors.from}:${colors.to}:${colors.accent}`;
   let dataUrl = artworkCache.get(cacheKey);
   if (!dataUrl && typeof document !== 'undefined') {
     try {
@@ -147,20 +141,26 @@ function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
       canvas.height = size;
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        const grad = ctx.createLinearGradient(0, 0, size, size);
-        grad.addColorStop(0, book.coverGradient[0] || '#254636');
-        grad.addColorStop(1, book.coverGradient[1] || '#14261d');
-        ctx.fillStyle = grad;
+        if (colors.isSolid) {
+          ctx.fillStyle = colors.from;
+        } else {
+          const grad = ctx.createLinearGradient(0, 0, size, size);
+          grad.addColorStop(0, colors.from);
+          grad.addColorStop(1, colors.to);
+          ctx.fillStyle = grad;
+        }
         ctx.fillRect(0, 0, size, size);
 
         // Subtle editorial frame
-        ctx.strokeStyle = 'rgba(246,244,239,0.28)';
+        ctx.strokeStyle = colors.isLight
+          ? 'rgba(24,28,26,0.2)'
+          : 'rgba(246,244,239,0.28)';
         ctx.lineWidth = 10;
         ctx.strokeRect(32, 32, size - 64, size - 64);
 
         // Initial monogram
         const initial = (book.title.trim()[0] || 'F').toUpperCase();
-        ctx.fillStyle = book.coverAccent || '#dfcbd0';
+        ctx.fillStyle = colors.textColor;
         ctx.font = 'bold 210px Georgia, serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';

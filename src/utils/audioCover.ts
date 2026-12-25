@@ -1,12 +1,63 @@
+const DEFAULT_MAX_COVER_DATA_URL_CHARS = 120_000;
+
 /**
- * Downscales an image blob to a compact JPEG data URL suitable for localStorage persistence
+ * Encodes a canvas into a compact JPEG data URL guaranteed to stay under `maxChars`
+ * so original PDF/EPUB/audio cover graphics persist safely in localStorage and Firestore.
+ */
+export function canvasToCompactCoverDataUrl(
+  canvas: HTMLCanvasElement,
+  quality = 0.78,
+  maxChars = DEFAULT_MAX_COVER_DATA_URL_CHARS
+): string | undefined {
+  if (typeof document === 'undefined' || canvas.width <= 0 || canvas.height <= 0) {
+    return undefined;
+  }
+
+  const qualities = [quality, 0.7, 0.6, 0.5].filter(
+    (q, idx, arr) => q > 0 && q <= 1 && arr.indexOf(q) === idx
+  );
+
+  for (const q of qualities) {
+    try {
+      const encoded = canvas.toDataURL('image/jpeg', q);
+      if (encoded.length <= maxChars) return encoded;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Progressively downscale if a very intricate cover exceeds maxChars even at lower quality
+  let w = canvas.width;
+  let h = canvas.height;
+  for (let step = 0; step < 3; step += 1) {
+    w = Math.max(120, Math.round(w * 0.76));
+    h = Math.max(160, Math.round(h * 0.76));
+    const scaled = document.createElement('canvas');
+    scaled.width = w;
+    scaled.height = h;
+    const ctx = scaled.getContext('2d');
+    if (!ctx) break;
+    ctx.drawImage(canvas, 0, 0, w, h);
+    try {
+      const encoded = scaled.toDataURL('image/jpeg', 0.62);
+      if (encoded.length <= maxChars) return encoded;
+    } catch {
+      return undefined;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Downscales an image blob to a compact JPEG data URL suitable for localStorage & cloud persistence
  * and crisp display across Library, Player, MiniPlayer, and mobile lock-screen artwork.
  */
 export async function blobToCompactCoverDataUrl(
   blob: Blob,
-  maxWidth = 420,
-  maxHeight = 600,
-  quality = 0.78
+  maxWidth = 380,
+  maxHeight = 560,
+  quality = 0.76
 ): Promise<string | undefined> {
   if (typeof document === 'undefined' || !blob.size) return undefined;
   const url = URL.createObjectURL(blob);
@@ -26,8 +77,10 @@ export async function blobToCompactCoverDataUrl(
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
-    return canvas.toDataURL('image/jpeg', quality);
+    return canvasToCompactCoverDataUrl(canvas, quality);
   } catch {
     return undefined;
   } finally {

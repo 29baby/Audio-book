@@ -983,6 +983,45 @@ export async function deleteOfflineBook(
   notifyOfflineVoiceChange();
 }
 
+export async function deleteAllOfflineBookData(bookId: string): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction([CLIPS_STORE, CHAPTERS_STORE], 'readwrite');
+      const chStore = tx.objectStore(CHAPTERS_STORE);
+      const chReq = chStore.openCursor();
+      chReq.onsuccess = () => {
+        const cursor = chReq.result;
+        if (!cursor) return;
+        const row = cursor.value as OfflineChapterMeta;
+        if (row.bookId === bookId) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      const clipsStore = tx.objectStore(CLIPS_STORE);
+      const clipsReq = clipsStore.openCursor();
+      clipsReq.onsuccess = () => {
+        const cursor = clipsReq.result;
+        if (!cursor) return;
+        const row = cursor.value as StoredVoiceClip;
+        if (row.kind === 'narration' && row.bookId === bookId) {
+          warmedClipCache.delete(row.key);
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  notifyOfflineVoiceChange();
+}
+
 export async function downloadBookWithFreeVoice(params: {
   bookId: string;
   chapters: Chapter[];

@@ -18,7 +18,7 @@ export function MobileNav({ activeView, onNavigate }: MobileNavProps) {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="fixed right-0 bottom-0 left-0 z-40 grid h-[70px] grid-cols-5 border-t border-[#bfb8a8] bg-[#f8f6f1]/95 backdrop-blur-sm md:hidden dark:border-[#2c322e] dark:bg-[#141715]/95"
+      className="fixed right-0 bottom-0 left-0 z-40 grid h-[62px] grid-cols-5 border-t border-[#bfb8a8] bg-[#f8f6f1]/95 backdrop-blur-sm md:hidden dark:border-[#2c322e] dark:bg-[#141715]/95"
     >
       {ITEMS.map(({ id, label, icon: Icon }) => {
         const isActive = activeView === id;

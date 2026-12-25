@@ -8,7 +8,7 @@ import {
   mergeBrokenParagraphs,
   normalizeSpeechText,
 } from '../utils/textAndTime';
-import { blobToCompactCoverDataUrl } from '../utils/audioCover';
+import { blobToCompactCoverDataUrl, canvasToCompactCoverDataUrl } from '../utils/audioCover';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -468,7 +468,7 @@ export async function parsePdfBuffer(
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await firstPage.render({ canvas, canvasContext: ctx, viewport }).promise;
-        coverUrl = canvas.toDataURL('image/jpeg', 0.76);
+        coverUrl = canvasToCompactCoverDataUrl(canvas, 0.76);
       }
     } catch {
       // Gracefully fall back to abstract cover art

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { Moon, Sun } from 'lucide-react';
+import { AuthPanel } from './components/AuthPanel';
 import { BookmarksView } from './components/BookmarksView';
 import { Header } from './components/Header';
 import { ImportModal, type ImportTab } from './components/ImportModal';
 import { LibraryView } from './components/LibraryView';
+import { LoadingSplash } from './components/LoadingSplash';
 import { MiniPlayer } from './components/MiniPlayer';
 import { MobileNav } from './components/MobileNav';
 import { NowPlayingView } from './components/NowPlayingView';
@@ -11,16 +14,38 @@ import { ProfileView } from './components/ProfileView';
 import { VoiceAudioStudioView } from './components/VoiceAudioStudioView';
 import { getVoiceProfileById } from './data/voices';
 import { useAudioEngine } from './hooks/useAudioEngine';
-import { auth } from './services/firebase';
+import {
+  deleteBookFromCloud,
+  deleteBookmarkFromCloud,
+  loadFullAccountSnapshot,
+  migrateLegacyStateToCloud,
+  recordListeningEventInCloud,
+  repairBookCoverUrlInCloud,
+  saveBookToCloud,
+  saveBookmarkToCloud,
+  saveListeningDayToCloud,
+  saveMusicStateToCloud,
+  savePreferencesToCloud,
+  saveProgressToCloud,
+  updateBookmarkNoteInCloud,
+  type CloudMusicState,
+  type ListeningEventRecord,
+} from './services/accountSyncService';
 import { bookLearner } from './services/bookLearner';
+import { auth } from './services/firebase';
+import { musicEngine } from './services/musicEngine';
 import {
   DEFAULT_PREFERENCES,
   deleteAudioBlob,
   deleteBookChapters,
+  deleteBookDigest,
+  hasPendingLegacyMigration,
   loadStoredState,
-  saveStoredState,
+  loadStoredStateForUser,
+  markLegacyMigrated,
+  saveStoredStateForUser,
 } from './services/storage';
-import { ABSTRACT_COVERS } from './utils/coverArt';
+import { deleteAllOfflineBookData } from './services/freeVoiceOfflineStore';
 import {
   loadOrCreateUserProfile,
   type UserProfileRecord,
@@ -43,13 +68,37 @@ import type {
 import { formatDuration, todayIsoDate } from './utils/textAndTime';
 
 const SPEED_CYCLE = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+const GATE_THEME_KEY = 'folio_theme_pref_v1';
 
-export default function App() {
-  const [state, setState] = useState<StoredState>(() => loadStoredState());
+function readGateTheme(): 'light' | 'dark' {
+  try {
+    return window.localStorage.getItem(GATE_THEME_KEY) === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function writeGateTheme(theme: 'light' | 'dark'): void {
+  try {
+    window.localStorage.setItem(GATE_THEME_KEY, theme);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+interface AuthenticatedFolioProps {
+  user: User;
+  showToast: (message: string) => void;
+  onThemeSynced: (theme: 'light' | 'dark') => void;
+}
+
+function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFolioProps) {
+  const uid = user.uid;
+  const [state, setState] = useState<StoredState>(() => loadStoredStateForUser(uid));
   const [activeView, setActiveView] = useState<AppView>('library');
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [importInitialTab, setImportInitialTab] = useState<ImportTab>('file');
-  const [toast, setToast] = useState<string | null>(null);
+
   const [elevenLabsConfigured, setElevenLabsConfigured] = useState<boolean | null>(null);
   const [elevenLabsVoices, setElevenLabsVoices] = useState<ElevenLabsVoice[]>([]);
   const [elevenLabsLoading, setElevenLabsLoading] = useState(false);
@@ -58,101 +107,371 @@ export default function App() {
   const [deepgramVoices, setDeepgramVoices] = useState<DeepgramVoice[]>([]);
   const [deepgramLoading, setDeepgramLoading] = useState(false);
   const [deepgramError, setDeepgramError] = useState<string | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
-  const [profileLoading, setProfileLoading] = useState(false);
-  const [profileError, setProfileError] = useState<string | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 2200);
-  }, []);
+  const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [cloudLoading, setCloudLoading] = useState(true);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [listeningEvents, setListeningEvents] = useState<ListeningEventRecord[]>([]);
+  const [syncAttempt, setSyncAttempt] = useState(0);
 
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
 
-  useEffect(() => {
-    const id = window.setTimeout(() => {
-      saveStoredState(latestStateRef.current);
-    }, 450);
-    return () => window.clearTimeout(id);
-  }, [state]);
+  const cloudHydratedUidRef = useRef<string | null>(null);
+  const lastBookEventKeyRef = useRef<string>('');
+  const pendingProgressRef = useRef<Map<string, BookProgress>>(new Map());
+  const progressTimerRef = useRef<number | null>(null);
+  const pendingHistoryRef = useRef<Map<string, number>>(new Map());
+  const historyTimerRef = useRef<number | null>(null);
+  const prefsDirtyRef = useRef(false);
+  const prefsTimerRef = useRef<number | null>(null);
+  const pendingMusicRef = useRef<CloudMusicState | null>(null);
+  const musicTimerRef = useRef<number | null>(null);
+  const bookmarkNoteTimersRef = useRef<Map<string, number>>(new Map());
+  const saveStateTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    const flush = () => saveStoredState(latestStateRef.current);
-    window.addEventListener('pagehide', flush);
-    window.addEventListener('beforeunload', flush);
-    return () => {
-      window.removeEventListener('pagehide', flush);
-      window.removeEventListener('beforeunload', flush);
-      flush();
-    };
+  const reportSyncError = useCallback((err: unknown) => {
+    const raw = err instanceof Error ? err.message : '';
+    if (raw.includes('permission-denied') || raw.includes('Missing or insufficient')) {
+      setCloudSyncError(
+        'Cloud sync could not save a change right now. Please sign in again or retry.'
+      );
+      return;
+    }
+    setCloudSyncError('Some changes have not synced to the cloud yet. Check your connection.');
   }, []);
 
-  useEffect(() => {
-    const root = document.documentElement;
-    if (state.preferences.theme === 'dark') root.classList.add('dark');
-    else root.classList.remove('dark');
-  }, [state.preferences.theme]);
+  const clearPendingTimers = useCallback(() => {
+    if (progressTimerRef.current !== null) {
+      window.clearTimeout(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+      historyTimerRef.current = null;
+    }
+    if (prefsTimerRef.current !== null) {
+      window.clearTimeout(prefsTimerRef.current);
+      prefsTimerRef.current = null;
+    }
+    if (musicTimerRef.current !== null) {
+      window.clearTimeout(musicTimerRef.current);
+      musicTimerRef.current = null;
+    }
+    if (saveStateTimerRef.current !== null) {
+      window.clearTimeout(saveStateTimerRef.current);
+      saveStateTimerRef.current = null;
+    }
+    for (const timer of bookmarkNoteTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    bookmarkNoteTimersRef.current.clear();
+  }, []);
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setUserProfile(null);
-        setProfileError(null);
-        setProfileLoading(false);
+  const flushCloudWrites = useCallback(() => {
+    if (cloudHydratedUidRef.current !== uid) return;
+    if (auth.currentUser?.uid !== uid) return;
+
+    saveStoredStateForUser(uid, latestStateRef.current);
+
+    if (pendingProgressRef.current.size > 0) {
+      const items = Array.from(pendingProgressRef.current.values());
+      pendingProgressRef.current.clear();
+      for (const prog of items) {
+        void saveProgressToCloud(uid, prog).catch(reportSyncError);
       }
-    });
-    return unsubscribe;
-  }, []);
+    }
 
+    if (pendingHistoryRef.current.size > 0) {
+      const entries = Array.from(pendingHistoryRef.current.entries());
+      pendingHistoryRef.current.clear();
+      for (const [dateKey, seconds] of entries) {
+        void saveListeningDayToCloud(uid, dateKey, seconds).catch(reportSyncError);
+      }
+    }
+
+    if (prefsDirtyRef.current) {
+      prefsDirtyRef.current = false;
+      void savePreferencesToCloud(
+        uid,
+        latestStateRef.current.preferences,
+        latestStateRef.current.lastActiveBookId
+      ).catch(reportSyncError);
+    }
+
+    if (pendingMusicRef.current) {
+      const snap = pendingMusicRef.current;
+      pendingMusicRef.current = null;
+      void saveMusicStateToCloud(uid, snap).catch(reportSyncError);
+    }
+  }, [reportSyncError, uid]);
+
+  const scheduleProgressSync = useCallback(
+    (progress: BookProgress, immediate = false) => {
+      if (cloudHydratedUidRef.current !== uid) return;
+      if (immediate) {
+        pendingProgressRef.current.delete(progress.bookId);
+        void saveProgressToCloud(uid, progress).catch(reportSyncError);
+        return;
+      }
+      pendingProgressRef.current.set(progress.bookId, progress);
+      if (progressTimerRef.current !== null) return;
+      progressTimerRef.current = window.setTimeout(() => {
+        progressTimerRef.current = null;
+        if (cloudHydratedUidRef.current !== uid || auth.currentUser?.uid !== uid) return;
+        const items = Array.from(pendingProgressRef.current.values());
+        pendingProgressRef.current.clear();
+        for (const prog of items) {
+          void saveProgressToCloud(uid, prog).catch(reportSyncError);
+        }
+      }, 1800);
+    },
+    [reportSyncError, uid]
+  );
+
+  const scheduleHistorySync = useCallback(
+    (dateKey: string, totalSeconds: number) => {
+      if (cloudHydratedUidRef.current !== uid) return;
+      pendingHistoryRef.current.set(dateKey, totalSeconds);
+      if (historyTimerRef.current !== null) return;
+      historyTimerRef.current = window.setTimeout(() => {
+        historyTimerRef.current = null;
+        if (cloudHydratedUidRef.current !== uid || auth.currentUser?.uid !== uid) return;
+        const entries = Array.from(pendingHistoryRef.current.entries());
+        pendingHistoryRef.current.clear();
+        for (const [key, secs] of entries) {
+          void saveListeningDayToCloud(uid, key, secs).catch(reportSyncError);
+        }
+      }, 4500);
+    },
+    [reportSyncError, uid]
+  );
+
+  const schedulePrefsSync = useCallback(() => {
+    if (cloudHydratedUidRef.current !== uid) return;
+    prefsDirtyRef.current = true;
+    if (prefsTimerRef.current !== null) window.clearTimeout(prefsTimerRef.current);
+    prefsTimerRef.current = window.setTimeout(() => {
+      prefsTimerRef.current = null;
+      if (!prefsDirtyRef.current) return;
+      if (cloudHydratedUidRef.current !== uid || auth.currentUser?.uid !== uid) return;
+      prefsDirtyRef.current = false;
+      void savePreferencesToCloud(
+        uid,
+        latestStateRef.current.preferences,
+        latestStateRef.current.lastActiveBookId
+      ).catch(reportSyncError);
+    }, 1000);
+  }, [reportSyncError, uid]);
+
+  // Persist UID-scoped local cache on state changes
   useEffect(() => {
-    if (!authReady || !authUser) return;
+    if (saveStateTimerRef.current !== null) window.clearTimeout(saveStateTimerRef.current);
+    saveStateTimerRef.current = window.setTimeout(() => {
+      saveStateTimerRef.current = null;
+      saveStoredStateForUser(uid, latestStateRef.current);
+    }, 450);
+    return () => {
+      if (saveStateTimerRef.current !== null) {
+        window.clearTimeout(saveStateTimerRef.current);
+        saveStateTimerRef.current = null;
+      }
+    };
+  }, [state, uid]);
+
+  // Keep theme synced with document + gate preference
+  useEffect(() => {
+    onThemeSynced(state.preferences.theme);
+  }, [onThemeSynced, state.preferences.theme]);
+
+  // Flush pending cloud writes on page hide / unload, and reset music engine cleanly on sign-out unmount
+  useEffect(() => {
+    const handleUnload = () => flushCloudWrites();
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+      if (auth.currentUser?.uid === uid) {
+        flushCloudWrites();
+      }
+      clearPendingTimers();
+      musicEngine.setCloudSyncCallbacks({});
+      musicEngine.resetForSignOut();
+      cloudHydratedUidRef.current = null;
+    };
+  }, [clearPendingTimers, flushCloudWrites, uid]);
+
+  // Wire music cloud sync callbacks strictly for this authenticated account
+  useEffect(() => {
+    musicEngine.setCloudSyncCallbacks({
+      onChange: (snap) => {
+        if (cloudHydratedUidRef.current !== uid) return;
+        pendingMusicRef.current = snap;
+        if (musicTimerRef.current !== null) window.clearTimeout(musicTimerRef.current);
+        musicTimerRef.current = window.setTimeout(() => {
+          musicTimerRef.current = null;
+          if (!pendingMusicRef.current) return;
+          if (cloudHydratedUidRef.current !== uid || auth.currentUser?.uid !== uid) return;
+          const nextSnap = pendingMusicRef.current;
+          pendingMusicRef.current = null;
+          void saveMusicStateToCloud(uid, nextSnap).catch(reportSyncError);
+        }, 1200);
+      },
+    });
+    return () => {
+      musicEngine.setCloudSyncCallbacks({});
+    };
+  }, [reportSyncError, uid]);
+
+  // Load account profile + complete cloud snapshot (and run one-time legacy migration if applicable)
+  useEffect(() => {
     let cancelled = false;
     setProfileLoading(true);
     setProfileError(null);
+    setCloudLoading(true);
+    setCloudSyncError(null);
+    cloudHydratedUidRef.current = null;
 
-    loadOrCreateUserProfile(authUser, {
-      preferredTheme: state.preferences.theme,
-      preferredVoiceEngine: state.preferences.voiceEngine,
-    })
-      .then((profile) => {
+    const cachedState = latestStateRef.current;
+
+    Promise.all([
+      loadOrCreateUserProfile(user, {
+        preferredTheme: cachedState.preferences.theme,
+        preferredVoiceEngine: cachedState.preferences.voiceEngine,
+      }),
+      loadFullAccountSnapshot(uid),
+    ])
+      .then(async ([profile, snapshot]) => {
         if (cancelled) return;
         setUserProfile(profile);
-        setState((prev) => ({
-          ...prev,
-          preferences: {
-            ...prev.preferences,
-            theme: profile.preferredTheme,
-            voiceEngine: profile.preferredVoiceEngine,
-            dailyGoalMinutes: profile.dailyGoalMinutes || prev.preferences.dailyGoalMinutes,
-          },
-        }));
+
+        if (!snapshot.hasCloudData && hasPendingLegacyMigration()) {
+          const legacyState = loadStoredState();
+          const legacyMusic = musicEngine.getLegacyPrefsSnapshot();
+          const hasLegacyContent =
+            legacyState.importedBooks.length > 0 ||
+            legacyState.bookmarks.length > 0 ||
+            Object.keys(legacyState.listeningLog).length > 0 ||
+            Boolean(legacyMusic);
+
+          if (hasLegacyContent) {
+            await migrateLegacyStateToCloud(uid, legacyState, legacyMusic);
+            markLegacyMigrated(uid);
+            if (cancelled) return;
+
+            const mergedPrefs: UserPreferences = {
+              ...legacyState.preferences,
+              theme: profile.preferredTheme || legacyState.preferences.theme,
+              voiceEngine: profile.preferredVoiceEngine || legacyState.preferences.voiceEngine,
+              dailyGoalMinutes:
+                profile.dailyGoalMinutes || legacyState.preferences.dailyGoalMinutes,
+            };
+            const hydrated: StoredState = {
+              ...legacyState,
+              preferences: mergedPrefs,
+            };
+            setState(hydrated);
+            saveStoredStateForUser(uid, hydrated);
+            musicEngine.applyCloudSnapshot(uid, legacyMusic);
+            cloudHydratedUidRef.current = uid;
+            showToast('Your library has been synced to your account');
+            return;
+          }
+        }
+
+        const basePrefs: UserPreferences = snapshot.preferences
+          ? {
+              ...DEFAULT_PREFERENCES,
+              ...snapshot.preferences,
+              theme: snapshot.preferences.theme ?? profile.preferredTheme,
+              voiceEngine: snapshot.preferences.voiceEngine ?? profile.preferredVoiceEngine,
+              dailyGoalMinutes:
+                snapshot.preferences.dailyGoalMinutes || profile.dailyGoalMinutes || 30,
+            }
+          : {
+              ...DEFAULT_PREFERENCES,
+              ...cachedState.preferences,
+              theme: profile.preferredTheme,
+              voiceEngine: profile.preferredVoiceEngine,
+              dailyGoalMinutes: profile.dailyGoalMinutes || cachedState.preferences.dailyGoalMinutes,
+            };
+
+        const cachedCoversById = new Map<string, string>();
+        for (const cachedBook of cachedState.importedBooks) {
+          const cachedCover = cachedBook.coverUrl?.trim();
+          if (cachedCover) {
+            cachedCoversById.set(cachedBook.id, cachedCover);
+          }
+        }
+
+        const mergedBooks = snapshot.books.map((cloudBook) => {
+          if (cloudBook.coverUrl?.trim()) return cloudBook;
+          const cachedCover = cachedCoversById.get(cloudBook.id);
+          if (!cachedCover) return cloudBook;
+          void repairBookCoverUrlInCloud(uid, cloudBook.id, cachedCover);
+          return { ...cloudBook, coverUrl: cachedCover };
+        });
+
+        const validBookIds = new Set(mergedBooks.map((b) => b.id));
+        const nextLastActive =
+          snapshot.lastActiveBookId && validBookIds.has(snapshot.lastActiveBookId)
+            ? snapshot.lastActiveBookId
+            : mergedBooks[0]?.id ?? null;
+
+        const hydrated: StoredState = {
+          importedBooks: mergedBooks,
+          progressByBookId: snapshot.progressByBookId,
+          bookmarks: snapshot.bookmarks,
+          listeningLog: snapshot.listeningLog,
+          lastActiveBookId: nextLastActive,
+          preferences: basePrefs,
+        };
+
+        setState(hydrated);
+        saveStoredStateForUser(uid, hydrated);
+        setListeningEvents(
+          snapshot.listeningEvents.filter((ev) => ev.kind === 'book')
+        );
+        musicEngine.applyCloudSnapshot(uid, snapshot.musicState);
+        cloudHydratedUidRef.current = uid;
       })
       .catch((err) => {
         if (cancelled) return;
-        setProfileError(
-          err instanceof Error ? err.message : 'Unable to load your saved profile.'
-        );
+        const raw = err instanceof Error ? err.message : '';
+        let friendly = 'Unable to load your saved account data right now.';
+        if (raw.toLowerCase().includes('the client is offline') || raw.toLowerCase().includes('unavailable')) {
+          friendly =
+            'Could not reach cloud sync right now. Check your connection — we will retry automatically when you are back online.';
+        } else if (raw.toLowerCase().includes('permission')) {
+          friendly =
+            'Your session could not access your saved account data. Please sign out and sign in again.';
+        }
+        setProfileError(friendly);
+        setCloudSyncError('Could not finish syncing your account data. Tap Retry Sync to try again.');
+        // Keep cached state usable locally while still preventing destructive cloud overwrites
+        musicEngine.applyCloudSnapshot(uid, null);
       })
       .finally(() => {
-        if (!cancelled) setProfileLoading(false);
+        if (!cancelled) {
+          setProfileLoading(false);
+          setCloudLoading(false);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-    // Only reload when the authenticated user UID changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, authUser?.uid]);
+  }, [showToast, syncAttempt, uid, user]);
+
+  useEffect(() => {
+    if (!cloudSyncError) return;
+    const onOnline = () => setSyncAttempt((n) => n + 1);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [cloudSyncError]);
 
   const refreshElevenLabs = useCallback(async () => {
     setElevenLabsLoading(true);
@@ -257,8 +576,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshElevenLabs();
-    refreshDeepgram();
+    void refreshElevenLabs();
+    void refreshDeepgram();
   }, [refreshDeepgram, refreshElevenLabs]);
 
   const books = state.importedBooks;
@@ -273,11 +592,41 @@ export default function App() {
     ? state.progressByBookId[activeBook.id] ?? null
     : null;
 
-  // Automatically pre-learn every saved book in the background so Companion answers are instant
+  // Automatically pre-learn saved books in the background only while authenticated
   useEffect(() => {
     if (books.length === 0) return;
     void bookLearner.syncLibrary(books, activeBook?.id ?? null);
   }, [books, activeBook?.id]);
+
+  const recordBookEventIfNeeded = useCallback(
+    (book: Audiobook, chapterIndex: number, sentenceIndex: number, positionSeconds: number) => {
+      if (cloudHydratedUidRef.current !== uid || auth.currentUser?.uid !== uid) return;
+      const key = `${book.id}:${chapterIndex}`;
+      if (lastBookEventKeyRef.current === key) return;
+      lastBookEventKeyRef.current = key;
+
+      const ch = book.chapters[chapterIndex] ?? book.chapters[0];
+      void recordListeningEventInCloud(uid, {
+        kind: 'book',
+        itemId: book.id,
+        title: book.title,
+        subtitle: book.author,
+        chapterTitle: ch?.title ?? '',
+        chapterIndex,
+        sentenceIndex,
+        positionSeconds,
+        durationSeconds: ch?.durationSeconds ?? book.totalDurationSeconds ?? 0,
+        playedAtMs: Date.now(),
+      })
+        .then((saved) => {
+          setListeningEvents((prev) => [saved, ...prev].slice(0, 100));
+        })
+        .catch(() => {
+          // Non-blocking history event failure
+        });
+    },
+    [uid]
+  );
 
   const handleUpdateProgress = useCallback(
     (bookId: string, patch: Partial<BookProgress>) => {
@@ -291,28 +640,46 @@ export default function App() {
           lastPlayedAt: Date.now(),
           finished: false,
         };
+        const merged: BookProgress = { ...existing, ...patch };
+        scheduleProgressSync(merged, Boolean(patch.finished));
+        const targetBook = prev.importedBooks.find((b) => b.id === bookId);
+        if (targetBook && (patch.currentTimeSeconds ?? 0) > 0) {
+          recordBookEventIfNeeded(
+            targetBook,
+            merged.chapterIndex,
+            merged.sentenceIndex,
+            merged.currentTimeSeconds
+          );
+        }
         return {
           ...prev,
           progressByBookId: {
             ...prev.progressByBookId,
-            [bookId]: { ...existing, ...patch },
+            [bookId]: merged,
           },
         };
       });
     },
-    []
+    [recordBookEventIfNeeded, scheduleProgressSync]
   );
 
-  const handleLogListeningSeconds = useCallback((seconds: number) => {
-    const key = todayIsoDate();
-    setState((prev) => ({
-      ...prev,
-      listeningLog: {
-        ...prev.listeningLog,
-        [key]: (prev.listeningLog[key] ?? 0) + seconds,
-      },
-    }));
-  }, []);
+  const handleLogListeningSeconds = useCallback(
+    (seconds: number) => {
+      const key = todayIsoDate();
+      setState((prev) => {
+        const nextTotal = (prev.listeningLog[key] ?? 0) + seconds;
+        scheduleHistorySync(key, nextTotal);
+        return {
+          ...prev,
+          listeningLog: {
+            ...prev.listeningLog,
+            [key]: nextTotal,
+          },
+        };
+      });
+    },
+    [scheduleHistorySync]
+  );
 
   const engine = useAudioEngine({
     activeBook,
@@ -337,6 +704,15 @@ export default function App() {
     onUpdateProgress: handleUpdateProgress,
     onLogListeningSeconds: handleLogListeningSeconds,
   });
+
+  // Stop book playback cleanly when AuthenticatedFolio unmounts (on sign-out)
+  const stopAllRef = useRef(engine.stopAll);
+  stopAllRef.current = engine.stopAll;
+  useEffect(() => {
+    return () => {
+      stopAllRef.current();
+    };
+  }, []);
 
   const pendingActionRef = useRef<{
     bookId: string;
@@ -389,9 +765,10 @@ export default function App() {
       engine.stopAll();
       pendingActionRef.current = { bookId: book.id, autoPlay: true };
       setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
+      schedulePrefsSync();
       setActiveView('player');
     },
-    [activeBook?.id, activeView, engine]
+    [activeBook?.id, activeView, engine, schedulePrefsSync]
   );
 
   const handleTogglePlayBookInline = useCallback(
@@ -403,8 +780,9 @@ export default function App() {
       engine.stopAll();
       pendingActionRef.current = { bookId: book.id, autoPlay: true };
       setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
+      schedulePrefsSync();
     },
-    [activeBook?.id, engine]
+    [activeBook?.id, engine, schedulePrefsSync]
   );
 
   const handlePlayChapterInline = useCallback(
@@ -420,8 +798,9 @@ export default function App() {
         chapterIndex,
       };
       setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
+      schedulePrefsSync();
     },
-    [activeBook?.id, engine]
+    [activeBook?.id, engine, schedulePrefsSync]
   );
 
   const handleImportedBook = useCallback(
@@ -431,9 +810,12 @@ export default function App() {
         importedBooks: [book, ...prev.importedBooks],
         lastActiveBookId: startPlaying ? book.id : prev.lastActiveBookId ?? book.id,
       }));
-      // Immediately start learning the uploaded book before the user asks any question
+      if (cloudHydratedUidRef.current === uid) {
+        void saveBookToCloud(uid, book).catch(reportSyncError);
+        schedulePrefsSync();
+      }
       bookLearner.enqueue(book, true, true);
-      showToast(`Imported “${book.title}” — learning for instant Q&A`);
+      showToast(`Imported “${book.title}” — saving to your account`);
       if (startPlaying) {
         engine.stopAll();
         pendingActionRef.current = { bookId: book.id, autoPlay: true };
@@ -442,22 +824,26 @@ export default function App() {
         setActiveView('library');
       }
     },
-    [engine, showToast]
+    [engine, reportSyncError, schedulePrefsSync, showToast, uid]
   );
 
   const handleDeleteBook = useCallback(
-    async (bookId: string) => {
+    (bookId: string) => {
       if (activeBook?.id === bookId) engine.stopAll();
+      pendingActionRef.current =
+        pendingActionRef.current?.bookId === bookId ? null : pendingActionRef.current;
+      pendingProgressRef.current.delete(bookId);
       bookLearner.remove(bookId);
-      await Promise.all([
-        deleteAudioBlob(bookId).catch(() => {}),
-        deleteBookChapters(bookId).catch(() => {}),
-      ]);
+
+      const matchingBookmarkIds = latestStateRef.current.bookmarks
+        .filter((bm) => bm.bookId === bookId)
+        .map((bm) => bm.id);
+
       setState((prev) => {
         const remaining = prev.importedBooks.filter((b) => b.id !== bookId);
         const nextProgress = { ...prev.progressByBookId };
         delete nextProgress[bookId];
-        return {
+        const nextState: StoredState = {
           ...prev,
           importedBooks: remaining,
           progressByBookId: nextProgress,
@@ -465,34 +851,34 @@ export default function App() {
           lastActiveBookId:
             prev.lastActiveBookId === bookId ? remaining[0]?.id ?? null : prev.lastActiveBookId,
         };
+        latestStateRef.current = nextState;
+        saveStoredStateForUser(uid, nextState);
+        return nextState;
       });
+
+      void Promise.resolve()
+        .then(() => deleteAudioBlob(bookId))
+        .catch(() => {});
+      void Promise.resolve()
+        .then(() => deleteBookChapters(bookId))
+        .catch(() => {});
+      void Promise.resolve()
+        .then(() => deleteBookDigest(bookId))
+        .catch(() => {});
+      void Promise.resolve()
+        .then(() => deleteAllOfflineBookData(bookId))
+        .catch(() => {});
+
+      if (cloudHydratedUidRef.current === uid || auth.currentUser?.uid === uid) {
+        void deleteBookFromCloud(uid, bookId).catch(reportSyncError);
+        for (const bmId of matchingBookmarkIds) {
+          void deleteBookmarkFromCloud(uid, bmId).catch(reportSyncError);
+        }
+        schedulePrefsSync();
+      }
       showToast('Removed from library');
     },
-    [activeBook?.id, engine, showToast]
-  );
-
-  const handleUpdateBookCoverStyle = useCallback(
-    (bookId: string, abstractCoverId: string) => {
-      const chosen = ABSTRACT_COVERS.find((c) => c.id === abstractCoverId);
-      setState((prev) => ({
-        ...prev,
-        importedBooks: prev.importedBooks.map((b) =>
-          b.id === bookId
-            ? {
-                ...b,
-                abstractCoverId,
-                coverUrl: undefined,
-                coverGradient: chosen ? chosen.gradient : b.coverGradient,
-                coverAccent: chosen ? chosen.accent : b.coverAccent,
-              }
-            : b
-        ),
-      }));
-      if (chosen) {
-        showToast(`Cover style updated to ${chosen.label}`);
-      }
-    },
-    [showToast]
+    [activeBook?.id, engine, reportSyncError, schedulePrefsSync, showToast, uid]
   );
 
   const handleAddBookmark = useCallback(
@@ -546,9 +932,12 @@ export default function App() {
         createdAt: Date.now(),
       };
       setState((prev) => ({ ...prev, bookmarks: [bm, ...prev.bookmarks] }));
+      if (cloudHydratedUidRef.current === uid) {
+        void saveBookmarkToCloud(uid, bm).catch(reportSyncError);
+      }
       showToast(`Saved bookmark at ${formatDuration(bm.timeSeconds)}`);
     },
-    [activeBook, engine, showToast]
+    [activeBook, engine, reportSyncError, showToast, uid]
   );
 
   const handleJumpToBookmark = useCallback(
@@ -567,17 +956,30 @@ export default function App() {
         engine.stopAll();
         pendingActionRef.current = { bookId: target.id, autoPlay: true, bookmark: bm };
         setState((prev) => ({ ...prev, lastActiveBookId: target.id }));
+        schedulePrefsSync();
       }
     },
-    [activeBook?.id, books, engine]
+    [activeBook?.id, books, engine, schedulePrefsSync]
   );
 
-  const handleUpdateBookmarkNote = useCallback((id: string, note: string) => {
-    setState((prev) => ({
-      ...prev,
-      bookmarks: prev.bookmarks.map((bm) => (bm.id === id ? { ...bm, note } : bm)),
-    }));
-  }, []);
+  const handleUpdateBookmarkNote = useCallback(
+    (id: string, note: string) => {
+      setState((prev) => ({
+        ...prev,
+        bookmarks: prev.bookmarks.map((bm) => (bm.id === id ? { ...bm, note } : bm)),
+      }));
+      if (cloudHydratedUidRef.current !== uid) return;
+      const existingTimer = bookmarkNoteTimersRef.current.get(id);
+      if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+      const timer = window.setTimeout(() => {
+        bookmarkNoteTimersRef.current.delete(id);
+        if (cloudHydratedUidRef.current !== uid || auth.currentUser?.uid !== uid) return;
+        void updateBookmarkNoteInCloud(uid, id, note).catch(reportSyncError);
+      }, 800);
+      bookmarkNoteTimersRef.current.set(id, timer);
+    },
+    [reportSyncError, uid]
+  );
 
   const handleDeleteBookmark = useCallback(
     (id: string) => {
@@ -585,18 +987,21 @@ export default function App() {
         ...prev,
         bookmarks: prev.bookmarks.filter((bm) => bm.id !== id),
       }));
+      if (cloudHydratedUidRef.current === uid) {
+        void deleteBookmarkFromCloud(uid, id).catch(reportSyncError);
+      }
       showToast('Bookmark deleted');
     },
-    [showToast]
+    [reportSyncError, showToast, uid]
   );
 
   const handleUpdatePrefs = useCallback(
     (patch: Partial<UserPreferences>) => {
-      const nextEngine = patch.voiceEngine ?? state.preferences.voiceEngine;
       setState((prev) => ({
         ...prev,
         preferences: { ...prev.preferences, ...patch },
       }));
+      schedulePrefsSync();
 
       const voiceChanged =
         patch.voiceEngine !== undefined ||
@@ -608,7 +1013,6 @@ export default function App() {
         patch.elevenLabsSimilarity !== undefined ||
         patch.elevenLabsStyle !== undefined ||
         patch.deepgramVoiceId !== undefined;
-      void nextEngine;
 
       if (voiceChanged) {
         engine.restartVoiceNow({
@@ -625,7 +1029,7 @@ export default function App() {
         });
       }
     },
-    [engine, state.preferences.voiceEngine]
+    [engine, schedulePrefsSync]
   );
 
   const handleApplyVoiceProfile = useCallback(
@@ -643,6 +1047,7 @@ export default function App() {
           paragraphPauseMs: profile.paragraphPauseMs,
         },
       }));
+      schedulePrefsSync();
       engine.restartVoiceNow({
         voiceEngine: 'browser',
         profileId: profile.id,
@@ -652,7 +1057,7 @@ export default function App() {
       });
       showToast(`Voice set to ${profile.name} (${profile.accent})`);
     },
-    [engine, showToast]
+    [engine, schedulePrefsSync, showToast]
   );
 
   const handleResetVoiceDefaults = useCallback(() => {
@@ -669,6 +1074,7 @@ export default function App() {
         deepgramVoiceName: firstDg?.name ?? DEFAULT_PREFERENCES.deepgramVoiceName,
       },
     }));
+    schedulePrefsSync();
     engine.restartVoiceNow({
       voiceEngine: DEFAULT_PREFERENCES.voiceEngine,
       profileId: DEFAULT_PREFERENCES.voiceProfileId,
@@ -683,7 +1089,7 @@ export default function App() {
       deepgramVoiceId: firstDg?.voice_id ?? DEFAULT_PREFERENCES.deepgramVoiceId,
     });
     showToast('Voice & audio reset to defaults');
-  }, [deepgramVoices, elevenLabsVoices, engine, showToast]);
+  }, [deepgramVoices, elevenLabsVoices, engine, schedulePrefsSync, showToast]);
 
   const handleToggleTheme = useCallback(() => {
     handleUpdatePrefs({
@@ -698,7 +1104,7 @@ export default function App() {
     showToast(`Speed ${next}×`);
   }, [handleUpdatePrefs, showToast, state.preferences.playbackRate]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (mounted only when authenticated)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -801,9 +1207,16 @@ export default function App() {
   const showMiniPlayer = Boolean(activeBook) && activeView !== 'player';
   const profileLabel = userProfile?.displayName
     ? userProfile.displayName.split(/\s+/)[0].slice(0, 14)
-    : authUser
-    ? 'Profile'
-    : 'Sign In';
+    : 'Profile';
+
+  if (cloudLoading && books.length === 0) {
+    return (
+      <LoadingSplash
+        inline
+        message="Opening your library and listening history…"
+      />
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-[#ebe7de] text-[#121614] dark:bg-[#141715] dark:text-[#eae7e0]">
@@ -867,7 +1280,6 @@ export default function App() {
             onJumpToBookmark={handleJumpToBookmark}
             onDeleteBookmark={handleDeleteBookmark}
             onDeleteBook={handleDeleteBook}
-            onUpdateBookCoverStyle={handleUpdateBookCoverStyle}
             onOpenImport={openImport}
             onOpenBookmarks={() => setActiveView('bookmarks')}
             onNotice={showToast}
@@ -962,11 +1374,14 @@ export default function App() {
 
         {activeView === 'profile' && (
           <ProfileView
-            authReady={authReady}
-            user={authUser}
+            authReady
+            user={user}
             profile={userProfile}
             profileLoading={profileLoading}
             profileError={profileError}
+            cloudSyncError={cloudSyncError}
+            onRetrySync={() => setSyncAttempt((n) => n + 1)}
+            listeningEvents={listeningEvents}
             importedCount={books.length}
             bookmarkCount={state.bookmarks.length}
             minutesToday={minutesToday}
@@ -1002,7 +1417,7 @@ export default function App() {
               Folio
             </span>
           </div>
-          <span>Only your imported books. Everything stays privately in this browser.</span>
+          <span>Your books, listening history, and music stay privately synced to your account.</span>
         </div>
       </footer>
 
@@ -1034,6 +1449,123 @@ export default function App() {
         onClose={() => setIsImportOpen(false)}
         onImported={handleImportedBook}
       />
+    </div>
+  );
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [introMinDone, setIntroMinDone] = useState(false);
+  const [splashMounted, setSplashMounted] = useState(true);
+  const [splashFading, setSplashFading] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => readGateTheme());
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const handleThemeSynced = useCallback((nextTheme: 'light' | 'dark') => {
+    setTheme(nextTheme);
+    writeGateTheme(nextTheme);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') root.classList.add('dark');
+    else root.classList.remove('dark');
+  }, [theme]);
+
+  useEffect(() => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const minMs = prefersReducedMotion ? 260 : 950;
+    const timer = window.setTimeout(() => {
+      setIntroMinDone(true);
+    }, minMs);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !introMinDone) return;
+    setSplashFading(true);
+    const fadeTimer = window.setTimeout(() => {
+      setSplashMounted(false);
+    }, 300);
+    return () => window.clearTimeout(fadeTimer);
+  }, [authReady, introMinDone]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  return (
+    <>
+      {!authReady ? (
+        <div className="min-h-screen bg-[#ebe7de] dark:bg-[#141715]" />
+      ) : !authUser ? (
+        <div className="flex min-h-screen flex-col bg-[#ebe7de] text-[#121614] dark:bg-[#141715] dark:text-[#eae7e0]">
+          <header className="sticky top-0 z-30 border-b border-[#c7c0b2] bg-[#ebe7de]/95 backdrop-blur-sm dark:border-[#2c322e] dark:bg-[#141715]/95">
+            <div className="mx-auto flex h-[68px] max-w-6xl items-center justify-between px-4 sm:px-8">
+              <div className="flex items-center gap-2.5">
+                <div className="h-[40px] w-[40px] overflow-hidden rounded-full flex items-center justify-center">
+                  <img
+                    src="/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png"
+                    alt="Folio logo"
+                    className="h-full w-full object-cover scale-[2.4]"
+                  />
+                </div>
+                <span className="font-display text-lg font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0]">
+                  Folio
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+                onClick={() => handleThemeSynced(theme === 'light' ? 'dark' : 'light')}
+                className="folio-btn inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#fcfbf8] text-[#121614] hover:bg-[#f1ede4] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#242926] cursor-pointer"
+              >
+                {theme === 'light' ? (
+                  <Moon className="h-[18px] w-[18px]" strokeWidth={2.2} />
+                ) : (
+                  <Sun className="h-[18px] w-[18px]" strokeWidth={2.2} />
+                )}
+              </button>
+            </div>
+          </header>
+
+          <main className="flex flex-1 items-center justify-center py-4">
+            <div className="w-full">
+              <AuthPanel onSuccessMessage={showToast} />
+            </div>
+          </main>
+
+          <footer className="border-t border-[#c7c0b2] py-5 text-center text-xs sm:text-sm font-medium text-[#49524b] dark:border-[#2c322e] dark:text-[#8f9790]">
+            Sign in or create an account to use Folio and keep your books, listening history, and music synced across devices.
+          </footer>
+        </div>
+      ) : (
+        <AuthenticatedFolio
+          key={authUser.uid}
+          user={authUser}
+          showToast={showToast}
+          onThemeSynced={handleThemeSynced}
+        />
+      )}
+
+      {splashMounted && <LoadingSplash isFading={splashFading} />}
 
       {toast && (
         <div
@@ -1044,6 +1576,6 @@ export default function App() {
           {toast}
         </div>
       )}
-    </div>
+    </>
   );
 }

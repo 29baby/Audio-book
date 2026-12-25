@@ -2228,15 +2228,29 @@ function getDeepgramKey(): string {
 
 const FREE_NEURAL_VOICES = [
   { profileId: 'clara-us', voiceId: 'en-US-AvaNeural', name: 'Clara', gender: 'female', accent: 'American' },
+  { profileId: 'emma-us', voiceId: 'en-US-EmmaMultilingualNeural', name: 'Emma', gender: 'female', accent: 'American' },
+  { profileId: 'aria-us', voiceId: 'en-US-AriaNeural', name: 'Aria', gender: 'female', accent: 'American' },
+  { profileId: 'michelle-us', voiceId: 'en-US-MichelleNeural', name: 'Michelle', gender: 'female', accent: 'American' },
   { profileId: 'eleanor-gb', voiceId: 'en-GB-SoniaNeural', name: 'Eleanor', gender: 'female', accent: 'British' },
+  { profileId: 'libby-gb', voiceId: 'en-GB-LibbyNeural', name: 'Libby', gender: 'female', accent: 'British' },
   { profileId: 'meera-in', voiceId: 'en-IN-NeerjaExpressiveNeural', name: 'Meera', gender: 'female', accent: 'Indian' },
   { profileId: 'sienna-au', voiceId: 'en-AU-NatashaNeural', name: 'Sienna', gender: 'female', accent: 'Australian' },
   { profileId: 'aoife-ie', voiceId: 'en-GB-HollieNeural', name: 'Aoife', gender: 'female', accent: 'Irish' },
+  { profileId: 'emily-ie', voiceId: 'en-IE-EmilyNeural', name: 'Emily', gender: 'female', accent: 'Irish' },
+  { profileId: 'chloe-ca', voiceId: 'en-CA-ClaraNeural', name: 'Chloe', gender: 'female', accent: 'Canadian' },
+  { profileId: 'leah-za', voiceId: 'en-ZA-LeahNeural', name: 'Leah', gender: 'female', accent: 'South African' },
   { profileId: 'marcus-us', voiceId: 'en-US-ChristopherNeural', name: 'Marcus', gender: 'male', accent: 'American' },
+  { profileId: 'andrew-us', voiceId: 'en-US-AndrewMultilingualNeural', name: 'Andrew', gender: 'male', accent: 'American' },
+  { profileId: 'brian-us', voiceId: 'en-US-BrianMultilingualNeural', name: 'Brian', gender: 'male', accent: 'American' },
+  { profileId: 'guy-us', voiceId: 'en-US-GuyNeural', name: 'Guy', gender: 'male', accent: 'American' },
   { profileId: 'arthur-gb', voiceId: 'en-GB-RyanNeural', name: 'Arthur', gender: 'male', accent: 'British' },
+  { profileId: 'oliver-gb', voiceId: 'en-GB-OliverNeural', name: 'Oliver', gender: 'male', accent: 'British' },
   { profileId: 'rohan-in', voiceId: 'en-IN-PrabhatNeural', name: 'Rohan', gender: 'male', accent: 'Indian' },
   { profileId: 'callum-sc', voiceId: 'en-IE-ConnorNeural', name: 'Callum', gender: 'male', accent: 'Scottish' },
   { profileId: 'liam-au', voiceId: 'en-NZ-MitchellNeural', name: 'Liam', gender: 'male', accent: 'Australian' },
+  { profileId: 'william-au', voiceId: 'en-AU-WilliamMultilingualNeural', name: 'William', gender: 'male', accent: 'Australian' },
+  { profileId: 'noah-ca', voiceId: 'en-CA-LiamNeural', name: 'Noah', gender: 'male', accent: 'Canadian' },
+  { profileId: 'luke-za', voiceId: 'en-ZA-LukeNeural', name: 'Luke', gender: 'male', accent: 'South African' },
 ] as const;
 
 const FREE_PROFILE_TO_EDGE = new Map<string, string>(

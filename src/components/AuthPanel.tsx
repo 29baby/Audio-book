@@ -9,7 +9,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth, createAppleProvider, googleProvider } from '../services/firebase';
-import { ABSTRACT_COVERS } from '../utils/coverArt';
+import authHeroArt from '../assets/images/cover_botanical_noir_1797930060882.jpg';
 
 type AuthMode = 'signin' | 'signup' | 'forgot';
 
@@ -61,8 +61,6 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
   const [activeProvider, setActiveProvider] = useState<'google' | 'apple' | 'email' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  const heroArt = ABSTRACT_COVERS[0];
 
   const handleGoogleSignIn = async () => {
     setError(null);
@@ -164,13 +162,13 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
         <div
           className="relative hidden md:flex flex-col justify-between p-8 text-white overflow-hidden"
           style={{
-            background: `linear-gradient(155deg, ${heroArt.gradient[0]} 0%, ${heroArt.gradient[1]} 100%)`,
+            background: 'linear-gradient(155deg, #0c3525 0%, #d8a3ad 100%)',
           }}
         >
           <img
-            src={heroArt.src}
-            alt="Abstract botanical pink and dark green cover artwork"
-            className={`absolute inset-0 h-full w-full object-cover ${heroArt.zoomClass}`}
+            src={authHeroArt}
+            alt="Abstract botanical pink and dark green artwork"
+            className="absolute inset-0 h-full w-full object-cover scale-[1.10]"
           />
           <div
             aria-hidden="true"
@@ -182,12 +180,12 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
               Folio Account
             </p>
             <h2 className="mt-3 font-display text-3xl font-semibold leading-tight text-white">
-              Your reading profile, saved cleanly.
+              Your entire library, everywhere you listen.
             </h2>
           </div>
 
           <p className="relative z-10 text-sm leading-relaxed text-[#f0e2e6]">
-            Save your display name, daily listening goal, favorite category, and theme preferences under your private profile.
+            Sign in to use Folio. Your uploaded books, exact chapter and sentence progress, bookmarks, listening history, music favorites, and studio settings stay synced privately to your account across devices.
           </p>
         </div>
 
@@ -203,9 +201,9 @@ export function AuthPanel({ onSuccessMessage }: AuthPanelProps) {
             </h1>
             <p className="mt-1.5 text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5]">
               {mode === 'signin'
-                ? 'Access your saved profile and reading preferences.'
+                ? 'Sign in to access your synced books, listening history, music, and tools.'
                 : mode === 'signup'
-                ? 'Save your profile details and daily listening goal.'
+                ? 'Create an account to save your books, history, music, and settings across devices.'
                 : 'Enter your email and we’ll send a reset link.'}
             </p>
           </div>

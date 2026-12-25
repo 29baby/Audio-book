@@ -40,7 +40,6 @@ import { ModernFireplaceRoom } from './ModernFireplaceRoom';
 import { ListeningRhythmCard } from './ListeningRhythmCard';
 import { MusicLibrarySection } from './MusicLibrarySection';
 import { BookshelfMusicBranch } from './BookshelfMusicBranch';
-import { ABSTRACT_COVERS } from '../utils/coverArt';
 import shelfTopArt from '../assets/images/shelf_top_roman_flowers_1798109993602.jpg';
 import shelfEmptyBayArt from '../assets/images/shelf_empty_oak_bay_1798114776681.jpg';
 import {
@@ -92,7 +91,6 @@ interface LibraryViewProps {
   onOpenImport: (tab?: 'file' | 'text' | 'link') => void;
   onOpenBookmarks: () => void;
   onNotice?: (message: string) => void;
-  onUpdateBookCoverStyle?: (bookId: string, abstractCoverId: string) => void;
 }
 
 const GENRE_FILTERS: Genre[] = [
@@ -138,7 +136,6 @@ export function LibraryView({
   onOpenImport,
   onOpenBookmarks,
   onNotice,
-  onUpdateBookCoverStyle,
 }: LibraryViewProps) {
   const [genreFilter, setGenreFilter] = useState<Genre>('All');
   const [layoutMode, setLayoutMode] = useState<LibraryLayoutMode>('shelf');
@@ -184,14 +181,15 @@ export function LibraryView({
     };
   }, []);
 
-  // Adapt books-per-shelf dynamically so every row sits squarely on a real plank
+  // Adapt books-per-shelf dynamically so every row sits squarely on a real plank across mobile & desktop
   useEffect(() => {
     const el = bookcaseRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const updateCapacity = (width: number) => {
-      if (width < 520) setShelfCapacity(2);
-      else if (width < 760) setShelfCapacity(3);
-      else setShelfCapacity(4);
+      if (width < 540) setShelfCapacity(2);
+      else if (width < 820) setShelfCapacity(3);
+      else if (width < 1120) setShelfCapacity(4);
+      else setShelfCapacity(5);
     };
     updateCapacity(el.clientWidth);
     const observer = new ResizeObserver((entries) => {
@@ -222,6 +220,7 @@ export function LibraryView({
   }, [activeBookId, books, progressByBookId, selectedBookId]);
 
   useEffect(() => {
+    setConfirmDeleteId(null);
     if (!deskBook) return;
     const savedIdx = progressByBookId[deskBook.id]?.chapterIndex ?? 0;
     const targetIdx = deskBook.id === activeBookId ? activeChapterIndex : savedIdx;
@@ -347,31 +346,42 @@ export function LibraryView({
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8 space-y-7 sm:space-y-8 pb-10">
+    <div className="w-full pb-10">
       {/* ====================================================================
-          MODERN FIREPLACE LIVING ROOM (BEFORE YOUR LIBRARY)
+          MODERN FIREPLACE LIVING ROOM (FULL-BLEED HERO AT VERY TOP)
          ==================================================================== */}
-      <ModernFireplaceRoom />
+      <ModernFireplaceRoom
+        books={books}
+        progressByBookId={progressByBookId}
+        activeBookId={activeBookId}
+        isPlaying={isPlaying}
+        onSelectBook={(book) => handleSelectBookForDesk(book, true)}
+        onScrollToShelf={() => {
+          bookcaseRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
+        onOpenImport={() => onOpenImport('file')}
+      />
 
       {/* ====================================================================
-          1. UNIFIED WHITE-OAK BOOKCASE (FRONT & CENTER)
+          1. UNIFIED WHITE-OAK BOOKCASE (FULL-WIDTH VERTICAL SIDES TO MARGINS)
          ==================================================================== */}
       <section
+        id="bookshelf-section"
         ref={bookcaseRef}
         aria-label="Bookshelf"
         className="folio-bookcase"
       >
         {/* Top Wooden Cabinet Rail (Add, Collections, Title, Grid/List, Edit) */}
-        <div className="folio-bookcase-rail px-3.5 py-3 sm:px-6 sm:py-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="folio-bookcase-rail px-2 py-2 min-[360px]:px-2.5 min-[360px]:py-2.5 sm:px-6 sm:py-3.5 lg:px-10">
+          <div className="flex items-center justify-between gap-1.5 min-[360px]:gap-2 sm:gap-3">
             {/* Left: Import & Collections */}
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => onOpenImport('file')}
-                className="folio-wood-btn inline-flex h-10 items-center gap-1.5 rounded-lg px-3.5 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                className="folio-wood-btn inline-flex h-8 min-[360px]:h-9 sm:h-10 items-center gap-1 sm:gap-1.5 rounded-lg px-2 min-[360px]:px-2.5 sm:px-3.5 text-[11px] min-[360px]:text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Plus className="h-[18px] w-[18px]" strokeWidth={2.5} />
+                <Plus className="h-[14px] w-[14px] min-[360px]:h-[16px] min-[360px]:w-[16px] sm:h-[18px] sm:w-[18px]" strokeWidth={2.5} />
                 Add
               </button>
 
@@ -379,7 +389,7 @@ export function LibraryView({
                 value={genreFilter}
                 onChange={(e) => setGenreFilter(e.target.value as Genre)}
                 aria-label="Filter collection"
-                className="folio-wood-btn h-10 rounded-lg px-3 text-xs sm:text-sm font-semibold cursor-pointer"
+                className="folio-wood-btn h-8 min-[360px]:h-9 sm:h-10 max-w-[96px] min-[360px]:max-w-[126px] sm:max-w-none truncate rounded-lg px-1.5 min-[360px]:px-2 sm:px-3 text-[11px] min-[360px]:text-xs sm:text-sm font-semibold cursor-pointer"
               >
                 {GENRE_FILTERS.map((g) => (
                   <option
@@ -399,7 +409,7 @@ export function LibraryView({
             </span>
 
             {/* Right: Shelf / List Toggle + Edit */}
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2.5 shrink-0">
               <div
                 role="group"
                 aria-label="Library view mode"
@@ -411,9 +421,9 @@ export function LibraryView({
                   onClick={() => setLayoutMode('shelf')}
                   aria-label="Bookshelf view"
                   title="Bookshelf view"
-                  className="folio-wood-btn flex h-10 w-11 items-center justify-center border-0 rounded-none cursor-pointer"
+                  className="folio-wood-btn flex h-8 w-8 min-[360px]:h-9 min-[360px]:w-9 sm:h-10 sm:w-11 items-center justify-center border-0 rounded-none cursor-pointer"
                 >
-                  <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={2.4} />
+                  <LayoutGrid className="h-[15px] w-[15px] min-[360px]:h-[16px] min-[360px]:w-[16px] sm:h-[18px] sm:w-[18px]" strokeWidth={2.4} />
                 </button>
                 <button
                   type="button"
@@ -421,9 +431,9 @@ export function LibraryView({
                   onClick={() => setLayoutMode('list')}
                   aria-label="List view"
                   title="List view"
-                  className="folio-wood-btn flex h-10 w-11 items-center justify-center border-0 border-l border-[#624222]/38 dark:border-[#1c130c] rounded-none cursor-pointer"
+                  className="folio-wood-btn flex h-8 w-8 min-[360px]:h-9 min-[360px]:w-9 sm:h-10 sm:w-11 items-center justify-center border-0 border-l border-[#624222]/38 dark:border-[#1c130c] rounded-none cursor-pointer"
                 >
-                  <List className="h-[18px] w-[18px]" strokeWidth={2.4} />
+                  <List className="h-[15px] w-[15px] min-[360px]:h-[16px] min-[360px]:w-[16px] sm:h-[18px] sm:w-[18px]" strokeWidth={2.4} />
                 </button>
               </div>
 
@@ -435,7 +445,7 @@ export function LibraryView({
                     setIsEditMode((prev) => !prev);
                     setConfirmDeleteId(null);
                   }}
-                  className="folio-wood-btn h-10 rounded-lg px-3.5 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                  className="folio-wood-btn h-8 min-[360px]:h-9 sm:h-10 rounded-lg px-2 min-[360px]:px-2.5 sm:px-3.5 text-[11px] min-[360px]:text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
                 >
                   {isEditMode ? 'Done' : 'Edit'}
                 </button>
@@ -449,14 +459,14 @@ export function LibraryView({
           <div className="folio-bookcase-stile-left" aria-hidden="true" />
 
           <div className="folio-bookcase-interior">
-            {/* Flat wooden top shelf display with jars of flowers, stone Roman carvings, and centered round Music Medallion */}
+            {/* Flat wooden top shelf display with jars of flowers, stone Roman carvings, and centered Music strip */}
             <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
-              <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+              <div className="relative h-[215px] w-full overflow-hidden sm:h-[295px] md:h-[345px] lg:h-[390px] xl:h-[420px]">
                 <img
                   src={shelfTopArt}
                   alt="Warm wooden top shelf holding glass and stoneware jars of flowers beside carved stone Roman sculptures"
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                  className="absolute inset-0 h-full w-full scale-[1.12] sm:scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
                 />
                 <div
                   aria-hidden="true"
@@ -467,7 +477,7 @@ export function LibraryView({
                   }}
                 />
                 {/* Straight embroidered Music Library strip positioned comfortably in the center oak wall clear of top wall and artifacts */}
-                <div className="pointer-events-none absolute inset-0 z-10 flex items-start justify-center pt-6 sm:pt-9 lg:pt-12">
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-start justify-center pt-3.5 sm:pt-8 lg:pt-11">
                   <BookshelfMusicBranch
                     variant="wall-round"
                     onGoToFullPlayer={() => {
@@ -483,16 +493,16 @@ export function LibraryView({
             </div>
 
             {books.length === 0 ? (
-              /* EMPTY LIBRARY — Exact replicated wooden shelf bays displaying three tactile import cards */
+              /* EMPTY LIBRARY — Exact replicated wooden shelf bays */
               <div>
                 <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
-                  <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                  <div className="relative h-[215px] w-full overflow-hidden sm:h-[295px] md:h-[345px] lg:h-[390px] xl:h-[420px]">
                     <img
                       src={shelfEmptyBayArt}
                       alt=""
                       aria-hidden="true"
                       referrerPolicy="no-referrer"
-                      className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                      className="absolute inset-0 h-full w-full scale-[1.12] sm:scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
                     />
                     <div
                       aria-hidden="true"
@@ -503,8 +513,8 @@ export function LibraryView({
                       }}
                     />
 
-                    <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-6 text-center">
-                      <p className="font-display text-xl sm:text-2xl font-semibold text-[#2b1b0e] dark:text-[#ebe3d5]">
+                    <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-5 text-center">
+                      <p className="font-display text-lg sm:text-2xl font-semibold text-[#2b1b0e] dark:text-[#ebe3d5]">
                         Your Bookshelf is Ready
                       </p>
                       <p className="mt-1.5 max-w-md text-xs sm:text-sm font-medium text-[#442810]/85 dark:text-[#d5c7b3]/85">
@@ -513,7 +523,7 @@ export function LibraryView({
                       <button
                         type="button"
                         onClick={() => onOpenImport('file')}
-                        className="folio-wood-btn mt-4 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold cursor-pointer shadow-md"
+                        className="folio-wood-btn mt-3.5 sm:mt-4 inline-flex items-center gap-2 rounded-xl px-4 py-2 sm:py-2.5 text-xs sm:text-sm font-semibold cursor-pointer shadow-md"
                       >
                         <Plus className="h-4 w-4" strokeWidth={2.5} />
                         <span>Add Your First Book</span>
@@ -521,20 +531,20 @@ export function LibraryView({
                     </div>
                   </div>
                   <div className="folio-shelf-lip flex items-center justify-center px-3">
-                    <span className="truncate text-xs font-semibold tracking-wide text-[#2b1b0e] dark:text-[#ebe3d5]">
+                    <span className="truncate text-[11px] sm:text-xs font-semibold tracking-wide text-[#2b1b0e] dark:text-[#ebe3d5]">
                       Empty oak bookcase · Ready for your reading collection
                     </span>
                   </div>
                 </div>
 
                 <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
-                  <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                  <div className="relative h-[215px] w-full overflow-hidden sm:h-[295px] md:h-[345px] lg:h-[390px] xl:h-[420px]">
                     <img
                       src={shelfEmptyBayArt}
                       alt=""
                       aria-hidden="true"
                       referrerPolicy="no-referrer"
-                      className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                      className="absolute inset-0 h-full w-full scale-[1.12] sm:scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
                     />
                     <div
                       aria-hidden="true"
@@ -551,13 +561,13 @@ export function LibraryView({
             ) : filteredBooks.length === 0 ? (
               /* NO MATCHING FILTER */
               <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
-                <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                <div className="relative h-[215px] w-full overflow-hidden sm:h-[295px] md:h-[345px] lg:h-[390px] xl:h-[420px]">
                   <img
                     src={shelfEmptyBayArt}
                     alt=""
                     aria-hidden="true"
                     referrerPolicy="no-referrer"
-                    className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                    className="absolute inset-0 h-full w-full scale-[1.12] sm:scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
                   />
                   <div
                     aria-hidden="true"
@@ -567,8 +577,8 @@ export function LibraryView({
                         'linear-gradient(180deg, rgba(16, 11, 7, 0.36) 0%, rgba(28, 19, 12, 0.16) 55%, rgba(20, 14, 9, 0.34) 100%)',
                     }}
                   />
-                  <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-8 text-center">
-                    <p className="font-display text-2xl font-semibold text-[#2b1b0e] dark:text-[#ebe3d5]">
+                  <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-6 text-center">
+                    <p className="font-display text-xl sm:text-2xl font-semibold text-[#2b1b0e] dark:text-[#ebe3d5]">
                       No matching items on this shelf
                     </p>
                     <button
@@ -594,13 +604,13 @@ export function LibraryView({
                     key={`shelf-${rowIdx}`}
                     className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]"
                   >
-                    <div className="relative h-[230px] w-full overflow-hidden sm:h-[290px] lg:h-[345px]">
+                    <div className="relative h-[215px] w-full overflow-hidden sm:h-[295px] md:h-[345px] lg:h-[390px] xl:h-[420px]">
                       <img
                         src={shelfEmptyBayArt}
                         alt=""
                         aria-hidden="true"
                         referrerPolicy="no-referrer"
-                        className="absolute inset-0 h-full w-full scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
+                        className="absolute inset-0 h-full w-full scale-[1.12] sm:scale-[1.15] object-cover object-[49.5%_80%] select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.44] dark:contrast-[1.08] dark:sepia-[0.12]"
                       />
                       <div
                         aria-hidden="true"
@@ -611,9 +621,9 @@ export function LibraryView({
                         }}
                       />
 
-                      <div className="relative z-10 flex h-full w-full flex-col justify-end px-[24px] pb-[15px] sm:px-[54px] sm:pb-[21px] lg:px-[62px] lg:pb-[25px]">
+                      <div className="relative z-10 flex h-full w-full flex-col justify-end px-[16px] pb-[12px] sm:px-[44px] sm:pb-[20px] lg:px-[56px] lg:pb-[24px]">
                         <div
-                          className="grid items-end justify-items-center gap-3.5 sm:gap-5 lg:gap-6"
+                          className="grid items-end justify-items-center gap-3 sm:gap-5 lg:gap-6"
                           style={{
                             gridTemplateColumns: `repeat(${shelfCapacity}, minmax(0, 1fr))`,
                           }}
@@ -647,7 +657,7 @@ export function LibraryView({
                                             book={book}
                                             showTitleOnFallback={false}
                                             naturalSize={true}
-                                            naturalMaxHeightClass="max-h-[184px] sm:max-h-[240px] lg:max-h-[292px]"
+                                            naturalMaxHeightClass="max-h-[160px] min-[370px]:max-h-[186px] sm:max-h-[238px] lg:max-h-[276px] xl:max-h-[292px]"
                                             aspectClass="aspect-[2/3]"
                                             disableZoom={true}
                                             className="block max-w-full"
@@ -658,7 +668,7 @@ export function LibraryView({
                                             showTitleOnFallback={false}
                                             aspectClass="aspect-[2/3]"
                                             objectFit="cover"
-                                            className="w-[122px] sm:w-[152px] lg:w-[178px] max-w-full"
+                                            className="w-[106px] min-[370px]:w-[124px] sm:w-[158px] lg:w-[184px] xl:w-[194px] max-w-full"
                                           />
                                         )}
 
@@ -686,23 +696,27 @@ export function LibraryView({
 
                                       {/* Edit / Delete Mode Overlay */}
                                       {isEditMode && (
-                                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/52 p-2.5 backdrop-blur-[1px]">
+                                        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-1.5 rounded-[inherit] bg-black/58 p-2 backdrop-blur-[1px]">
                                           {confirmDeleteId === book.id ? (
-                                            <div className="flex flex-col gap-2 w-full">
+                                            <div className="flex w-full max-w-[120px] flex-col gap-1.5">
                                               <button
                                                 type="button"
-                                                onClick={() => {
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
                                                   onDeleteBook(book.id);
                                                   setConfirmDeleteId(null);
                                                 }}
-                                                className="w-full rounded-lg bg-[#9b3a3a] px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+                                                className="w-full rounded-lg bg-[#9b3a3a] px-2 py-1.5 text-[11px] sm:text-xs font-semibold text-white hover:bg-[#b54444] cursor-pointer shadow-sm"
                                               >
                                                 Delete
                                               </button>
                                               <button
                                                 type="button"
-                                                onClick={() => setConfirmDeleteId(null)}
-                                                className="w-full rounded-lg bg-[#fcfbf8]/95 px-3 py-1.5 text-xs font-semibold text-[#121614] cursor-pointer"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setConfirmDeleteId(null);
+                                                }}
+                                                className="w-full rounded-lg bg-[#fcfbf8]/95 px-2 py-1.5 text-[11px] sm:text-xs font-semibold text-[#121614] hover:bg-white cursor-pointer shadow-sm"
                                               >
                                                 Cancel
                                               </button>
@@ -710,11 +724,14 @@ export function LibraryView({
                                           ) : (
                                             <button
                                               type="button"
-                                              onClick={() => setConfirmDeleteId(book.id)}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setConfirmDeleteId(book.id);
+                                              }}
                                               aria-label={`Remove ${book.title}`}
-                                              className="flex h-12 w-12 items-center justify-center rounded-full bg-[#9b3a3a] text-white shadow-md hover:bg-[#b54444] cursor-pointer"
+                                              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#9b3a3a] text-white shadow-md hover:bg-[#b54444] cursor-pointer transition-transform hover:scale-105"
                                             >
-                                              <Trash2 className="h-6 w-6" strokeWidth={2.4} />
+                                              <Trash2 className="h-5 w-5" strokeWidth={2.4} />
                                             </button>
                                           )}
                                         </div>
@@ -881,6 +898,7 @@ export function LibraryView({
         <div className="folio-bookcase-bottom" aria-hidden="true" />
       </section>
 
+      <div className="mx-auto w-full max-w-6xl overflow-x-hidden px-3.5 pt-6 sm:px-8 sm:pt-8 space-y-6 sm:space-y-8">
       {/* ====================================================================
           2. INDEPENDENT READING DESK — Browse, Preview, Control & Annotate
              Directly Inside the Library Without Jumping to Player
@@ -891,11 +909,11 @@ export function LibraryView({
           aria-label="Selected book desk"
           className="folio-card scroll-mt-20 rounded-2xl bg-[#fcfbf8] dark:bg-[#191e1b] overflow-hidden"
         >
-          <div className="grid lg:grid-cols-[1.05fr_1fr] divide-y lg:divide-y-0 lg:divide-x divide-[#dad4c6] dark:divide-[#2c322e]">
+          <div className="grid grid-cols-1 min-w-0 lg:grid-cols-[1.05fr_1fr] divide-y lg:divide-y-0 lg:divide-x divide-[#dad4c6] dark:divide-[#2c322e]">
             {/* Left Side: Book Identity + Independent Inline Playback Controls */}
-            <div className="p-6 sm:p-8 flex flex-col justify-between gap-6">
-              <div className="flex gap-4 sm:gap-6 items-start">
-                <div className="w-24 sm:w-28 shrink-0 overflow-hidden rounded-xl">
+            <div className="min-w-0 p-4 sm:p-8 flex flex-col justify-between gap-5 sm:gap-6">
+              <div className="flex gap-3.5 sm:gap-6 items-start">
+                <div className="w-20 sm:w-28 shrink-0 overflow-hidden rounded-xl">
                   <CoverArt
                     book={deskBook}
                     showTitleOnFallback={false}
@@ -944,43 +962,6 @@ export function LibraryView({
                       {deskIsActive &&
                         ` · Position ${formatDuration(activeCurrentTime)}`}
                     </p>
-                  </div>
-
-                  {/* Fallback Cover Style Selector */}
-                  <div className="pt-1">
-                    <div className="flex items-center justify-between text-xs font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
-                      <span>Cover Style</span>
-                      <span className="text-[11px] font-medium text-[#49524b] dark:text-[#a4aba5]">
-                        {ABSTRACT_COVERS.find((c) => c.id === deskBook.abstractCoverId)?.label || 'Botanical Noir'}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-2 overflow-x-auto pb-1">
-                      {ABSTRACT_COVERS.map((cover) => {
-                        const isCurrent =
-                          (deskBook.abstractCoverId || 'botanical-noir') === cover.id &&
-                          !deskBook.coverUrl;
-                        return (
-                          <button
-                            key={cover.id}
-                            type="button"
-                            title={`Use ${cover.label} cover`}
-                            aria-label={`Use ${cover.label} cover`}
-                            onClick={() => onUpdateBookCoverStyle?.(deskBook.id, cover.id)}
-                            className={`relative h-10 w-8 shrink-0 overflow-hidden rounded-md border border-[#b0a99b] dark:border-[#353c37] cursor-pointer transition-transform ${
-                              isCurrent
-                                ? 'scale-105 ring-2 ring-[#1a3b2b] dark:ring-[#b8cfc0]'
-                                : 'opacity-70 hover:opacity-100'
-                            }`}
-                          >
-                            <img
-                              src={cover.src}
-                              alt={cover.label}
-                              className="h-full w-full object-cover"
-                            />
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
                 </div>
               </div>
@@ -1057,6 +1038,39 @@ export function LibraryView({
                     <BookOpen className="h-[18px] w-[18px]" strokeWidth={2.35} />
                     Open Player
                   </button>
+
+                  {confirmDeleteId === `desk-${deskBook.id}` ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteBook(deskBook.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="inline-flex min-h-[40px] items-center rounded-xl bg-[#9b3a3a] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#b54444] cursor-pointer whitespace-nowrap"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        aria-label="Cancel delete"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#49524b] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#a4aba5] cursor-pointer"
+                      >
+                        <X className="h-4 w-4" strokeWidth={2.4} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(`desk-${deskBook.id}`)}
+                      aria-label={`Delete ${deskDisplayTitle}`}
+                      title="Delete book"
+                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#c7c0b2] bg-[#f4f1ea] text-[#6d3838] hover:border-[#b57a7a] hover:bg-[#f9eded] hover:text-[#8f2e2e] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#c79a9a] dark:hover:bg-[#332222] cursor-pointer transition-colors"
+                    >
+                      <Trash2 className="h-[18px] w-[18px]" strokeWidth={2.3} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Inline Quick Note Composer */}
@@ -1085,7 +1099,7 @@ export function LibraryView({
 
             {/* Right Side: Interactive Chapters / Passage Preview / Book Notes / Companion */}
             <div
-              className={`flex flex-col ${
+              className={`flex min-w-0 flex-col ${
                 deskTab === 'companion'
                   ? 'min-h-[410px] max-h-[540px]'
                   : 'min-h-[290px] max-h-[380px]'
@@ -1527,31 +1541,31 @@ export function LibraryView({
       )}
 
       {/* Compact Quick Import Strip */}
-      <div className="grid grid-cols-3 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
+      <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
         <button
           type="button"
           onClick={() => onOpenImport('file')}
-          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-3 py-2.5 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
+          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-2 py-2.5 text-[11px] sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
         >
-          <Upload className="h-[18px] w-[18px] shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.4} />
-          <span className="sm:hidden">Upload File</span>
+          <Upload className="h-[16px] w-[16px] sm:h-[18px] sm:w-[18px] shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.4} />
+          <span className="sm:hidden truncate">Upload File</span>
           <span className="hidden sm:inline">Upload EPUB / PDF / Audio</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenImport('text')}
-          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-3 py-2.5 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
+          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-2 py-2.5 text-[11px] sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
         >
-          <FileText className="h-[18px] w-[18px] shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.4} />
-          <span>Paste Text</span>
+          <FileText className="h-[16px] w-[16px] sm:h-[18px] sm:w-[18px] shrink-0 text-[#1a3b2b] dark:text-[#b8cfc0]" strokeWidth={2.4} />
+          <span className="truncate">Paste Text</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenImport('link')}
-          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-3 py-2.5 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
+          className="folio-btn inline-flex min-h-[46px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl border-[#b0a99b] bg-[#fcfbf8] px-2 py-2.5 text-[11px] sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#252b27] sm:px-4 cursor-pointer whitespace-nowrap"
         >
-          <Link2 className="h-[18px] w-[18px] shrink-0 text-[#5d2833] dark:text-[#c9a4aa]" strokeWidth={2.4} />
-          <span>Add Link</span>
+          <Link2 className="h-[16px] w-[16px] sm:h-[18px] sm:w-[18px] shrink-0 text-[#5d2833] dark:text-[#c9a4aa]" strokeWidth={2.4} />
+          <span className="truncate">Add Link</span>
         </button>
       </div>
 
@@ -1726,6 +1740,7 @@ export function LibraryView({
           </span>
         </footer>
       )}
+      </div>
     </div>
   );
 }

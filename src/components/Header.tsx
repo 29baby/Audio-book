@@ -52,15 +52,15 @@ export function Header({
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#bfb8a8] bg-[#f8f6f1]/95 backdrop-blur-sm dark:border-[#2c322e] dark:bg-[#141715]/95">
-      <div className="mx-auto flex h-[74px] sm:h-[78px] max-w-6xl items-center justify-between gap-4 px-4 sm:px-8">
-        {/* Brand Emblem (+35%) */}
+      <div className="mx-auto flex h-[60px] sm:h-[74px] max-w-6xl items-center justify-between gap-3 sm:gap-4 px-3 sm:px-8">
+        {/* Brand Emblem */}
         <button
           type="button"
           onClick={() => onNavigate('library')}
           className="flex shrink-0 items-center cursor-pointer group"
           aria-label="Go to Library"
         >
-          <div className="h-[54px] w-[54px] sm:h-[59px] sm:w-[59px] overflow-hidden rounded-full border border-[#b8b1a3] dark:border-[#3b2e24] shadow-sm flex items-center justify-center bg-[#141715] shrink-0">
+          <div className="h-[44px] w-[44px] sm:h-[56px] sm:w-[56px] overflow-hidden rounded-full border border-[#b8b1a3] dark:border-[#3b2e24] shadow-sm flex items-center justify-center bg-[#141715] shrink-0">
             <img
               src="/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png"
               alt="Library home"
@@ -96,7 +96,7 @@ export function Header({
           <button
             type="button"
             onClick={onOpenImport}
-            className="folio-btn inline-flex items-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-4 sm:px-5 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] whitespace-nowrap shrink-0 cursor-pointer min-h-[40px] sm:min-h-[44px]"
+            className="folio-btn inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-3.5 sm:px-5 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] whitespace-nowrap shrink-0 cursor-pointer min-h-[40px] sm:min-h-[44px]"
           >
             <Plus className="h-[18px] w-[18px]" strokeWidth={2.5} />
             <span>Import</span>

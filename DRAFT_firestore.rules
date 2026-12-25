@@ -1,0 +1,969 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(id) {
+      return id is string &&
+        id.size() == 10 &&
+        id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidHttpsOrEmpty(val, maxLen) {
+      return val is string &&
+        val.size() <= maxLen &&
+        (val.size() == 0 || val.matches('^https://.*'));
+    }
+
+    function isValidUrlOrEmpty(val, maxLen) {
+      return val is string &&
+        val.size() <= maxLen &&
+        (val.size() == 0 || val.matches('^https?://.*'));
+    }
+
+    function isValidCoverUrlOrEmpty(val) {
+      return val is string &&
+        (val.size() == 0 ||
+          (val.size() <= 2000 && val.matches('^https?://.*')) ||
+          (val.size() <= 160000 &&
+            val.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$')));
+    }
+
+    function isValidStringList(arr, maxSize) {
+      return arr is list &&
+        arr.size() <= maxSize &&
+        (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidNumber(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'displayName',
+        'email',
+        'photoURL',
+        'bio',
+        'favoriteGenre',
+        'dailyGoalMinutes',
+        'preferredVoiceEngine',
+        'preferredTheme',
+        'authProvider',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'displayName',
+        'email',
+        'photoURL',
+        'bio',
+        'favoriteGenre',
+        'dailyGoalMinutes',
+        'preferredVoiceEngine',
+        'preferredTheme',
+        'authProvider',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.uid is string &&
+      data.uid == userId &&
+      data.uid == request.auth.uid &&
+      data.displayName is string &&
+      data.displayName.size() >= 1 &&
+      data.displayName.size() <= 80 &&
+      data.email is string &&
+      data.email.size() <= 160 &&
+      isValidHttpsOrEmpty(data.photoURL, 500) &&
+      data.bio is string &&
+      data.bio.size() <= 300 &&
+      data.favoriteGenre in ['Books', 'Articles', 'Study & Notes', 'Audio Files'] &&
+      data.dailyGoalMinutes is int &&
+      data.dailyGoalMinutes >= 5 &&
+      data.dailyGoalMinutes <= 480 &&
+      data.preferredVoiceEngine in ['browser', 'elevenlabs', 'deepgram'] &&
+      data.preferredTheme in ['light', 'dark'] &&
+      data.authProvider is string &&
+      data.authProvider.size() <= 60 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserBook(data, userId, bookId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'title',
+        'author',
+        'year',
+        'genre',
+        'narratorLabel',
+        'description',
+        'coverUrl',
+        'abstractCoverId',
+        'coverGradient',
+        'coverAccent',
+        'sourceType',
+        'importFormat',
+        'sourceUrl',
+        'totalDurationSeconds',
+        'chapterCount',
+        'chunkCount',
+        'fileName',
+        'fileSizeBytes',
+        'mimeType',
+        'hasLocalAudioOnly',
+        'addedAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'title',
+        'author',
+        'year',
+        'genre',
+        'narratorLabel',
+        'description',
+        'coverUrl',
+        'abstractCoverId',
+        'coverGradient',
+        'coverAccent',
+        'sourceType',
+        'importFormat',
+        'sourceUrl',
+        'totalDurationSeconds',
+        'chapterCount',
+        'chunkCount',
+        'fileName',
+        'fileSizeBytes',
+        'mimeType',
+        'hasLocalAudioOnly',
+        'addedAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == bookId &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.title is string &&
+      data.title.size() >= 1 &&
+      data.title.size() <= 240 &&
+      data.author is string &&
+      data.author.size() <= 160 &&
+      data.year is string &&
+      data.year.size() <= 32 &&
+      data.genre in ['Books', 'Articles', 'Study & Notes', 'Audio Files'] &&
+      data.narratorLabel is string &&
+      data.narratorLabel.size() <= 120 &&
+      data.description is string &&
+      data.description.size() <= 1200 &&
+      isValidCoverUrlOrEmpty(data.coverUrl) &&
+      data.abstractCoverId is string &&
+      data.abstractCoverId.size() <= 80 &&
+      data.coverGradient is list &&
+      data.coverGradient.size() == 2 &&
+      data.coverGradient[0] is string &&
+      data.coverGradient[1] is string &&
+      data.coverAccent is string &&
+      data.coverAccent.size() <= 40 &&
+      data.sourceType in ['tts', 'audio'] &&
+      data.importFormat in ['audio', 'epub', 'pdf', 'text', 'link'] &&
+      isValidUrlOrEmpty(data.sourceUrl, 800) &&
+      isValidNumber(data.totalDurationSeconds, 0, 10000000) &&
+      data.chapterCount is int &&
+      data.chapterCount >= 0 &&
+      data.chapterCount <= 2000 &&
+      data.chunkCount is int &&
+      data.chunkCount >= 0 &&
+      data.chunkCount <= 5000 &&
+      data.fileName is string &&
+      data.fileName.size() <= 240 &&
+      data.fileSizeBytes is int &&
+      data.fileSizeBytes >= 0 &&
+      data.fileSizeBytes <= 2000000000 &&
+      data.mimeType is string &&
+      data.mimeType.size() <= 120 &&
+      data.hasLocalAudioOnly is bool &&
+      isValidNumber(data.addedAt, 0, 9999999999999) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidChapterChunk(data, userId, bookId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'bookId',
+        'chunkIndex',
+        'chapterIndex',
+        'chapterId',
+        'chapterNumber',
+        'chapterTitle',
+        'durationSeconds',
+        'partIndex',
+        'partCount',
+        'paragraphs',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'bookId',
+        'chunkIndex',
+        'chapterIndex',
+        'chapterId',
+        'chapterNumber',
+        'chapterTitle',
+        'durationSeconds',
+        'partIndex',
+        'partCount',
+        'paragraphs',
+        'createdAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.bookId is string &&
+      data.bookId == bookId &&
+      data.chunkIndex is int &&
+      data.chunkIndex >= 0 &&
+      data.chunkIndex <= 5000 &&
+      data.chapterIndex is int &&
+      data.chapterIndex >= 0 &&
+      data.chapterIndex <= 2000 &&
+      data.chapterId is string &&
+      data.chapterId.size() <= 128 &&
+      data.chapterNumber is int &&
+      data.chapterNumber >= 1 &&
+      data.chapterNumber <= 5000 &&
+      data.chapterTitle is string &&
+      data.chapterTitle.size() <= 240 &&
+      isValidNumber(data.durationSeconds, 0, 1000000) &&
+      data.partIndex is int &&
+      data.partIndex >= 0 &&
+      data.partIndex <= 500 &&
+      data.partCount is int &&
+      data.partCount >= 1 &&
+      data.partCount <= 500 &&
+      isValidStringList(data.paragraphs, 120) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidBookProgress(data, userId, bookId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'bookId',
+        'chapterIndex',
+        'sentenceIndex',
+        'currentTimeSeconds',
+        'completionRatio',
+        'lastPlayedAt',
+        'finished',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'bookId',
+        'chapterIndex',
+        'sentenceIndex',
+        'currentTimeSeconds',
+        'completionRatio',
+        'lastPlayedAt',
+        'finished',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.bookId is string &&
+      data.bookId == bookId &&
+      data.chapterIndex is int &&
+      data.chapterIndex >= 0 &&
+      data.chapterIndex <= 5000 &&
+      data.sentenceIndex is int &&
+      data.sentenceIndex >= 0 &&
+      data.sentenceIndex <= 200000 &&
+      isValidNumber(data.currentTimeSeconds, 0, 10000000) &&
+      isValidNumber(data.completionRatio, 0, 1) &&
+      isValidNumber(data.lastPlayedAt, 0, 9999999999999) &&
+      data.finished is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data, userId, bookmarkId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'bookId',
+        'bookTitle',
+        'bookAuthor',
+        'chapterIndex',
+        'chapterNumber',
+        'totalChapters',
+        'chapterTitle',
+        'sentenceIndex',
+        'endSentenceIndex',
+        'timeSeconds',
+        'endTimeSeconds',
+        'excerpt',
+        'note',
+        'createdAtMs',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'bookId',
+        'bookTitle',
+        'bookAuthor',
+        'chapterIndex',
+        'chapterNumber',
+        'totalChapters',
+        'chapterTitle',
+        'sentenceIndex',
+        'endSentenceIndex',
+        'timeSeconds',
+        'endTimeSeconds',
+        'excerpt',
+        'note',
+        'createdAtMs',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == bookmarkId &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.bookId) &&
+      data.bookTitle is string &&
+      data.bookTitle.size() <= 240 &&
+      data.bookAuthor is string &&
+      data.bookAuthor.size() <= 160 &&
+      data.chapterIndex is int &&
+      data.chapterIndex >= 0 &&
+      data.chapterIndex <= 5000 &&
+      data.chapterNumber is int &&
+      data.chapterNumber >= 1 &&
+      data.chapterNumber <= 5000 &&
+      data.totalChapters is int &&
+      data.totalChapters >= 1 &&
+      data.totalChapters <= 5000 &&
+      data.chapterTitle is string &&
+      data.chapterTitle.size() <= 240 &&
+      data.sentenceIndex is int &&
+      data.sentenceIndex >= -1 &&
+      data.sentenceIndex <= 200000 &&
+      data.endSentenceIndex is int &&
+      data.endSentenceIndex >= -1 &&
+      data.endSentenceIndex <= 200000 &&
+      isValidNumber(data.timeSeconds, 0, 10000000) &&
+      isValidNumber(data.endTimeSeconds, -1, 10000000) &&
+      data.excerpt is string &&
+      data.excerpt.size() <= 2000 &&
+      data.note is string &&
+      data.note.size() <= 2000 &&
+      isValidNumber(data.createdAtMs, 0, 9999999999999) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidListeningDay(data, userId, dateKey) {
+      return data.keys().hasAll([
+        'ownerId',
+        'dateKey',
+        'seconds',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'dateKey',
+        'seconds',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidDateKey(data.dateKey) &&
+      data.dateKey == dateKey &&
+      isValidNumber(data.seconds, 0, 86400 * 3) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidListeningEvent(data, userId, eventId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'kind',
+        'itemId',
+        'title',
+        'subtitle',
+        'chapterTitle',
+        'chapterIndex',
+        'sentenceIndex',
+        'positionSeconds',
+        'durationSeconds',
+        'playedAtMs',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'kind',
+        'itemId',
+        'title',
+        'subtitle',
+        'chapterTitle',
+        'chapterIndex',
+        'sentenceIndex',
+        'positionSeconds',
+        'durationSeconds',
+        'playedAtMs',
+        'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == eventId &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.kind in ['book', 'music'] &&
+      data.itemId is string &&
+      data.itemId.size() >= 1 &&
+      data.itemId.size() <= 128 &&
+      data.title is string &&
+      data.title.size() >= 1 &&
+      data.title.size() <= 240 &&
+      data.subtitle is string &&
+      data.subtitle.size() <= 200 &&
+      data.chapterTitle is string &&
+      data.chapterTitle.size() <= 240 &&
+      data.chapterIndex is int &&
+      data.chapterIndex >= 0 &&
+      data.chapterIndex <= 5000 &&
+      data.sentenceIndex is int &&
+      data.sentenceIndex >= 0 &&
+      data.sentenceIndex <= 200000 &&
+      isValidNumber(data.positionSeconds, 0, 10000000) &&
+      isValidNumber(data.durationSeconds, 0, 10000000) &&
+      isValidNumber(data.playedAtMs, 0, 9999999999999) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidReaderPreferences(data, userId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'lastActiveBookId',
+        'theme',
+        'voiceEngine',
+        'elevenLabsVoiceId',
+        'elevenLabsVoiceName',
+        'elevenLabsModelId',
+        'elevenLabsStability',
+        'elevenLabsSimilarity',
+        'elevenLabsStyle',
+        'deepgramVoiceId',
+        'deepgramVoiceName',
+        'playbackRate',
+        'voicePitch',
+        'voiceProfileId',
+        'voiceURI',
+        'sentencePauseMs',
+        'paragraphPauseMs',
+        'ambientSound',
+        'ambientVolume',
+        'audioVolume',
+        'bassGain',
+        'midGain',
+        'trebleGain',
+        'voiceBoost',
+        'eqPreset',
+        'transcriptSize',
+        'autoScrollTranscript',
+        'dailyGoalMinutes',
+        'weeklyGoalDays',
+        'celebrateGoals',
+        'lastCelebratedDailyDate',
+        'lastCelebratedWeeklyKey',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'lastActiveBookId',
+        'theme',
+        'voiceEngine',
+        'elevenLabsVoiceId',
+        'elevenLabsVoiceName',
+        'elevenLabsModelId',
+        'elevenLabsStability',
+        'elevenLabsSimilarity',
+        'elevenLabsStyle',
+        'deepgramVoiceId',
+        'deepgramVoiceName',
+        'playbackRate',
+        'voicePitch',
+        'voiceProfileId',
+        'voiceURI',
+        'sentencePauseMs',
+        'paragraphPauseMs',
+        'ambientSound',
+        'ambientVolume',
+        'audioVolume',
+        'bassGain',
+        'midGain',
+        'trebleGain',
+        'voiceBoost',
+        'eqPreset',
+        'transcriptSize',
+        'autoScrollTranscript',
+        'dailyGoalMinutes',
+        'weeklyGoalDays',
+        'celebrateGoals',
+        'lastCelebratedDailyDate',
+        'lastCelebratedWeeklyKey',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.lastActiveBookId is string &&
+      data.lastActiveBookId.size() <= 128 &&
+      data.theme in ['light', 'dark'] &&
+      data.voiceEngine in ['browser', 'elevenlabs', 'deepgram'] &&
+      data.elevenLabsVoiceId is string &&
+      data.elevenLabsVoiceId.size() <= 128 &&
+      data.elevenLabsVoiceName is string &&
+      data.elevenLabsVoiceName.size() <= 120 &&
+      data.elevenLabsModelId is string &&
+      data.elevenLabsModelId.size() <= 80 &&
+      isValidNumber(data.elevenLabsStability, 0, 1) &&
+      isValidNumber(data.elevenLabsSimilarity, 0, 1) &&
+      isValidNumber(data.elevenLabsStyle, 0, 1) &&
+      data.deepgramVoiceId is string &&
+      data.deepgramVoiceId.size() <= 128 &&
+      data.deepgramVoiceName is string &&
+      data.deepgramVoiceName.size() <= 120 &&
+      isValidNumber(data.playbackRate, 0.5, 3) &&
+      isValidNumber(data.voicePitch, 0.5, 2) &&
+      data.voiceProfileId is string &&
+      data.voiceProfileId.size() <= 120 &&
+      data.voiceURI is string &&
+      data.voiceURI.size() <= 240 &&
+      data.sentencePauseMs is int &&
+      data.sentencePauseMs >= 0 &&
+      data.sentencePauseMs <= 5000 &&
+      data.paragraphPauseMs is int &&
+      data.paragraphPauseMs >= 0 &&
+      data.paragraphPauseMs <= 5000 &&
+      data.ambientSound is string &&
+      data.ambientSound.size() <= 60 &&
+      isValidNumber(data.ambientVolume, 0, 1) &&
+      isValidNumber(data.audioVolume, 0, 1) &&
+      isValidNumber(data.bassGain, -15, 15) &&
+      isValidNumber(data.midGain, -15, 15) &&
+      isValidNumber(data.trebleGain, -15, 15) &&
+      data.voiceBoost is bool &&
+      data.eqPreset is string &&
+      data.eqPreset.size() <= 80 &&
+      data.transcriptSize in ['sm', 'md', 'lg'] &&
+      data.autoScrollTranscript is bool &&
+      data.dailyGoalMinutes is int &&
+      data.dailyGoalMinutes >= 5 &&
+      data.dailyGoalMinutes <= 480 &&
+      data.weeklyGoalDays is int &&
+      data.weeklyGoalDays >= 1 &&
+      data.weeklyGoalDays <= 7 &&
+      data.celebrateGoals is bool &&
+      data.lastCelebratedDailyDate is string &&
+      data.lastCelebratedDailyDate.size() <= 20 &&
+      data.lastCelebratedWeeklyKey is string &&
+      data.lastCelebratedWeeklyKey.size() <= 24 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMusicState(data, userId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'volume',
+        'shuffle',
+        'repeat',
+        'genreFilter',
+        'offlineOnly',
+        'favoriteIds',
+        'savedGenres',
+        'downloadedIds',
+        'recentHistory',
+        'currentTrackId',
+        'currentTime',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'volume',
+        'shuffle',
+        'repeat',
+        'genreFilter',
+        'offlineOnly',
+        'favoriteIds',
+        'savedGenres',
+        'downloadedIds',
+        'recentHistory',
+        'currentTrackId',
+        'currentTime',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidNumber(data.volume, 0, 1) &&
+      data.shuffle is bool &&
+      data.repeat in ['all', 'one', 'off'] &&
+      data.genreFilter is string &&
+      data.genreFilter.size() <= 80 &&
+      data.offlineOnly is bool &&
+      isValidStringList(data.favoriteIds, 500) &&
+      isValidStringList(data.savedGenres, 40) &&
+      isValidStringList(data.downloadedIds, 500) &&
+      isValidStringList(data.recentHistory, 50) &&
+      data.currentTrackId is string &&
+      data.currentTrackId.size() <= 128 &&
+      isValidNumber(data.currentTime, 0, 1000000) &&
+      data.updatedAt is timestamp;
+    }
+
+    // Private user profiles (PII isolated strictly to the authenticated owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'photoURL',
+          'bio',
+          'favoriteGenre',
+          'dailyGoalMinutes',
+          'preferredVoiceEngine',
+          'preferredTheme',
+          'authProvider',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Uploaded / imported book metadata
+      match /books/{bookId} {
+        allow get: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(bookId) &&
+          isOwner(userId) &&
+          isValidUserBook(incoming(), userId, bookId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(bookId) &&
+          isOwner(userId) &&
+          isValidUserBook(incoming(), userId, bookId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'author',
+            'year',
+            'genre',
+            'narratorLabel',
+            'description',
+            'coverUrl',
+            'abstractCoverId',
+            'coverGradient',
+            'coverAccent',
+            'sourceUrl',
+            'totalDurationSeconds',
+            'chapterCount',
+            'chunkCount',
+            'fileName',
+            'fileSizeBytes',
+            'mimeType',
+            'hasLocalAudioOnly',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
+
+        // Full chapter text slices for narrated books (Master Gate verifies parent book exists)
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(bookId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+          allow create: if isValidId(userId) &&
+            isValidId(bookId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            isValidChapterChunk(incoming(), userId, bookId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(userId)/books/$(bookId));
+
+          allow update: if isValidId(userId) &&
+            isValidId(bookId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            isValidChapterChunk(incoming(), userId, bookId) &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().bookId == existing().bookId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'chunkIndex',
+              'chapterIndex',
+              'chapterId',
+              'chapterNumber',
+              'chapterTitle',
+              'durationSeconds',
+              'partIndex',
+              'partCount',
+              'paragraphs'
+            ]) &&
+            exists(/databases/$(database)/documents/users/$(userId)/books/$(bookId));
+
+          allow delete: if isValidId(userId) && isValidId(bookId) && isValidId(chunkId) && isOwner(userId);
+        }
+      }
+
+      // Per-book exact listening progress
+      match /progress/{bookId} {
+        allow get: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(bookId) &&
+          isOwner(userId) &&
+          isValidBookProgress(incoming(), userId, bookId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(bookId) &&
+          isOwner(userId) &&
+          isValidBookProgress(incoming(), userId, bookId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().bookId == existing().bookId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'chapterIndex',
+            'sentenceIndex',
+            'currentTimeSeconds',
+            'completionRatio',
+            'lastPlayedAt',
+            'finished',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
+      }
+
+      // Saved bookmarks and notes
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(userId) && isValidId(bookmarkId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          isOwner(userId) &&
+          isValidBookmark(incoming(), userId, bookmarkId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          isOwner(userId) &&
+          isValidBookmark(incoming(), userId, bookmarkId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'note',
+            'excerpt',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(bookmarkId) && isOwner(userId);
+      }
+
+      // Daily listening seconds log
+      match /history/{dateKey} {
+        allow get: if isValidId(userId) && isValidDateKey(dateKey) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidDateKey(dateKey) &&
+          isOwner(userId) &&
+          isValidListeningDay(incoming(), userId, dateKey) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidDateKey(dateKey) &&
+          isOwner(userId) &&
+          isValidListeningDay(incoming(), userId, dateKey) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'seconds',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidDateKey(dateKey) && isOwner(userId);
+      }
+
+      // Chronological listening events (books & music)
+      match /listeningEvents/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(eventId) &&
+          isOwner(userId) &&
+          isValidListeningEvent(incoming(), userId, eventId) &&
+          incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+      }
+
+      // Synced reader preferences
+      match /settings/preferences {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidReaderPreferences(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidReaderPreferences(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastActiveBookId',
+            'theme',
+            'voiceEngine',
+            'elevenLabsVoiceId',
+            'elevenLabsVoiceName',
+            'elevenLabsModelId',
+            'elevenLabsStability',
+            'elevenLabsSimilarity',
+            'elevenLabsStyle',
+            'deepgramVoiceId',
+            'deepgramVoiceName',
+            'playbackRate',
+            'voicePitch',
+            'voiceProfileId',
+            'voiceURI',
+            'sentencePauseMs',
+            'paragraphPauseMs',
+            'ambientSound',
+            'ambientVolume',
+            'audioVolume',
+            'bassGain',
+            'midGain',
+            'trebleGain',
+            'voiceBoost',
+            'eqPreset',
+            'transcriptSize',
+            'autoScrollTranscript',
+            'dailyGoalMinutes',
+            'weeklyGoalDays',
+            'celebrateGoals',
+            'lastCelebratedDailyDate',
+            'lastCelebratedWeeklyKey',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isOwner(userId);
+      }
+
+      // Synced Music Library & Mix Player state
+      match /settings/music {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidMusicState(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidMusicState(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'volume',
+            'shuffle',
+            'repeat',
+            'genreFilter',
+            'offlineOnly',
+            'favoriteIds',
+            'savedGenres',
+            'downloadedIds',
+            'recentHistory',
+            'currentTrackId',
+            'currentTime',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isOwner(userId);
+      }
+    }
+  }
+}

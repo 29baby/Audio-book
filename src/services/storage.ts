@@ -2,6 +2,8 @@ import { EQ_PRESETS, VOICE_PROFILES } from '../data/voices';
 import type { BookDigest, Chapter, StoredState, UserPreferences } from '../types/audiobook';
 
 const STORAGE_KEY = 'folio_audiobook_state_v2';
+const USER_STORAGE_PREFIX = 'folio_audiobook_state_v3_';
+const MIGRATION_FLAG_KEY = 'folio_legacy_migrated_v1';
 const LEGACY_KEYS = ['folio_audiobook_state_v1'];
 const DB_NAME = 'folio_audio_blobs_v1';
 const DB_VERSION = 3;
@@ -136,6 +138,111 @@ export function loadStoredState(): StoredState {
     };
   } catch {
     return DEFAULT_STATE;
+  }
+}
+
+export function loadStoredStateForUser(uid: string): StoredState {
+  try {
+    const raw = window.localStorage.getItem(`${USER_STORAGE_PREFIX}${uid}`);
+    if (!raw) return DEFAULT_STATE;
+    const parsed = JSON.parse(raw) as Partial<StoredState>;
+    const importedBooks = Array.isArray(parsed.importedBooks) ? parsed.importedBooks : [];
+    const validIds = new Set(importedBooks.map((b) => b.id));
+    const filteredProgress: StoredState['progressByBookId'] = {};
+    if (parsed.progressByBookId && typeof parsed.progressByBookId === 'object') {
+      for (const [id, prog] of Object.entries(parsed.progressByBookId)) {
+        if (validIds.has(id)) filteredProgress[id] = prog;
+      }
+    }
+    const filteredBookmarks = Array.isArray(parsed.bookmarks)
+      ? parsed.bookmarks.filter((bm) => validIds.has(bm.bookId))
+      : [];
+    const lastActive =
+      typeof parsed.lastActiveBookId === 'string' && validIds.has(parsed.lastActiveBookId)
+        ? parsed.lastActiveBookId
+        : importedBooks[0]?.id ?? null;
+    return {
+      progressByBookId: filteredProgress,
+      bookmarks: filteredBookmarks,
+      importedBooks,
+      listeningLog:
+        parsed.listeningLog && typeof parsed.listeningLog === 'object'
+          ? parsed.listeningLog
+          : {},
+      lastActiveBookId: lastActive,
+      preferences: {
+        ...DEFAULT_PREFERENCES,
+        ...(parsed.preferences ?? {}),
+        eq: {
+          ...DEFAULT_PREFERENCES.eq,
+          ...(parsed.preferences?.eq ?? {}),
+        },
+      },
+    };
+  } catch {
+    return DEFAULT_STATE;
+  }
+}
+
+export function saveStoredStateForUser(uid: string, state: StoredState): void {
+  if (!uid) return;
+  try {
+    const slimState: StoredState = {
+      ...state,
+      importedBooks: state.importedBooks.map((book) =>
+        book.chaptersInIndexedDB
+          ? {
+              ...book,
+              chapters: book.chapters.map((ch) => ({
+                ...ch,
+                paragraphs: [],
+              })),
+            }
+          : book
+      ),
+    };
+    const json = JSON.stringify(slimState);
+    try {
+      window.localStorage.setItem(`${USER_STORAGE_PREFIX}${uid}`, json);
+    } catch {
+      // If embedded cover data URLs exceed localStorage quota (~5MB), cache lightweight metadata
+      const compactFallback: StoredState = {
+        ...slimState,
+        importedBooks: slimState.importedBooks.map((book) => ({
+          ...book,
+          coverUrl:
+            book.coverUrl && !book.coverUrl.startsWith('data:')
+              ? book.coverUrl
+              : undefined,
+        })),
+      };
+      window.localStorage.setItem(
+        `${USER_STORAGE_PREFIX}${uid}`,
+        JSON.stringify(compactFallback)
+      );
+    }
+  } catch {
+    // Ignore quota issues gracefully
+  }
+}
+
+export function hasPendingLegacyMigration(): boolean {
+  try {
+    if (window.localStorage.getItem(MIGRATION_FLAG_KEY)) return false;
+    return Boolean(
+      window.localStorage.getItem(STORAGE_KEY) ||
+        window.localStorage.getItem(LEGACY_KEYS[0])
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function markLegacyMigrated(uid: string): void {
+  try {
+    window.localStorage.setItem(MIGRATION_FLAG_KEY, uid);
+  } catch {
+    // Ignore
   }
 }
 

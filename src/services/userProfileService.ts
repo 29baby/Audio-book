@@ -8,7 +8,7 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import type { Genre, VoiceEngine } from '../types/audiobook';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, OperationType, withFirestoreRetry } from './firebase';
 
 export type FavoriteGenre = Exclude<Genre, 'All'>;
 
@@ -81,7 +81,7 @@ export async function loadOrCreateUserProfile(
 
   let snap;
   try {
-    snap = await getDoc(ref);
+    snap = await withFirestoreRetry(() => getDoc(ref));
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }

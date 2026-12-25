@@ -6,7 +6,19 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { Check, Loader2, LogOut, Mail, Save, ShieldCheck } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  Clock,
+  Cloud,
+  Loader2,
+  LogOut,
+  Mail,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+} from 'lucide-react';
+import type { ListeningEventRecord } from '../services/accountSyncService';
 import { auth } from '../services/firebase';
 import {
   formatAuthProviderLabel,
@@ -15,6 +27,7 @@ import {
   type UserProfileRecord,
 } from '../services/userProfileService';
 import type { VoiceEngine } from '../types/audiobook';
+import { formatDuration } from '../utils/textAndTime';
 import { AuthPanel } from './AuthPanel';
 
 interface ProfileViewProps {
@@ -23,6 +36,9 @@ interface ProfileViewProps {
   profile: UserProfileRecord | null;
   profileLoading: boolean;
   profileError: string | null;
+  cloudSyncError?: string | null;
+  onRetrySync?: () => void;
+  listeningEvents?: ListeningEventRecord[];
   importedCount: number;
   bookmarkCount: number;
   minutesToday: number;
@@ -47,6 +63,9 @@ export function ProfileView({
   profile,
   profileLoading,
   profileError,
+  cloudSyncError = null,
+  onRetrySync,
+  listeningEvents = [],
   importedCount,
   bookmarkCount,
   minutesToday,
@@ -245,6 +264,32 @@ export function ProfileView({
           {profileError}
         </div>
       )}
+
+      {cloudSyncError && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-[#c98e8e] bg-[#f9eded] p-4 text-sm font-semibold text-[#8c2727] dark:border-[#523232] dark:bg-[#2e1e1e] dark:text-[#e4aaaa]"
+        >
+          <span>{cloudSyncError}</span>
+          {onRetrySync && (
+            <button
+              type="button"
+              onClick={onRetrySync}
+              className="folio-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#fcfbf8] px-3 py-1.5 text-xs font-semibold text-[#8c2727] hover:bg-[#f2e2e2] dark:bg-[#1c201d] dark:text-[#e4aaaa] cursor-pointer shrink-0"
+            >
+              <RefreshCw className="h-3.5 w-3.5" strokeWidth={2.4} />
+              Retry Sync
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="folio-card-sm flex items-start gap-3 rounded-xl border-[#8fae9a] bg-[#dce8df] p-4 text-sm font-medium text-[#163626] dark:border-[#32463a] dark:bg-[#1f2b24] dark:text-[#b8cfc0]">
+        <Cloud className="mt-0.5 h-5 w-5 shrink-0" strokeWidth={2.3} />
+        <p className="leading-relaxed">
+          Your uploaded books (full text for EPUB, PDF, text, and links), chapter and sentence progress, bookmarks, listening history, music favorites, offline list, and studio settings are synced under this account. Raw uploaded audio files stay on the device where they were added, while their progress and history carry over everywhere.
+        </p>
+      </div>
 
       {/* Reading Summary Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -482,6 +527,90 @@ export function ProfileView({
             )}
           </div>
         </div>
+      </section>
+      {/* Synced Chronological Book Listening History */}
+      <section className="folio-card-sm rounded-2xl bg-[#fcfbf8] p-6 dark:bg-[#1c201d] space-y-4">
+        <div className="flex items-center gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#1a3b2b] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#b8cfc0]">
+            <Clock className="h-5 w-5" strokeWidth={2.35} />
+          </span>
+          <div>
+            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+              Listening History
+            </h2>
+            <p className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
+              Your book sessions synced chronologically across devices
+            </p>
+          </div>
+        </div>
+
+        {(() => {
+          const bookEvents = listeningEvents.filter((ev) => ev.kind === 'book');
+          if (bookEvents.length === 0) {
+            return (
+              <p className="py-6 text-center text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
+                No book listening sessions recorded yet. Start a book to build your history.
+              </p>
+            );
+          }
+
+          return (
+            <ul className="divide-y divide-[#dfd9cc] dark:divide-[#2c322e]">
+              {bookEvents.slice(0, 40).map((ev) => {
+                const playedDate = new Date(ev.playedAtMs);
+                const timestamp = Number.isNaN(playedDate.getTime())
+                  ? ''
+                  : playedDate.toLocaleString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    });
+                const posLabel =
+                  ev.durationSeconds > 0
+                    ? `${formatDuration(ev.positionSeconds)} / ${formatDuration(ev.durationSeconds)}`
+                    : ev.positionSeconds > 0
+                    ? formatDuration(ev.positionSeconds)
+                    : '';
+
+                return (
+                  <li key={ev.id} className="flex items-start gap-3.5 py-3.5">
+                    <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#8fae9a] bg-[#dce8df] text-[#163626] dark:border-[#32463a] dark:bg-[#1f2b24] dark:text-[#b8cfc0]">
+                      <BookOpen className="h-4 w-4" strokeWidth={2.35} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm sm:text-base font-semibold text-[#121614] dark:text-[#eae7e0]">
+                        {ev.title}
+                      </p>
+                      <p className="truncate text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
+                        {[
+                          ev.subtitle,
+                          ev.chapterTitle
+                            ? `Ch ${ev.chapterIndex + 1} · ${ev.chapterTitle}`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' — ') || 'Book session'}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      {timestamp && (
+                        <p className="text-xs font-semibold text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+                          {timestamp}
+                        </p>
+                      )}
+                      {posLabel && (
+                        <p className="mt-0.5 text-xs font-medium text-[#636b64] dark:text-[#8d968f] tabular-nums">
+                          {posLabel}
+                        </p>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          );
+        })()}
       </section>
     </div>
   );
