@@ -752,6 +752,18 @@ async function fetchBookChunks(uid: string, bookId: string): Promise<Chapter[]> 
   }
 }
 
+export async function fetchBookChaptersFromCloud(
+  uid: string,
+  bookId: string
+): Promise<Chapter[]> {
+  if (!uid || !bookId) return [];
+  try {
+    return await fetchBookChunks(uid, bookId);
+  } catch {
+    return [];
+  }
+}
+
 export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccountSnapshot> {
   const booksPath = `users/${uid}/books`;
   const progressPath = `users/${uid}/progress`;
@@ -829,7 +841,7 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
           : [];
       const bookId = d.id || String(data.id);
       if (sourceType === 'tts' && chapters.length > 0) {
-        void saveBookChapters(bookId, chapters).catch(() => {});
+        await saveBookChapters(bookId, chapters).catch(() => {});
       }
       return {
         id: bookId,

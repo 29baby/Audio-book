@@ -5,6 +5,7 @@ import {
   buildFreeVoiceClipKey,
   FREE_VOICE_BATCH_MAX_CHARS,
   getOfflineVoiceClip,
+  getOfflineVoiceSummary,
   getWarmOfflineVoiceClipSync,
   isFreeVoiceOfflineOnly,
   isFreeVoiceSaveDataActive,
@@ -12,7 +13,8 @@ import {
   subscribeFreeVoiceOffline,
   warmOfflineVoiceClips,
 } from '../services/freeVoiceOfflineStore';
-import { loadAudioBlob, loadBookChapters } from '../services/storage';
+import { fetchBookChaptersFromCloud } from '../services/accountSyncService';
+import { loadAudioBlob, loadBookChapters, saveBookChapters } from '../services/storage';
 import { resolveBookCoverColors } from '../utils/coverArt';
 import type {
   AmbientSound,
@@ -40,6 +42,17 @@ export interface VoiceOption {
 
 const ELEVENLABS_CACHE_LIMIT = 64;
 const FREE_FIRST_BATCH_MAX_CHARS = 200;
+// Tiny valid 25ms silent PCM WAV used solely to capture transient user-gesture audio unlock on tap
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function bookHasMissingParagraphs(book: Audiobook | null | undefined): boolean {
+  if (!book || book.sourceType !== 'tts') return false;
+  return (
+    book.chapters.length === 0 ||
+    book.chapters.some((c) => !c.paragraphs || c.paragraphs.length === 0)
+  );
+}
 
 function stopGlobalVoicePreview() {
   if (typeof window !== 'undefined') {
@@ -66,6 +79,7 @@ function findCanonicalBatchForSentence(
 }
 
 interface UseAudioEngineOptions {
+  uid?: string;
   activeBook: Audiobook | null;
   progress: BookProgress | null;
   playbackRate: number;
@@ -188,6 +202,7 @@ function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
 }
 
 export function useAudioEngine({
+  uid,
   activeBook,
   progress,
   playbackRate,
@@ -262,6 +277,10 @@ export function useAudioEngine({
   const isProgrammaticPauseRef = useRef(false);
   const programmaticPauseTimerRef = useRef<number | null>(null);
   const prefetchRetryTimerRef = useRef<number | null>(null);
+  const isPrimingAudioRef = useRef(false);
+  const hasOfflineClipsForBookRef = useRef(false);
+  const uidRef = useRef(uid);
+  uidRef.current = uid;
 
   const isPlayingRef = useRef(false);
   const chapterIndexRef = useRef(0);
@@ -389,6 +408,41 @@ export function useAudioEngine({
     el.setAttribute('playsinline', '');
     el.setAttribute('webkit-playsinline', 'true');
   }, []);
+
+  // Must be invoked synchronously inside click/tap handlers before async React/IndexedDB hops
+  const unlockAudioElement = useCallback(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    ensureNativeAudioReady();
+    if (!el.paused && el.currentSrc && el.currentSrc !== SILENT_WAV_DATA_URI) {
+      return;
+    }
+    if (el.currentSrc && el.currentSrc !== SILENT_WAV_DATA_URI && !el.error && el.readyState >= 1) {
+      return;
+    }
+    try {
+      isPrimingAudioRef.current = true;
+      markProgrammaticAudioChange(250);
+      el.src = SILENT_WAV_DATA_URI;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (isPrimingAudioRef.current && audioRef.current === el && el.src === SILENT_WAV_DATA_URI) {
+            markProgrammaticAudioChange(150);
+            try {
+              el.pause();
+            } catch {
+              // Ignore
+            }
+          }
+        }).catch(() => {
+          // Non-fatal
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, [ensureNativeAudioReady, markProgrammaticAudioChange]);
 
   // Screen Wake Lock
   const acquireWakeLock = useCallback(async () => {
@@ -963,6 +1017,7 @@ export function useAudioEngine({
     pausedInPlaceRef.current = false;
     pausedBookIdRef.current = null;
     cancelSpeech();
+    isPrimingAudioRef.current = false;
     if (audioRef.current) {
       markProgrammaticAudioChange();
       try {
@@ -984,14 +1039,13 @@ export function useAudioEngine({
       const book = activeBookRef.current;
       if (!book || book.sourceType !== 'tts') return;
       const targetBookId = book.id;
-      const needsHydration =
-        book.chaptersInIndexedDB ||
-        book.chapters.some((c) => c.paragraphs.length === 0);
+      const chaptersInMemory = !bookHasMissingParagraphs(book);
       const hasHydratedForBook =
         hydratedStateRef.current?.bookId === targetBookId &&
-        hydratedStateRef.current.chapters.length > 0;
+        hydratedStateRef.current.chapters.length > 0 &&
+        !hydratedStateRef.current.chapters.some((c) => !c.paragraphs || c.paragraphs.length === 0);
 
-      if (loadedBookIdRef.current !== targetBookId || (needsHydration && !hasHydratedForBook)) {
+      if (loadedBookIdRef.current !== targetBookId || (!chaptersInMemory && !hasHydratedForBook)) {
         pendingPlayTtsRef.current = {
           bookId: targetBookId,
           chIdx: targetChIdx,
@@ -1000,19 +1054,20 @@ export function useAudioEngine({
         return;
       }
 
-      const chapters =
-        hydratedStateRef.current?.bookId === targetBookId
-          ? hydratedStateRef.current.chapters
-          : book.chapters;
+      const chapters = hasHydratedForBook
+        ? hydratedStateRef.current!.chapters
+        : book.chapters;
       const chapter = chapters[targetChIdx];
       if (!chapter) return;
 
-      if (chapter.paragraphs.length === 0 && book.chaptersInIndexedDB) {
-        pendingPlayTtsRef.current = {
-          bookId: targetBookId,
-          chIdx: targetChIdx,
-          sentIdx: targetSentIdx,
-        };
+      if (!chapter.paragraphs || chapter.paragraphs.length === 0) {
+        if (book.chaptersInIndexedDB) {
+          pendingPlayTtsRef.current = {
+            bookId: targetBookId,
+            chIdx: targetChIdx,
+            sentIdx: targetSentIdx,
+          };
+        }
         return;
       }
 
@@ -1185,6 +1240,7 @@ export function useAudioEngine({
             0.5,
             Math.min(2.2, playbackRateRef.current / Math.max(0.5, apiSpeed))
           );
+          isPrimingAudioRef.current = false;
           activeClipApiSpeedRef.current = apiSpeed;
           audioModeRef.current = 'cloud';
           el.defaultPlaybackRate = targetRate;
@@ -1333,6 +1389,28 @@ export function useAudioEngine({
             const url = storeInMemoryCache(batchKeySnap, warmBatch, true);
             setIsPlayingOfflineVoice(true);
             playSrcOnPersistentElement(url, 1, 0);
+            return;
+          }
+
+          if (isFreeVoiceOfflineOnly() && !hasOfflineClipsForBookRef.current) {
+            setIsBuffering(false);
+            setIsPlayingOfflineVoice(false);
+            setSpeechNotice(
+              'Offline Only is on — download this chapter first or turn off Offline Only to stream.'
+            );
+            stopAll();
+            return;
+          }
+
+          // When online and no offline clips are saved for this book, stream directly inside the user tap gesture (0ms wait)
+          if (!isFreeVoiceOfflineOnly() && !hasOfflineClipsForBookRef.current) {
+            setIsBuffering(true);
+            setIsPlayingOfflineVoice(false);
+            const streamUrl = buildFreeStreamUrl(batch.text);
+            playSrcOnPersistentElement(streamUrl, 1, 0);
+            if (!isFreeVoiceSaveDataActive()) {
+              void fetchElevenLabsClip(batch.text).catch(() => {});
+            }
             return;
           }
 
@@ -1526,12 +1604,20 @@ export function useAudioEngine({
   // Pre-warm downloaded Free Voice clips into synchronous RAM cache whenever book/chapter/voice changes or a download finishes
   useEffect(() => {
     if (!activeBook || activeBook.sourceType !== 'tts' || voiceEngine !== 'browser') {
+      hasOfflineClipsForBookRef.current = false;
       return;
     }
     const chapters = effectiveChapters;
-    if (chapters.length === 0) return;
 
     const collectKeys = () => {
+      void getOfflineVoiceSummary()
+        .then((summary) => {
+          hasOfflineClipsForBookRef.current = summary.chapters.some(
+            (c) => c.bookId === activeBook.id
+          );
+        })
+        .catch(() => {});
+      if (chapters.length === 0) return;
       const keys: string[] = [];
       const curCh = chapters[chapterIndex];
       if (curCh && curCh.paragraphs.length > 0) {
@@ -1575,6 +1661,7 @@ export function useAudioEngine({
     loadedBookIdRef.current = newId;
 
     // Completely clear the previous book's <audio> src so stale audio can never play or linger
+    isPrimingAudioRef.current = false;
     if (audioRef.current) {
       markProgrammaticAudioChange(300);
       try {
@@ -1651,56 +1738,17 @@ export function useAudioEngine({
 
     audioModeRef.current = 'cloud';
     setAudioDuration(0);
-    const needsHydration =
-      activeBook.chaptersInIndexedDB ||
-      activeBook.chapters.some((c) => c.paragraphs.length === 0);
+    const needsHydration = bookHasMissingParagraphs(activeBook);
 
-    if (needsHydration) {
-      setIsLoadingAudio(true);
-      loadBookChapters(activeBook.id)
-        .then((chapters) => {
-          if (
-            loadedBookIdRef.current !== activeBook.id ||
-            activeBookRef.current?.id !== activeBook.id
-          ) {
-            return;
-          }
-          if (!chapters || chapters.length === 0) {
-            setAudioError(
-              'Stored text for this book could not be found. Please re-import the file.'
-            );
-            setIsLoadingAudio(false);
-            return;
-          }
-          const nextHydrated = { bookId: activeBook.id, chapters };
-          hydratedStateRef.current = nextHydrated;
-          effectiveChaptersRef.current = chapters;
-          setHydratedState(nextHydrated);
-          setIsLoadingAudio(false);
-          if (pendingPlayTtsRef.current?.bookId === activeBook.id) {
-            const target = pendingPlayTtsRef.current;
-            pendingPlayTtsRef.current = null;
-            const safeCh = Math.max(0, Math.min(chapters.length - 1, target.chIdx));
-            freeConsecutiveFailsRef.current = 0;
-            setIsPlaying(true);
-            isPlayingRef.current = true;
-            ambientEngine.stopKeepAlive();
-            ensureNativeAudioReady();
-            acquireWakeLock();
-            speakFrom(safeCh, target.sentIdx);
-          }
-        })
-        .catch(() => {
-          if (loadedBookIdRef.current !== activeBook.id) return;
-          setAudioError('Unable to load stored book chapters.');
-          setIsLoadingAudio(false);
-        });
-    } else {
+    if (!needsHydration) {
       const nextHydrated = { bookId: activeBook.id, chapters: activeBook.chapters };
       hydratedStateRef.current = nextHydrated;
       effectiveChaptersRef.current = activeBook.chapters;
       setHydratedState(nextHydrated);
       setIsLoadingAudio(false);
+      if (activeBook.chaptersInIndexedDB && activeBook.chapters.length > 0) {
+        void saveBookChapters(activeBook.id, activeBook.chapters).catch(() => {});
+      }
       if (pendingPlayTtsRef.current?.bookId === activeBook.id) {
         const target = pendingPlayTtsRef.current;
         pendingPlayTtsRef.current = null;
@@ -1713,9 +1761,101 @@ export function useAudioEngine({
         acquireWakeLock();
         speakFrom(safeCh, target.sentIdx);
       }
+    } else {
+      setIsLoadingAudio(true);
+      void (async () => {
+        try {
+          let resolved = await loadBookChapters(activeBook.id).catch(() => null);
+          const idbValid =
+            Array.isArray(resolved) &&
+            resolved.length > 0 &&
+            resolved.some((c) => c.paragraphs && c.paragraphs.length > 0);
+          if (!idbValid && uidRef.current) {
+            const cloudChapters = await fetchBookChaptersFromCloud(uidRef.current, activeBook.id);
+            if (cloudChapters.length > 0) {
+              resolved = cloudChapters;
+              void saveBookChapters(activeBook.id, cloudChapters).catch(() => {});
+            }
+          }
+          if (
+            loadedBookIdRef.current !== activeBook.id ||
+            activeBookRef.current?.id !== activeBook.id
+          ) {
+            return;
+          }
+          // If activeBook received in-memory paragraphs while we awaited IndexedDB/cloud, prefer those
+          const latestBook = activeBookRef.current;
+          if (latestBook && !bookHasMissingParagraphs(latestBook)) {
+            resolved = latestBook.chapters;
+          }
+          if (!resolved || resolved.length === 0 || !resolved.some((c) => c.paragraphs && c.paragraphs.length > 0)) {
+            setAudioError(
+              'Stored text for this book could not be found. Please re-import the file.'
+            );
+            setIsLoadingAudio(false);
+            return;
+          }
+          const nextHydrated = { bookId: activeBook.id, chapters: resolved };
+          hydratedStateRef.current = nextHydrated;
+          effectiveChaptersRef.current = resolved;
+          setHydratedState(nextHydrated);
+          setAudioError(null);
+          setIsLoadingAudio(false);
+          if (pendingPlayTtsRef.current?.bookId === activeBook.id) {
+            const target = pendingPlayTtsRef.current;
+            pendingPlayTtsRef.current = null;
+            const safeCh = Math.max(0, Math.min(resolved.length - 1, target.chIdx));
+            freeConsecutiveFailsRef.current = 0;
+            setIsPlaying(true);
+            isPlayingRef.current = true;
+            ambientEngine.stopKeepAlive();
+            ensureNativeAudioReady();
+            acquireWakeLock();
+            speakFrom(safeCh, target.sentIdx);
+          }
+        } catch {
+          if (loadedBookIdRef.current !== activeBook.id) return;
+          setAudioError('Unable to load stored book chapters.');
+          setIsLoadingAudio(false);
+        }
+      })();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBook?.id]);
+
+  // Promote full chapters if activeBook updates asynchronously after initial mount for the same ID (e.g. cloud hydration finishes)
+  useEffect(() => {
+    if (!activeBook || activeBook.sourceType !== 'tts') return;
+    if (loadedBookIdRef.current !== activeBook.id) return;
+    if (bookHasMissingParagraphs(activeBook)) return;
+
+    const curHydrated = hydratedStateRef.current;
+    const alreadyHydrated =
+      curHydrated?.bookId === activeBook.id &&
+      curHydrated.chapters.length === activeBook.chapters.length &&
+      !curHydrated.chapters.some((c) => !c.paragraphs || c.paragraphs.length === 0);
+
+    if (alreadyHydrated) return;
+
+    const nextHydrated = { bookId: activeBook.id, chapters: activeBook.chapters };
+    hydratedStateRef.current = nextHydrated;
+    effectiveChaptersRef.current = activeBook.chapters;
+    setHydratedState(nextHydrated);
+    setAudioError(null);
+    setIsLoadingAudio(false);
+    if (pendingPlayTtsRef.current?.bookId === activeBook.id) {
+      const target = pendingPlayTtsRef.current;
+      pendingPlayTtsRef.current = null;
+      const safeCh = Math.max(0, Math.min(Math.max(0, activeBook.chapters.length - 1), target.chIdx));
+      freeConsecutiveFailsRef.current = 0;
+      setIsPlaying(true);
+      isPlayingRef.current = true;
+      ambientEngine.stopKeepAlive();
+      ensureNativeAudioReady();
+      acquireWakeLock();
+      speakFrom(safeCh, target.sentIdx);
+    }
+  }, [activeBook, acquireWakeLock, ensureNativeAudioReady, speakFrom]);
 
   // Live update audio playbackRate cleanly (never double-call speakFrom during restartVoiceNow)
   useEffect(() => {
@@ -1838,6 +1978,7 @@ export function useAudioEngine({
           setAudioError('Playback was blocked. Click Play again to start audio.');
         }
       } else {
+        unlockAudioElement();
         pendingPlayAudioRef.current = book.id;
       }
     } else {
@@ -1876,14 +2017,14 @@ export function useAudioEngine({
       }
 
       pausedInPlaceRef.current = false;
-      const needsHydration =
-        book.chaptersInIndexedDB ||
-        book.chapters.some((c) => c.paragraphs.length === 0);
+      const chaptersInMemory = !bookHasMissingParagraphs(book);
       const hasHydratedForBook =
         hydratedStateRef.current?.bookId === book.id &&
-        hydratedStateRef.current.chapters.length > 0;
+        hydratedStateRef.current.chapters.length > 0 &&
+        !hydratedStateRef.current.chapters.some((c) => !c.paragraphs || c.paragraphs.length === 0);
 
-      if (loadedBookIdRef.current !== book.id || (needsHydration && !hasHydratedForBook)) {
+      if (loadedBookIdRef.current !== book.id || (!chaptersInMemory && !hasHydratedForBook)) {
+        unlockAudioElement();
         pendingPlayTtsRef.current = {
           bookId: book.id,
           chIdx: chapterIndexRef.current,
@@ -1892,18 +2033,25 @@ export function useAudioEngine({
         return;
       }
 
-      const curCh = effectiveChaptersRef.current[chapterIndexRef.current];
-      if (!curCh || (curCh.paragraphs.length === 0 && book.chaptersInIndexedDB)) {
-        pendingPlayTtsRef.current = {
-          bookId: book.id,
-          chIdx: chapterIndexRef.current,
-          sentIdx: sentenceIndexRef.current,
-        };
+      const activeChList = hasHydratedForBook ? hydratedStateRef.current!.chapters : book.chapters;
+      const curCh = activeChList[chapterIndexRef.current];
+      if (!curCh || !curCh.paragraphs || curCh.paragraphs.length === 0) {
+        if (book.chaptersInIndexedDB) {
+          unlockAudioElement();
+          pendingPlayTtsRef.current = {
+            bookId: book.id,
+            chIdx: chapterIndexRef.current,
+            sentIdx: sentenceIndexRef.current,
+          };
+        }
       } else {
+        if (hasOfflineClipsForBookRef.current) {
+          unlockAudioElement();
+        }
         speakFrom(chapterIndexRef.current, sentenceIndexRef.current);
       }
     }
-  }, [acquireWakeLock, ensureNativeAudioReady, getVoiceFingerprint, prefetchUpcomingBatches, releaseWakeLock, speakFrom]);
+  }, [acquireWakeLock, ensureNativeAudioReady, getVoiceFingerprint, prefetchUpcomingBatches, releaseWakeLock, speakFrom, unlockAudioElement]);
 
   const pause = useCallback(() => {
     const book = activeBookRef.current;
@@ -1964,15 +2112,15 @@ export function useAudioEngine({
     (chIdx: number, sentIdx: number, autoStart = true) => {
       const book = activeBookRef.current;
       if (!book || book.sourceType !== 'tts') return;
-      const needsHydration =
-        book.chaptersInIndexedDB ||
-        book.chapters.some((c) => c.paragraphs.length === 0);
+      const chaptersInMemory = !bookHasMissingParagraphs(book);
       const hasHydratedForBook =
         hydratedStateRef.current?.bookId === book.id &&
-        hydratedStateRef.current.chapters.length > 0;
+        hydratedStateRef.current.chapters.length > 0 &&
+        !hydratedStateRef.current.chapters.some((c) => !c.paragraphs || c.paragraphs.length === 0);
 
-      if (loadedBookIdRef.current !== book.id || (needsHydration && !hasHydratedForBook)) {
+      if (loadedBookIdRef.current !== book.id || (!chaptersInMemory && !hasHydratedForBook)) {
         if (autoStart) {
+          unlockAudioElement();
           pendingPlayTtsRef.current = { bookId: book.id, chIdx, sentIdx };
           setIsPlaying(true);
           isPlayingRef.current = true;
@@ -1980,12 +2128,13 @@ export function useAudioEngine({
         return;
       }
 
-      const chapters = effectiveChaptersRef.current;
+      const chapters = hasHydratedForBook ? hydratedStateRef.current!.chapters : book.chapters;
       const chapter = chapters[chIdx];
       if (!chapter) return;
 
-      if (chapter.paragraphs.length === 0 && book.chaptersInIndexedDB) {
+      if ((!chapter.paragraphs || chapter.paragraphs.length === 0) && book.chaptersInIndexedDB) {
         if (autoStart) {
+          unlockAudioElement();
           pendingPlayTtsRef.current = { bookId: book.id, chIdx, sentIdx };
           setIsPlaying(true);
           isPlayingRef.current = true;
@@ -2008,6 +2157,9 @@ export function useAudioEngine({
         stopGlobalVoicePreview();
         freeConsecutiveFailsRef.current = 0;
         audioRetryKeyRef.current = '';
+        if (hasOfflineClipsForBookRef.current) {
+          unlockAudioElement();
+        }
         setIsPlaying(true);
         isPlayingRef.current = true;
         ambientEngine.stopKeepAlive();
@@ -2018,7 +2170,7 @@ export function useAudioEngine({
         speakFrom(chIdx, clamped);
       }
     },
-    [acquireWakeLock, ensureNativeAudioReady, persistProgress, speakFrom]
+    [acquireWakeLock, ensureNativeAudioReady, persistProgress, speakFrom, unlockAudioElement]
   );
 
   const seekToSeconds = useCallback(
@@ -2157,6 +2309,7 @@ export function useAudioEngine({
   }, [ensureNativeAudioReady, progress, releaseWakeLock, syncMediaSessionPosition]);
 
   const onAudioTimeUpdate = useCallback(() => {
+    if (isPrimingAudioRef.current) return;
     const el = audioRef.current;
     const book = activeBookRef.current;
     if (!el || !book || loadedBookIdRef.current !== book.id) return;
@@ -2229,6 +2382,7 @@ export function useAudioEngine({
   }, [chapterDuration, persistProgress, prefetchUpcomingBatches, syncMediaSessionPosition]);
 
   const onAudioPlaying = useCallback(() => {
+    if (isPrimingAudioRef.current) return;
     setIsBuffering(false);
     freeConsecutiveFailsRef.current = 0;
     if (audioModeRef.current === 'cloud' && activeBatchRef.current && isPlayingRef.current) {
@@ -2237,12 +2391,14 @@ export function useAudioEngine({
   }, [prefetchUpcomingBatches]);
 
   const onAudioWaiting = useCallback(() => {
+    if (isPrimingAudioRef.current) return;
     if (isPlayingRef.current && audioModeRef.current === 'cloud') {
       setIsBuffering(true);
     }
   }, []);
 
   const onAudioPlay = useCallback(() => {
+    if (isPrimingAudioRef.current) return;
     // Sync React & MediaSession when OS/lock-screen/headphone directly triggers <audio>.play()
     const book = activeBookRef.current;
     if (!book || loadedBookIdRef.current !== book.id || isPlayingRef.current) return;
@@ -2258,6 +2414,7 @@ export function useAudioEngine({
   }, [acquireWakeLock, prefetchUpcomingBatches]);
 
   const onAudioPause = useCallback(() => {
+    if (isPrimingAudioRef.current) return;
     // Sync React & MediaSession when OS/lock-screen/Bluetooth directly pauses <audio>
     const el = audioRef.current;
     if (isProgrammaticPauseRef.current || !isPlayingRef.current) return;
@@ -2288,6 +2445,7 @@ export function useAudioEngine({
   }, [clearTimers, currentTime, getVoiceFingerprint, persistProgress, releaseWakeLock]);
 
   const onAudioEnded = useCallback(() => {
+    if (isPrimingAudioRef.current) return;
     const book = activeBookRef.current;
     if (!book || loadedBookIdRef.current !== book.id) return;
     if (audioModeRef.current === 'cloud') {
@@ -2306,7 +2464,7 @@ export function useAudioEngine({
   }, [audioDuration, persistProgress, releaseWakeLock]);
 
   const onAudioError = useCallback(() => {
-    if (!isPlayingRef.current) return;
+    if (isPrimingAudioRef.current || !isPlayingRef.current) return;
     const el = audioRef.current;
     // Ignore aborted loads caused by rapid seeks or src swaps
     if (el?.error?.code === 1) return;
@@ -2357,9 +2515,16 @@ export function useAudioEngine({
           }
 
           if (!retryUrl) {
-            retryUrl = buildCloudStreamUrl(batch.text, Date.now());
+            try {
+              const clip = await fetchElevenLabsClip(batch.text);
+              if (sessionAtError !== speechSessionRef.current || !isPlayingRef.current) return;
+              retryUrl = clip.url;
+            } catch {
+              retryUrl = buildCloudStreamUrl(batch.text, Date.now());
+            }
           }
 
+          isPrimingAudioRef.current = false;
           markProgrammaticAudioChange();
           const targetRate = Math.max(
             0.5,
@@ -2403,6 +2568,7 @@ export function useAudioEngine({
   }, [
     buildCloudStreamUrl,
     buildElevenLabsCacheParams,
+    fetchElevenLabsClip,
     markProgrammaticAudioChange,
     speakFrom,
     stopAll,
@@ -2629,6 +2795,7 @@ export function useAudioEngine({
     jumpToSentence,
     selectChapter,
     restartVoiceNow,
+    unlockAudioElement,
     onAudioLoadedMetadata,
     onAudioTimeUpdate,
     onAudioPlay,

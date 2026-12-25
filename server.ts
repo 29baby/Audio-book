@@ -2257,9 +2257,18 @@ const FREE_PROFILE_TO_EDGE = new Map<string, string>(
   FREE_NEURAL_VOICES.map((v) => [v.profileId, v.voiceId])
 );
 const FREE_ALLOWED_EDGE_IDS = new Set<string>(FREE_NEURAL_VOICES.map((v) => v.voiceId));
+const FREE_VOICE_FALLBACK_MAP: Record<string, string> = {
+  'en-US-AndrewMultilingualNeural': 'en-US-GuyNeural',
+  'en-US-BrianMultilingualNeural': 'en-US-ChristopherNeural',
+  'en-US-EmmaMultilingualNeural': 'en-US-JennyNeural',
+  'en-US-AvaNeural': 'en-US-AriaNeural',
+  'en-AU-WilliamMultilingualNeural': 'en-NZ-MitchellNeural',
+  'en-IN-NeerjaExpressiveNeural': 'en-IN-NeerjaNeural',
+  'en-GB-HollieNeural': 'en-GB-LibbyNeural',
+};
 const MAX_FREE_AUDIO_BYTES = 5 * 1024 * 1024;
-const FREE_TTS_FIRST_CHUNK_TIMEOUT_MS = 7_000;
-const FREE_TTS_TIMEOUT_MS = 18_000;
+const FREE_TTS_FIRST_CHUNK_TIMEOUT_MS = 12_000;
+const FREE_TTS_TIMEOUT_MS = 26_000;
 const FREE_TTS_CACHE_MAX_BYTES = 32 * 1024 * 1024; // ~32 MB LRU audio cache
 const FREE_TTS_MAX_CONCURRENT = 6;
 
@@ -2350,7 +2359,7 @@ async function streamFreeNeuralWithPool(
 ): Promise<Buffer> {
   let sentAny = false;
 
-  const runFreshAttempt = async (): Promise<Buffer> => {
+  const runFreshAttempt = async (voiceToUse: string): Promise<Buffer> => {
     if (isAborted()) {
       throw new Error('Client aborted request.');
     }
@@ -2362,7 +2371,7 @@ async function streamFreeNeuralWithPool(
         throw new Error('Client aborted request.');
       }
       await Promise.race([
-        tts.setMetadata(edgeVoiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
+        tts.setMetadata(voiceToUse, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('Voice connection timed out.')), FREE_TTS_FIRST_CHUNK_TIMEOUT_MS)
         ),
@@ -2472,13 +2481,24 @@ async function streamFreeNeuralWithPool(
   };
 
   try {
-    return await runFreshAttempt();
+    return await runFreshAttempt(edgeVoiceId);
   } catch (err) {
     if (isAborted() || (sentAny && !allowRetryAfterPartial)) {
       throw err;
     }
-    // Single clean retry on a fresh socket if stalled before completion (safe when caller buffers output)
-    return await runFreshAttempt();
+    await new Promise((r) => setTimeout(r, 80));
+    if (isAborted()) throw err;
+    try {
+      return await runFreshAttempt(edgeVoiceId);
+    } catch (retryErr) {
+      const fallbackVoice = FREE_VOICE_FALLBACK_MAP[edgeVoiceId];
+      if (!fallbackVoice || isAborted() || (sentAny && !allowRetryAfterPartial)) {
+        throw retryErr;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+      if (isAborted()) throw retryErr;
+      return await runFreshAttempt(fallbackVoice);
+    }
   }
 }
 
@@ -3142,7 +3162,7 @@ async function startServer() {
     }
   });
 
-  // Low-latency chunked MP3 stream for direct <audio src="..."> playback inside user tap gesture
+  // Buffered & range-capable MP3 endpoint for <audio src="..."> so Safari/Chrome get Content-Length, Accept-Ranges, and full retry/fallback reliability
   app.get('/api/free-tts/stream', async (req: Request, res: Response) => {
     const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
     const rawVoiceId = typeof req.query?.voiceId === 'string' ? req.query.voiceId : '';
@@ -3163,89 +3183,33 @@ async function startServer() {
 
     const pitchMultiplier = clampNumber(req.query?.pitch, 0.7, 1.35, 1.0);
     const pitchPct = Math.round(((pitchMultiplier - 1.0) / 0.35) * 18);
-    const effectivePitch = Math.abs(pitchPct) <= 2 ? 0 : pitchPct;
-    const cacheKey = `${edgeVoiceId}|${effectivePitch}|${text}`;
 
-    const cached = getCachedFreeTts(cacheKey);
-    if (cached) {
-      sendAudioBufferWithRange(req, res, cached);
-      return;
-    }
-
-    // If a prefetch request is already synthesizing this exact chunk, await it instead of doubling work
-    const inFlight = freeTtsInFlight.get(cacheKey);
-    if (inFlight) {
-      try {
-        const buf = await inFlight;
-        sendAudioBufferWithRange(req, res, buf);
-        return;
-      } catch {
-        // Fall through to fresh stream attempt
-      }
-    }
-
-    // Safari / iOS sends `Range: bytes=0-1` probe on <audio> before playback.
-    // Fulfill exact 206 Partial Content via shared buffered synthesis so Safari caches it immediately for lock-screen play.
-    if (req.headers.range) {
-      try {
-        const audioBuf = await synthesizeFreeNeuralMp3(text, edgeVoiceId, pitchPct);
-        sendAudioBufferWithRange(req, res, audioBuf);
-      } catch (err) {
-        const message =
-          err instanceof Error && err.message
-            ? err.message
-            : 'Could not stream free voice audio right now.';
-        res.status(502).json({ error: message });
-      }
-      return;
-    }
-
-    let aborted = false;
-    let headersSent = false;
-    res.on('close', () => {
+    let clientAborted = false;
+    const onResClose = () => {
       if (!res.writableEnded) {
-        aborted = true;
+        clientAborted = true;
       }
-    });
+    };
+    res.on('close', onResClose);
 
-    const safeText = escapeSsmlText(text);
     try {
-      const fullBuf = await streamFreeNeuralWithPool(
+      const audioBuf = await synthesizeFreeNeuralMp3(
+        text,
         edgeVoiceId,
-        safeText,
-        effectivePitch,
-        (chunk) => {
-          if (aborted || res.writableEnded) return;
-          if (!headersSent) {
-            headersSent = true;
-            res.status(200);
-            res.setHeader('Content-Type', 'audio/mpeg');
-            res.setHeader('Cache-Control', 'no-transform, public, max-age=600');
-            res.setHeader('X-Accel-Buffering', 'no');
-            res.flushHeaders?.();
-          }
-          res.write(chunk);
-        },
-        () => aborted
+        pitchPct,
+        () => clientAborted
       );
-
-      if (!aborted) {
-        setCachedFreeTts(cacheKey, fullBuf);
-        if (!res.writableEnded) {
-          res.end();
-        }
-      }
+      if (clientAborted || res.writableEnded) return;
+      sendAudioBufferWithRange(req, res, audioBuf);
     } catch (err) {
-      if (aborted) return;
-      if (headersSent) {
-        if (!res.writableEnded) res.end();
-        return;
-      }
+      if (clientAborted || res.headersSent || res.writableEnded) return;
       const message =
         err instanceof Error && err.message
           ? err.message
           : 'Could not stream free voice audio right now.';
       res.status(502).json({ error: message });
+    } finally {
+      res.off('close', onResClose);
     }
   });
 

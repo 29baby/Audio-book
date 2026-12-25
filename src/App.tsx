@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Moon, Sun } from 'lucide-react';
+import authHeroArt from './assets/images/cover_botanical_noir_1797930060882.jpg';
+import oakGrainV from './assets/images/oak_shelf_back_panel_1798110642325.jpg';
+import oakGrainH from './assets/images/oak_shelf_horizontal_plank_1798110643180.jpg';
+import shelfEmptyBayArt from './assets/images/shelf_empty_oak_bay_1798114776681.jpg';
+import shelfTopArt from './assets/images/shelf_top_roman_flowers_1798109993602.jpg';
 import { AuthPanel } from './components/AuthPanel';
 import { BookmarksView } from './components/BookmarksView';
 import { Header } from './components/Header';
@@ -86,13 +91,96 @@ function writeGateTheme(theme: 'light' | 'dark'): void {
   }
 }
 
+const CORE_VISUAL_ASSETS = [
+  '/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png',
+  '/assets/aistudio/IMG_6258_40a1f191.png',
+  oakGrainV,
+  oakGrainH,
+  shelfEmptyBayArt,
+  shelfTopArt,
+  authHeroArt,
+];
+
+function waitForAnimationFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      resolve();
+      return;
+    }
+    let remaining = Math.max(1, count);
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) resolve();
+      else window.requestAnimationFrame(step);
+    };
+    window.requestAnimationFrame(step);
+  });
+}
+
+async function waitForVisualsReady(container: ParentNode | null, maxWaitMs = 3400): Promise<void> {
+  if (typeof window === 'undefined') return;
+
+  const deadlinePromise = new Promise<void>((resolve) => {
+    window.setTimeout(resolve, maxWaitMs);
+  });
+
+  const work = (async () => {
+    await waitForAnimationFrames(2);
+
+    const fontsReady =
+      typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready
+        ? document.fonts.ready.catch(() => {})
+        : Promise.resolve();
+
+    const imgs = container ? Array.from(container.querySelectorAll('img')) : [];
+    const imgTasks = imgs.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          const finishDecode = () => {
+            if (typeof img.decode === 'function') {
+              img.decode().then(() => resolve()).catch(() => resolve());
+            } else {
+              resolve();
+            }
+          };
+          if (img.complete) {
+            finishDecode();
+            return;
+          }
+          const done = () => {
+            img.removeEventListener('load', done);
+            img.removeEventListener('error', done);
+            finishDecode();
+          };
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+        })
+    );
+
+    await Promise.all([fontsReady, ...imgTasks]);
+    await waitForAnimationFrames(1);
+  })();
+
+  await Promise.race([work, deadlinePromise]);
+}
+
 interface AuthenticatedFolioProps {
   user: User;
   showToast: (message: string) => void;
   onThemeSynced: (theme: 'light' | 'dark') => void;
+  splashVisible?: boolean;
+  onSplashStatus?: (message: string) => void;
+  onInitialReady?: () => void;
 }
 
-function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFolioProps) {
+function AuthenticatedFolio({
+  user,
+  showToast,
+  onThemeSynced,
+  splashVisible = false,
+  onSplashStatus,
+  onInitialReady,
+}: AuthenticatedFolioProps) {
   const uid = user.uid;
   const [state, setState] = useState<StoredState>(() => loadStoredStateForUser(uid));
   const [activeView, setActiveView] = useState<AppView>('library');
@@ -107,6 +195,7 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
   const [deepgramVoices, setDeepgramVoices] = useState<DeepgramVoice[]>([]);
   const [deepgramLoading, setDeepgramLoading] = useState(false);
   const [deepgramError, setDeepgramError] = useState<string | null>(null);
+  const [voicesChecked, setVoicesChecked] = useState(false);
 
   const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
@@ -115,6 +204,13 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [listeningEvents, setListeningEvents] = useState<ListeningEventRecord[]>([]);
   const [syncAttempt, setSyncAttempt] = useState(0);
+
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const initialReadySentRef = useRef(false);
+  const onInitialReadyRef = useRef(onInitialReady);
+  onInitialReadyRef.current = onInitialReady;
+  const onSplashStatusRef = useRef(onSplashStatus);
+  onSplashStatusRef.current = onSplashStatus;
 
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
@@ -576,8 +672,13 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
   }, []);
 
   useEffect(() => {
-    void refreshElevenLabs();
-    void refreshDeepgram();
+    let active = true;
+    Promise.allSettled([refreshElevenLabs(), refreshDeepgram()]).finally(() => {
+      if (active) setVoicesChecked(true);
+    });
+    return () => {
+      active = false;
+    };
   }, [refreshDeepgram, refreshElevenLabs]);
 
   const books = state.importedBooks;
@@ -682,6 +783,7 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
   );
 
   const engine = useAudioEngine({
+    uid,
     activeBook,
     progress: activeProgress,
     playbackRate: state.preferences.playbackRate,
@@ -704,6 +806,39 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
     onUpdateProgress: handleUpdateProgress,
     onLogListeningSeconds: handleLogListeningSeconds,
   });
+
+  // Surface audio errors / offline notices even when triggered from the Library shelf or MiniPlayer
+  const lastSurfacedNoticeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const msg = engine.audioError || engine.speechNotice;
+    if (!msg) {
+      lastSurfacedNoticeRef.current = null;
+      return;
+    }
+    if (activeView !== 'player' && lastSurfacedNoticeRef.current !== msg) {
+      lastSurfacedNoticeRef.current = msg;
+      showToast(msg);
+    }
+  }, [activeView, engine.audioError, engine.speechNotice, showToast]);
+
+  // Ensure account data, voice providers, layout, fonts, and visible images are ready underneath LoadingSplash
+  useEffect(() => {
+    if (initialReadySentRef.current) return;
+    if (cloudLoading || profileLoading || !voicesChecked) {
+      onSplashStatusRef.current?.('Syncing your library & voices…');
+      return;
+    }
+    let cancelled = false;
+    onSplashStatusRef.current?.('Preparing shelf artwork & layout…');
+    void waitForVisualsReady(shellRef.current, 3400).then(() => {
+      if (cancelled || initialReadySentRef.current) return;
+      initialReadySentRef.current = true;
+      onInitialReadyRef.current?.();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudLoading, profileLoading, voicesChecked, state.importedBooks.length]);
 
   // Stop book playback cleanly when AuthenticatedFolio unmounts (on sign-out)
   const stopAllRef = useRef(engine.stopAll);
@@ -763,6 +898,7 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
         return;
       }
       engine.stopAll();
+      engine.unlockAudioElement();
       pendingActionRef.current = { bookId: book.id, autoPlay: true };
       setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
       schedulePrefsSync();
@@ -778,6 +914,7 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
         return;
       }
       engine.stopAll();
+      engine.unlockAudioElement();
       pendingActionRef.current = { bookId: book.id, autoPlay: true };
       setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
       schedulePrefsSync();
@@ -792,6 +929,7 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
         return;
       }
       engine.stopAll();
+      engine.unlockAudioElement();
       pendingActionRef.current = {
         bookId: book.id,
         autoPlay: true,
@@ -818,6 +956,7 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
       showToast(`Imported “${book.title}” — saving to your account`);
       if (startPlaying) {
         engine.stopAll();
+        engine.unlockAudioElement();
         pendingActionRef.current = { bookId: book.id, autoPlay: true };
         setActiveView('player');
       } else {
@@ -954,6 +1093,7 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
         }
       } else {
         engine.stopAll();
+        engine.unlockAudioElement();
         pendingActionRef.current = { bookId: target.id, autoPlay: true, bookmark: bm };
         setState((prev) => ({ ...prev, lastActiveBookId: target.id }));
         schedulePrefsSync();
@@ -1209,17 +1349,12 @@ function AuthenticatedFolio({ user, showToast, onThemeSynced }: AuthenticatedFol
     ? userProfile.displayName.split(/\s+/)[0].slice(0, 14)
     : 'Profile';
 
-  if (cloudLoading && books.length === 0) {
-    return (
-      <LoadingSplash
-        inline
-        message="Opening your library and listening history…"
-      />
-    );
-  }
-
   return (
-    <div className="flex min-h-screen flex-col bg-[#ebe7de] text-[#121614] dark:bg-[#141715] dark:text-[#eae7e0]">
+    <div
+      ref={shellRef}
+      aria-hidden={splashVisible || undefined}
+      className="flex min-h-screen flex-col bg-[#ebe7de] text-[#121614] dark:bg-[#141715] dark:text-[#eae7e0]"
+    >
       <audio
         ref={engine.audioRef}
         preload="auto"
@@ -1457,11 +1592,14 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [introMinDone, setIntroMinDone] = useState(false);
+  const [contentReady, setContentReady] = useState(false);
+  const [splashStatus, setSplashStatus] = useState('Connecting to your reading room…');
   const [splashMounted, setSplashMounted] = useState(true);
   const [splashFading, setSplashFading] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => readGateTheme());
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const authShellRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -1483,25 +1621,70 @@ export default function App() {
     else root.classList.remove('dark');
   }, [theme]);
 
+  // Pre-warm core images right as the splash screen mounts
+  useEffect(() => {
+    const prewarmed: HTMLImageElement[] = [];
+    for (const src of CORE_VISUAL_ASSETS) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => {});
+      }
+      prewarmed.push(img);
+    }
+    return () => {
+      prewarmed.length = 0;
+    };
+  }, []);
+
   useEffect(() => {
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const minMs = prefersReducedMotion ? 260 : 950;
+    const minMs = prefersReducedMotion ? 260 : 850;
     const timer = window.setTimeout(() => {
       setIntroMinDone(true);
     }, minMs);
     return () => window.clearTimeout(timer);
   }, []);
 
+  // Hard ceiling so offline or unresponsive external network requests can never trap the user on Splash
   useEffect(() => {
-    if (!authReady || !introMinDone) return;
+    if (!splashMounted) return;
+    const hardTimer = window.setTimeout(() => {
+      setContentReady(true);
+      setIntroMinDone(true);
+      setAuthReady(true);
+    }, 8500);
+    return () => window.clearTimeout(hardTimer);
+  }, [splashMounted]);
+
+  // Wait for signed-out AuthPanel artwork and fonts to finish decoding before revealing
+  useEffect(() => {
+    if (!authReady || authUser || contentReady) return;
+    let cancelled = false;
+    setSplashStatus('Preparing your reading room…');
+    void waitForVisualsReady(authShellRef.current, 2800).then(() => {
+      if (!cancelled) setContentReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authUser, contentReady]);
+
+  const handleAuthenticatedInitialReady = useCallback(() => {
+    setContentReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !introMinDone || !contentReady) return;
     setSplashFading(true);
     const fadeTimer = window.setTimeout(() => {
       setSplashMounted(false);
     }, 300);
     return () => window.clearTimeout(fadeTimer);
-  }, [authReady, introMinDone]);
+  }, [authReady, introMinDone, contentReady]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -1516,7 +1699,11 @@ export default function App() {
       {!authReady ? (
         <div className="min-h-screen bg-[#ebe7de] dark:bg-[#141715]" />
       ) : !authUser ? (
-        <div className="flex min-h-screen flex-col bg-[#ebe7de] text-[#121614] dark:bg-[#141715] dark:text-[#eae7e0]">
+        <div
+          ref={authShellRef}
+          aria-hidden={splashMounted || undefined}
+          className="flex min-h-screen flex-col bg-[#ebe7de] text-[#121614] dark:bg-[#141715] dark:text-[#eae7e0]"
+        >
           <header className="sticky top-0 z-30 border-b border-[#c7c0b2] bg-[#ebe7de]/95 backdrop-blur-sm dark:border-[#2c322e] dark:bg-[#141715]/95">
             <div className="mx-auto flex h-[68px] max-w-6xl items-center justify-between px-4 sm:px-8">
               <div className="flex items-center gap-2.5">
@@ -1562,10 +1749,15 @@ export default function App() {
           user={authUser}
           showToast={showToast}
           onThemeSynced={handleThemeSynced}
+          splashVisible={splashMounted}
+          onSplashStatus={setSplashStatus}
+          onInitialReady={handleAuthenticatedInitialReady}
         />
       )}
 
-      {splashMounted && <LoadingSplash isFading={splashFading} />}
+      {splashMounted && (
+        <LoadingSplash isFading={splashFading} message={splashStatus} />
+      )}
 
       {toast && (
         <div
