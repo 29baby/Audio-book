@@ -15,8 +15,12 @@ import {
   LogOut,
   Mail,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Target,
 } from 'lucide-react';
 import type { ListeningEventRecord } from '../services/accountSyncService';
 import { auth } from '../services/firebase';
@@ -26,9 +30,10 @@ import {
   type FavoriteGenre,
   type UserProfileRecord,
 } from '../services/userProfileService';
-import type { VoiceEngine } from '../types/audiobook';
+import type { DailyListeningLog, VoiceEngine } from '../types/audiobook';
 import { formatDuration } from '../utils/textAndTime';
 import { AuthPanel } from './AuthPanel';
+import { ListeningRhythmYearView } from './ListeningRhythmYearView';
 
 interface ProfileViewProps {
   authReady: boolean;
@@ -42,6 +47,19 @@ interface ProfileViewProps {
   importedCount: number;
   bookmarkCount: number;
   minutesToday: number;
+  listeningLog?: DailyListeningLog;
+  dailyGoalMinutes?: number;
+  weeklyGoalDays?: number;
+  celebrateGoals?: boolean;
+  lastCelebratedDailyDate?: string;
+  lastCelebratedWeeklyKey?: string;
+  onUpdateGoals?: (patch: {
+    dailyGoalMinutes?: number;
+    weeklyGoalDays?: number;
+    celebrateGoals?: boolean;
+    lastCelebratedDailyDate?: string;
+    lastCelebratedWeeklyKey?: string;
+  }) => void;
   onProfileUpdated: (next: Partial<UserProfileRecord>) => void;
   onApplySyncedPreferences: (prefs: {
     theme: 'light' | 'dark';
@@ -69,6 +87,13 @@ export function ProfileView({
   importedCount,
   bookmarkCount,
   minutesToday,
+  listeningLog = {},
+  dailyGoalMinutes: initialDailyGoal = 30,
+  weeklyGoalDays = 5,
+  celebrateGoals = true,
+  lastCelebratedDailyDate,
+  lastCelebratedWeeklyKey,
+  onUpdateGoals,
   onProfileUpdated,
   onApplySyncedPreferences,
   onShowToast,
@@ -76,7 +101,9 @@ export function ProfileView({
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
   const [favoriteGenre, setFavoriteGenre] = useState<FavoriteGenre>('Books');
-  const [dailyGoalMinutes, setDailyGoalMinutes] = useState(30);
+  const [dailyGoalMinutes, setDailyGoalMinutes] = useState(initialDailyGoal);
+  const [activeWeeklyGoalDays, setActiveWeeklyGoalDays] = useState(weeklyGoalDays);
+  const [showGoalEditor, setShowGoalEditor] = useState(false);
   const [preferredVoiceEngine, setPreferredVoiceEngine] = useState<VoiceEngine>('browser');
   const [preferredTheme, setPreferredTheme] = useState<'light' | 'dark'>('light');
 
@@ -85,6 +112,16 @@ export function ProfileView({
   const [formError, setFormError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    if (initialDailyGoal && initialDailyGoal !== dailyGoalMinutes && !profile) {
+      setDailyGoalMinutes(initialDailyGoal);
+    }
+  }, [initialDailyGoal]);
+
+  useEffect(() => {
+    setActiveWeeklyGoalDays(weeklyGoalDays);
+  }, [weeklyGoalDays]);
 
   useEffect(() => {
     if (!profile) return;
@@ -326,6 +363,143 @@ export function ProfileView({
           </div>
         </div>
       </div>
+
+      {/* Listening Rhythm Section with User's Uploaded Capsule Design */}
+      <section className="space-y-4" aria-label="Listening Rhythm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#b8b1a3] bg-[#f1ede4] text-[#1a3b2b] dark:border-[#353c37] dark:bg-[#232925] dark:text-[#b8cfc0]">
+              <Target className="h-6 w-6" strokeWidth={2.35} />
+            </span>
+            <div>
+              <h2 className="font-display text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+                Listening Rhythm
+              </h2>
+              <p className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#9ca59e] tabular-nums">
+                {minutesToday} / {dailyGoalMinutes} min today · Annual cadence and streaks
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowGoalEditor((v) => !v)}
+            className={`folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap ${
+              showGoalEditor
+                ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                : 'border-[#b0a99b] bg-[#f4f0e7] text-[#121614] hover:bg-[#e8e2d5] dark:border-[#353c37] dark:bg-[#151a17] dark:text-[#eae7e0] dark:hover:bg-[#232925]'
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" strokeWidth={2.3} />
+            {showGoalEditor ? 'Done Editing' : 'Adjust Rhythm Goals'}
+          </button>
+        </div>
+
+        {/* Goal Customization Drawer */}
+        {showGoalEditor && (
+          <div className="rounded-2xl border border-[#cfc9bb] bg-[#f4f0e7] p-5 sm:p-6 dark:border-[#2c322e] dark:bg-[#151a17] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#121614] dark:text-[#eae7e0]">
+                  Customize Listening Goals
+                </h3>
+                <p className="text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#9ca59e]">
+                  Set your daily target and weekly active days to guide your reading streak.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDailyGoalMinutes(30);
+                  setActiveWeeklyGoalDays(5);
+                  onUpdateGoals?.({ dailyGoalMinutes: 30, weeklyGoalDays: 5, celebrateGoals: true });
+                  onProfileUpdated({ dailyGoalMinutes: 30 });
+                  onShowToast('Reset goals to 30 min / 5 days');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#5d2833] hover:underline dark:text-[#d4aeb4] cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={2.4} />
+                Reset defaults
+              </button>
+            </div>
+
+            <div className="grid gap-5 md:grid-cols-2">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+                    Daily Target
+                  </span>
+                  <span className="text-sm font-bold text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
+                    {dailyGoalMinutes} min/day
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {[15, 20, 30, 45, 60, 90, 120].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => {
+                        setDailyGoalMinutes(mins);
+                        onUpdateGoals?.({ dailyGoalMinutes: mins });
+                        onProfileUpdated({ dailyGoalMinutes: mins });
+                      }}
+                      className={`rounded-lg border px-3 py-1.5 text-xs sm:text-sm font-semibold cursor-pointer tabular-nums transition-colors ${
+                        dailyGoalMinutes === mins
+                          ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                          : 'border-[#c4bdb0] bg-[#fcfbf8] text-[#353d37] hover:bg-[#eae4d8] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#b2b9b3]'
+                      }`}
+                    >
+                      {mins}m
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+                    Weekly Active Days
+                  </span>
+                  <span className="text-sm font-bold text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
+                    {activeWeeklyGoalDays} days/week
+                  </span>
+                </div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => {
+                        setActiveWeeklyGoalDays(d);
+                        onUpdateGoals?.({ weeklyGoalDays: d });
+                      }}
+                      className={`rounded-lg border py-1.5 text-xs sm:text-sm font-semibold cursor-pointer tabular-nums transition-colors ${
+                        activeWeeklyGoalDays === d
+                          ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                          : 'border-[#c4bdb0] bg-[#fcfbf8] text-[#353d37] hover:bg-[#eae4d8] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#b2b9b3]'
+                      }`}
+                    >
+                      {d}d
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* The Exact Capsule Heatmap from the User's Image */}
+        <ListeningRhythmYearView
+          listeningLog={listeningLog}
+          dailyGoalMinutes={dailyGoalMinutes}
+          weeklyGoalDays={activeWeeklyGoalDays}
+          onGoalChange={(mins) => {
+            setDailyGoalMinutes(mins);
+            onUpdateGoals?.({ dailyGoalMinutes: mins });
+            onProfileUpdated({ dailyGoalMinutes: mins });
+          }}
+        />
+      </section>
 
       {/* Saved Profile Form */}
       <form

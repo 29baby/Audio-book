@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { DailyListeningLog } from '../types/audiobook';
 import { todayIsoDate } from '../utils/textAndTime';
+import { ListeningRhythmYearView } from './ListeningRhythmYearView';
 
 interface ListeningRhythmCardProps {
   listeningLog: DailyListeningLog;

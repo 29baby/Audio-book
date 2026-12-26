@@ -9,7 +9,7 @@ import {
   parseSmartPageInput,
 } from '../services/documentParser';
 import { saveAudioBlob, saveBookChapters } from '../services/storage';
-import type { Audiobook, Genre } from '../types/audiobook';
+import type { Audiobook, Chapter, Genre } from '../types/audiobook';
 import { extractAudioCoverDataUrl } from '../utils/audioCover';
 import {
   buildCoverCssBackground,
@@ -32,7 +32,7 @@ interface ImportModalProps {
   isOpen: boolean;
   initialTab?: ImportTab;
   onClose: () => void;
-  onImported: (book: Audiobook, startPlaying: boolean) => void;
+  onImported: (book: Audiobook, startPlaying: boolean, fullChapters?: Chapter[]) => void;
 }
 
 const GENRE_OPTIONS: Exclude<Genre, 'All'>[] = [
@@ -306,7 +306,7 @@ export function ImportModal({
           addedAt: Date.now(),
           chapters: parsed.chapters.map((ch) => ({ ...ch, paragraphs: [] })),
         };
-        onImported(book, startPlaying);
+        onImported(book, startPlaying, parsed.chapters);
         resetForm();
         onClose();
         return;
@@ -347,7 +347,7 @@ export function ImportModal({
           addedAt: Date.now(),
           chapters: parsed.chapters.map((ch) => ({ ...ch, paragraphs: [] })),
         };
-        onImported(book, startPlaying);
+        onImported(book, startPlaying, parsed.chapters);
         resetForm();
         onClose();
         return;
@@ -386,7 +386,7 @@ export function ImportModal({
           addedAt: Date.now(),
           chapters: parsed.chapters.map((ch) => ({ ...ch, paragraphs: [] })),
         };
-        onImported(book, startPlaying);
+        onImported(book, startPlaying, parsed.chapters);
         resetForm();
         onClose();
         return;
@@ -465,7 +465,7 @@ export function ImportModal({
         addedAt: Date.now(),
         chapters: parsed.chapters.map((ch) => ({ ...ch, paragraphs: [] })),
       };
-      onImported(book, startPlaying);
+      onImported(book, startPlaying, parsed.chapters);
       resetForm();
       onClose();
     } catch (err) {

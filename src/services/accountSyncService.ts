@@ -23,7 +23,7 @@ import type {
   UserPreferences,
 } from '../types/audiobook';
 import { db, handleFirestoreError, OperationType, withFirestoreRetry } from './firebase';
-import { DEFAULT_PREFERENCES, saveBookChapters } from './storage';
+import { DEFAULT_PREFERENCES, loadBookChapters, saveBookChapters } from './storage';
 
 export interface CloudMusicState {
   volume: number;
@@ -334,12 +334,36 @@ function buildBookDocPayload(uid: string, book: Audiobook, chunkCount: number, i
   return { safeId, payload: base };
 }
 
-export async function saveBookToCloud(uid: string, book: Audiobook): Promise<void> {
+export async function saveBookToCloud(
+  uid: string,
+  book: Audiobook,
+  explicitChapters?: Chapter[]
+): Promise<void> {
   const safeBookId = sanitizeDocId(book.id, 'local');
   const cancelKey = uploadCancelKey(uid, safeBookId);
   cancelledBookUploads.delete(cancelKey);
 
-  const chunks = book.sourceType === 'tts' ? splitChaptersIntoChunks(book.chapters ?? []) : [];
+  let fullChapters =
+    explicitChapters && explicitChapters.some((c: Chapter) => c.paragraphs && c.paragraphs.length > 0)
+      ? explicitChapters
+      : book.chapters ?? [];
+
+  if (
+    book.sourceType === 'tts' &&
+    (fullChapters.length === 0 || fullChapters.some((c: Chapter) => !c.paragraphs || c.paragraphs.length === 0))
+  ) {
+    const fromIdb = await loadBookChapters(book.id).catch(() => null);
+    if (fromIdb && fromIdb.length > 0 && fromIdb.some((c: Chapter) => c.paragraphs && c.paragraphs.length > 0)) {
+      fullChapters = fromIdb;
+    }
+  }
+
+  // Also ensure local IndexedDB is populated with these full chapters so local playback never fails!
+  if (book.sourceType === 'tts' && fullChapters.some((c: Chapter) => c.paragraphs && c.paragraphs.length > 0)) {
+    void saveBookChapters(safeBookId, fullChapters).catch(() => {});
+  }
+
+  const chunks = book.sourceType === 'tts' ? splitChaptersIntoChunks(fullChapters) : [];
   const bookPath = `users/${uid}/books/${safeBookId}`;
   const bookRef = doc(db, 'users', uid, 'books', safeBookId);
   const { payload } = buildBookDocPayload(uid, { ...book, id: safeBookId }, chunks.length, true);
@@ -725,7 +749,6 @@ async function fetchBookChunks(uid: string, bookId: string): Promise<Chapter[]> 
     const q = query(
       collection(db, 'users', uid, 'books', safeBookId, 'chunks'),
       where('ownerId', '==', uid),
-      orderBy('chunkIndex', 'asc'),
       limit(500)
     );
     const snap = await withFirestoreRetry(() => getDocs(q));
@@ -746,9 +769,12 @@ async function fetchBookChunks(uid: string, bookId: string): Promise<Chapter[]> 
           : [],
       };
     });
+    // Sort in memory so no composite index on (ownerId, chunkIndex) is required
+    chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
     return reconstructChaptersFromChunks(chunks);
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    console.warn(`[fetchBookChunks] Failed to retrieve chunks for ${path}:`, error);
+    return [];
   }
 }
 
@@ -780,7 +806,6 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
           query(
             collection(db, 'users', uid, 'books'),
             where('ownerId', '==', uid),
-            orderBy('addedAt', 'desc'),
             limit(200)
           )
         )
@@ -799,7 +824,6 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
           query(
             collection(db, 'users', uid, 'bookmarks'),
             where('ownerId', '==', uid),
-            orderBy('createdAtMs', 'desc'),
             limit(500)
           )
         )
@@ -818,7 +842,6 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
           query(
             collection(db, 'users', uid, 'listeningEvents'),
             where('ownerId', '==', uid),
-            orderBy('playedAtMs', 'desc'),
             limit(100)
           )
         )
@@ -831,18 +854,70 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
       ),
     ]);
 
+  const sortedBooksDocs = [...booksSnap.docs].sort((a, b) => {
+    const aTime = Number(a.data().addedAt) || 0;
+    const bTime = Number(b.data().addedAt) || 0;
+    return bTime - aTime;
+  });
+
   const books: Audiobook[] = await Promise.all(
-    booksSnap.docs.map(async (d) => {
+    sortedBooksDocs.map(async (d) => {
       const data = d.data();
       const sourceType = data.sourceType === 'audio' ? 'audio' : 'tts';
-      const chapters =
-        sourceType === 'tts' && Number(data.chunkCount) > 0
-          ? await fetchBookChunks(uid, d.id)
-          : [];
       const bookId = d.id || String(data.id);
-      if (sourceType === 'tts' && chapters.length > 0) {
-        await saveBookChapters(bookId, chapters).catch(() => {});
+      let chapters: Chapter[] = [];
+      if (sourceType === 'tts' && Number(data.chunkCount) > 0) {
+        chapters = await fetchBookChaptersFromCloud(uid, bookId).catch(() => []);
       }
+      const cloudHasText =
+        chapters.length > 0 && chapters.some((c: Chapter) => c.paragraphs && c.paragraphs.length > 0);
+
+      if (sourceType === 'tts') {
+        const localChapters = await loadBookChapters(bookId).catch(() => null);
+        const localHasText =
+          localChapters &&
+          localChapters.length > 0 &&
+          localChapters.some((c: Chapter) => c.paragraphs && c.paragraphs.length > 0);
+
+        if (cloudHasText) {
+          // Cloud has complete paragraphs: save to local IndexedDB for immediate offline access
+          await saveBookChapters(bookId, chapters).catch(() => {});
+        } else if (localHasText) {
+          // Cloud was empty or pending, but local device already has the text:
+          // NEVER wipe out local chapters! Keep local text and heal cloud in the background.
+          chapters = localChapters;
+          void saveBookToCloud(
+            uid,
+            {
+              id: bookId,
+              title: String(data.title || 'Untitled Book'),
+              author: String(data.author || 'Unknown Author'),
+              year: String(data.year || ''),
+              genre: VALID_BOOK_GENRES.has(data.genre) ? data.genre : 'Books',
+              narratorLabel: String(data.narratorLabel || ''),
+              description: String(data.description || ''),
+              coverUrl: typeof data.coverUrl === 'string' ? data.coverUrl : undefined,
+              abstractCoverId: typeof data.abstractCoverId === 'string' ? data.abstractCoverId : undefined,
+              coverGradient:
+                Array.isArray(data.coverGradient) && data.coverGradient.length === 2
+                  ? [String(data.coverGradient[0]), String(data.coverGradient[1])]
+                  : ['#1a3b2b', '#5d2833'],
+              coverAccent: String(data.coverAccent || '#fcfbf8'),
+              sourceType: 'tts',
+              importFormat: VALID_IMPORT_FORMATS.has(data.importFormat) ? data.importFormat : 'text',
+              sourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
+              totalDurationSeconds: Number(data.totalDurationSeconds) || 0,
+              fileName: typeof data.fileName === 'string' ? data.fileName : undefined,
+              fileSizeBytes: typeof data.fileSizeBytes === 'number' ? data.fileSizeBytes : undefined,
+              mimeType: typeof data.mimeType === 'string' ? data.mimeType : undefined,
+              addedAt: Number(data.addedAt) || Date.now(),
+              chapters: localChapters,
+            } as Audiobook,
+            localChapters
+          ).catch(() => {});
+        }
+      }
+
       return {
         id: bookId,
         title: String(data.title || 'Untitled Book'),
@@ -871,7 +946,7 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
           typeof data.sourceUrl === 'string' && data.sourceUrl ? data.sourceUrl : undefined,
         totalDurationSeconds: Number(data.totalDurationSeconds) || 0,
         chapters,
-        chaptersInIndexedDB: sourceType === 'tts' && chapters.length > 0,
+        chaptersInIndexedDB: sourceType === 'tts',
         fileName:
           typeof data.fileName === 'string' && data.fileName ? data.fileName : undefined,
         fileSizeBytes:

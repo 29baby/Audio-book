@@ -41,12 +41,15 @@ import { auth } from './services/firebase';
 import { musicEngine } from './services/musicEngine';
 import {
   DEFAULT_PREFERENCES,
+  clearDeletedBook,
   deleteAudioBlob,
   deleteBookChapters,
   deleteBookDigest,
+  getDeletedBookIds,
   hasPendingLegacyMigration,
   loadStoredState,
   loadStoredStateForUser,
+  markBookDeleted,
   markLegacyMigrated,
   saveStoredStateForUser,
 } from './services/storage';
@@ -60,6 +63,7 @@ import type {
   Audiobook,
   BookProgress,
   Bookmark,
+  Chapter,
   CompanionVoiceConfig,
   CreateBookmarkInput,
   DeepgramVoice,
@@ -496,20 +500,37 @@ function AuthenticatedFolio({
             };
 
         const cachedCoversById = new Map<string, string>();
+        const cachedBooksById = new Map<string, Audiobook>();
         for (const cachedBook of cachedState.importedBooks) {
+          cachedBooksById.set(cachedBook.id, cachedBook);
           const cachedCover = cachedBook.coverUrl?.trim();
           if (cachedCover) {
             cachedCoversById.set(cachedBook.id, cachedCover);
           }
         }
 
-        const mergedBooks = snapshot.books.map((cloudBook) => {
+        const deletedIds = getDeletedBookIds(uid);
+
+        const cloudBooks = snapshot.books.map((cloudBook) => {
           if (cloudBook.coverUrl?.trim()) return cloudBook;
           const cachedCover = cachedCoversById.get(cloudBook.id);
           if (!cachedCover) return cloudBook;
           void repairBookCoverUrlInCloud(uid, cloudBook.id, cachedCover);
           return { ...cloudBook, coverUrl: cachedCover };
         });
+
+        // Any local book that hasn't finished syncing to cloud (and wasn't deleted by the user)
+        // MUST BE PRESERVED so a site reload never erases the user's books!
+        const cloudBookIds = new Set(cloudBooks.map((b) => b.id));
+        const localPendingBooks: Audiobook[] = [];
+        for (const cachedBook of cachedState.importedBooks) {
+          if (!cloudBookIds.has(cachedBook.id) && !deletedIds.has(cachedBook.id)) {
+            localPendingBooks.push(cachedBook);
+            void saveBookToCloud(uid, cachedBook).catch(() => {});
+          }
+        }
+
+        const mergedBooks = [...cloudBooks, ...localPendingBooks];
 
         const validBookIds = new Set(mergedBooks.map((b) => b.id));
         const nextLastActive =
@@ -942,14 +963,20 @@ function AuthenticatedFolio({
   );
 
   const handleImportedBook = useCallback(
-    (book: Audiobook, startPlaying: boolean) => {
-      setState((prev) => ({
-        ...prev,
-        importedBooks: [book, ...prev.importedBooks],
-        lastActiveBookId: startPlaying ? book.id : prev.lastActiveBookId ?? book.id,
-      }));
-      if (cloudHydratedUidRef.current === uid) {
-        void saveBookToCloud(uid, book).catch(reportSyncError);
+    (book: Audiobook, startPlaying: boolean, fullChapters?: Chapter[]) => {
+      clearDeletedBook(uid, book.id);
+      const nextBooks = [book, ...latestStateRef.current.importedBooks.filter((b) => b.id !== book.id)];
+      const nextState: StoredState = {
+        ...latestStateRef.current,
+        importedBooks: nextBooks,
+        lastActiveBookId: startPlaying ? book.id : latestStateRef.current.lastActiveBookId ?? book.id,
+      };
+      latestStateRef.current = nextState;
+      saveStoredStateForUser(uid, nextState);
+      setState(nextState);
+
+      if (auth.currentUser?.uid === uid) {
+        void saveBookToCloud(uid, book, fullChapters).catch(reportSyncError);
         schedulePrefsSync();
       }
       bookLearner.enqueue(book, true, true);
@@ -968,6 +995,7 @@ function AuthenticatedFolio({
 
   const handleDeleteBook = useCallback(
     (bookId: string) => {
+      markBookDeleted(uid, bookId);
       if (activeBook?.id === bookId) engine.stopAll();
       pendingActionRef.current =
         pendingActionRef.current?.bookId === bookId ? null : pendingActionRef.current;
@@ -1520,6 +1548,13 @@ function AuthenticatedFolio({
             importedCount={books.length}
             bookmarkCount={state.bookmarks.length}
             minutesToday={minutesToday}
+            listeningLog={state.listeningLog}
+            dailyGoalMinutes={state.preferences.dailyGoalMinutes}
+            weeklyGoalDays={state.preferences.weeklyGoalDays}
+            celebrateGoals={state.preferences.celebrateGoals}
+            lastCelebratedDailyDate={state.preferences.lastCelebratedDailyDate}
+            lastCelebratedWeeklyKey={state.preferences.lastCelebratedWeeklyKey}
+            onUpdateGoals={handleUpdatePrefs}
             onProfileUpdated={(patch) => {
               setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
               if (patch.dailyGoalMinutes !== undefined) {

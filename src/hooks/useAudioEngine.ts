@@ -1772,7 +1772,11 @@ export function useAudioEngine({
             resolved.some((c) => c.paragraphs && c.paragraphs.length > 0);
           if (!idbValid && uidRef.current) {
             const cloudChapters = await fetchBookChaptersFromCloud(uidRef.current, activeBook.id);
-            if (cloudChapters.length > 0) {
+            const cloudValid =
+              Array.isArray(cloudChapters) &&
+              cloudChapters.length > 0 &&
+              cloudChapters.some((c) => c.paragraphs && c.paragraphs.length > 0);
+            if (cloudValid) {
               resolved = cloudChapters;
               void saveBookChapters(activeBook.id, cloudChapters).catch(() => {});
             }

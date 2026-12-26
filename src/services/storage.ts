@@ -141,10 +141,60 @@ export function loadStoredState(): StoredState {
   }
 }
 
+const DELETED_BOOKS_PREFIX = 'folio_deleted_books_v1_';
+
+export function getDeletedBookIds(uid: string): Set<string> {
+  if (!uid) return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${DELETED_BOOKS_PREFIX}${uid}`);
+    if (!raw) return new Set();
+    const list = JSON.parse(raw);
+    return new Set(Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function markBookDeleted(uid: string, bookId: string): void {
+  if (!uid || !bookId) return;
+  try {
+    const existing = getDeletedBookIds(uid);
+    existing.add(bookId);
+    window.localStorage.setItem(
+      `${DELETED_BOOKS_PREFIX}${uid}`,
+      JSON.stringify(Array.from(existing).slice(-200))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearDeletedBook(uid: string, bookId: string): void {
+  if (!uid || !bookId) return;
+  try {
+    const existing = getDeletedBookIds(uid);
+    if (existing.delete(bookId)) {
+      window.localStorage.setItem(
+        `${DELETED_BOOKS_PREFIX}${uid}`,
+        JSON.stringify(Array.from(existing))
+      );
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadStoredStateForUser(uid: string): StoredState {
   try {
-    const raw = window.localStorage.getItem(`${USER_STORAGE_PREFIX}${uid}`);
-    if (!raw) return DEFAULT_STATE;
+    let raw = window.localStorage.getItem(`${USER_STORAGE_PREFIX}${uid}`);
+    if (!raw) {
+      const fallback = loadStoredState();
+      if (fallback.importedBooks.length > 0) {
+        saveStoredStateForUser(uid, fallback);
+        return fallback;
+      }
+      return DEFAULT_STATE;
+    }
     const parsed = JSON.parse(raw) as Partial<StoredState>;
     const importedBooks = Array.isArray(parsed.importedBooks) ? parsed.importedBooks : [];
     const validIds = new Set(importedBooks.map((b) => b.id));
