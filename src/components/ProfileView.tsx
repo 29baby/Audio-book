@@ -19,9 +19,11 @@ import {
   Save,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Target,
 } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { ListeningEventRecord } from '../services/accountSyncService';
 import { auth } from '../services/firebase';
 import {
@@ -113,6 +115,8 @@ export function ProfileView({
   const [formError, setFormError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const { isInstallable, isInstalled, install, openPopup } = usePWAInstall();
+  const [installingApp, setInstallingApp] = useState(false);
 
   useEffect(() => {
     if (initialDailyGoal && initialDailyGoal !== dailyGoalMinutes && !profile) {
@@ -284,14 +288,46 @@ export function ProfileView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#fcfbf8] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:border-[#c98e8e] hover:bg-[#f9eded] hover:text-[#8c2727] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#2e1e1e] dark:hover:text-[#e4aaaa] cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <LogOut className="h-[18px] w-[18px]" strokeWidth={2.35} />
-          Sign Out
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {!isInstalled && (
+            <button
+              type="button"
+              disabled={installingApp}
+              onClick={async () => {
+                if (isInstallable) {
+                  setInstallingApp(true);
+                  try {
+                    const outcome = await install();
+                    if (outcome === 'accepted') {
+                      onShowToast('Folio installed as an app');
+                    }
+                  } finally {
+                    setInstallingApp(false);
+                  }
+                  return;
+                }
+                openPopup();
+              }}
+              className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-transparent bg-[#1a3b2b] px-4 py-2 text-xs sm:text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-65 dark:border-transparent dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a6c2af] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {installingApp ? (
+                <Loader2 className="h-[18px] w-[18px] animate-spin" strokeWidth={2.35} />
+              ) : (
+                <Smartphone className="h-[18px] w-[18px]" strokeWidth={2.35} />
+              )}
+              <span>{installingApp ? 'Installing...' : 'Install App'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#fcfbf8] px-4 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:border-[#c98e8e] hover:bg-[#f9eded] hover:text-[#8c2727] dark:bg-[#1c201d] dark:text-[#eae7e0] dark:hover:bg-[#2e1e1e] dark:hover:text-[#e4aaaa] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <LogOut className="h-[18px] w-[18px]" strokeWidth={2.35} />
+            Sign Out
+          </button>
+        </div>
       </div>
 
       {profileError && (

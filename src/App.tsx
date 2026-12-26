@@ -15,7 +15,9 @@ import { LoadingSplash } from './components/LoadingSplash';
 import { MiniPlayer } from './components/MiniPlayer';
 import { MobileNav } from './components/MobileNav';
 import { NowPlayingView } from './components/NowPlayingView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileView } from './components/ProfileView';
+import { PWAInstallPrompt } from './components/PWAInstallButton';
 import { VoiceAudioStudioView } from './components/VoiceAudioStudioView';
 import { getVoiceProfileById } from './data/voices';
 import { useAudioEngine } from './hooks/useAudioEngine';
@@ -1682,6 +1684,10 @@ export default function App() {
     const root = document.documentElement;
     if (theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', theme === 'dark' ? '#141715' : '#ebe7de');
+    }
   }, [theme]);
 
   // Pre-warm core images right as the splash screen mounts
@@ -1821,6 +1827,13 @@ export default function App() {
       {splashMounted && (
         <LoadingSplash isFading={splashFading} message={splashStatus} />
       )}
+
+      <OfflineIndicator />
+
+      <PWAInstallPrompt
+        splashVisible={splashMounted}
+        onInstalled={() => showToast('Folio installed as an app')}
+      />
 
       {toast && (
         <div
