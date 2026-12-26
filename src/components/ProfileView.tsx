@@ -34,6 +34,7 @@ import type { DailyListeningLog, VoiceEngine } from '../types/audiobook';
 import { formatDuration } from '../utils/textAndTime';
 import { AuthPanel } from './AuthPanel';
 import { ListeningRhythmYearView } from './ListeningRhythmYearView';
+import { VinylCollectionCard } from './VinylCollectionCard';
 
 interface ProfileViewProps {
   authReady: boolean;
@@ -500,6 +501,9 @@ export function ProfileView({
           }}
         />
       </section>
+
+      {/* Vinyl Collection & Custom Uploads */}
+      <VinylCollectionCard onShowToast={onShowToast} />
 
       {/* Saved Profile Form */}
       <form

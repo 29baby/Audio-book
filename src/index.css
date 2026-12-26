@@ -997,3 +997,395 @@ html.dark .folio-scroll::-webkit-scrollbar-thumb {
     opacity: 0;
   }
 }
+
+/* Realistic Wall-Mounted Vinyl Record Spin */
+@keyframes folioVinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.folio-vinyl-spin {
+  animation: folioVinylSpin 3.6s linear infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folio-vinyl-spin {
+    animation: none;
+  }
+}
+
+/* Vinyl shadow layers: soft warm taupe in daylight, deep pure black in dark mode */
+.folio-vinyl-wall-shadow {
+  background: radial-gradient(
+    circle at 60% 42%,
+    rgba(44, 37, 28, 0.30) 0%,
+    rgba(44, 37, 28, 0.21) 52%,
+    rgba(44, 37, 28, 0.09) 72%,
+    rgba(44, 37, 28, 0) 86%
+  );
+}
+
+html.dark .folio-vinyl-wall-shadow {
+  background: radial-gradient(
+    circle at 60% 42%,
+    rgba(0, 0, 0, 0.86) 0%,
+    rgba(0, 0, 0, 0.68) 48%,
+    rgba(0, 0, 0, 0.36) 72%,
+    rgba(0, 0, 0, 0) 90%
+  );
+}
+
+.folio-vinyl-wall-ao {
+  box-shadow:
+    -16px 10px 26px -1px rgba(42, 35, 27, 0.28),
+    -8px 5px 14px 0px rgba(42, 35, 27, 0.24),
+    -3px 2px 6px 0px rgba(38, 31, 24, 0.20),
+    0 11px 22px -2px rgba(40, 33, 25, 0.18),
+    0 0 10px 2px rgba(48, 40, 31, 0.14);
+}
+
+html.dark .folio-vinyl-wall-ao {
+  box-shadow:
+    -18px 12px 30px -1px rgba(0, 0, 0, 0.82),
+    -10px 6px 16px 0px rgba(0, 0, 0, 0.72),
+    -4px 2px 8px 0px rgba(0, 0, 0, 0.66),
+    0 13px 26px -2px rgba(0, 0, 0, 0.62),
+    0 0 14px 2px rgba(0, 0, 0, 0.50);
+}
+
+.folio-vinyl-rim {
+  background: linear-gradient(225deg, #26262a 0%, #121215 48%, #070708 100%);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.14);
+}
+
+html.dark .folio-vinyl-rim {
+  background: linear-gradient(225deg, #141417 0%, #09090b 52%, #020203 100%);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.03);
+}
+
+.folio-vinyl-pivot-shadow {
+  background: rgba(38, 30, 22, 0.34);
+}
+
+html.dark .folio-vinyl-pivot-shadow {
+  background: rgba(0, 0, 0, 0.80);
+}
+
+.folio-vinyl-arm-shadow {
+  background: rgba(34, 27, 20, 0.32);
+}
+
+html.dark .folio-vinyl-arm-shadow {
+  background: rgba(0, 0, 0, 0.78);
+}
+
+.folio-deck-vinyl-shadow {
+  background: radial-gradient(
+    circle at 58% 44%,
+    rgba(36, 30, 24, 0.24) 0%,
+    rgba(36, 30, 24, 0.14) 55%,
+    rgba(36, 30, 24, 0) 84%
+  );
+}
+
+html.dark .folio-deck-vinyl-shadow {
+  background: radial-gradient(
+    circle at 58% 44%,
+    rgba(0, 0, 0, 0.84) 0%,
+    rgba(0, 0, 0, 0.60) 52%,
+    rgba(0, 0, 0, 0.24) 74%,
+    rgba(0, 0, 0, 0) 90%
+  );
+}
+
+/* Calm, low-resource GPU-composited animations for Sissy */
+@keyframes sissyBreath {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.022, 0.982); }
+}
+
+@keyframes sissyWaddle {
+  0%, 100% { transform: translateY(0px) rotate(-4.5deg) scale(1.02, 0.98); }
+  25% { transform: translateY(-4.5px) rotate(0deg) scale(0.98, 1.03); }
+  50% { transform: translateY(0px) rotate(4.5deg) scale(1.02, 0.98); }
+  75% { transform: translateY(-4.5px) rotate(0deg) scale(0.98, 1.03); }
+}
+
+@keyframes sissyHop {
+  0%, 100% { transform: translateY(0px) scale(1.05, 0.93); }
+  38% { transform: translateY(-12px) scale(0.94, 1.06); }
+  70% { transform: translateY(-2px) scale(1.02, 0.98); }
+}
+
+@keyframes sissySwingL {
+  0%, 100% { transform: rotate(-10deg); }
+  50% { transform: rotate(12deg); }
+}
+
+@keyframes sissySwingR {
+  0%, 100% { transform: rotate(12deg); }
+  50% { transform: rotate(-10deg); }
+}
+
+@keyframes sissyLegWaddleL {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes sissyLegWaddleR {
+  0%, 100% { transform: translateY(-3px); }
+  50% { transform: translateY(0px); }
+}
+
+@keyframes sissyWarmSway {
+  0%, 100% { transform: rotate(-2deg) translateY(0px); }
+  50% { transform: rotate(2deg) translateY(-1px); }
+}
+
+@keyframes sissyHandWarm {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-1.8px) rotate(-4deg); }
+}
+
+@keyframes sissyNapBreath {
+  0%, 100% { transform: scale(1.09, 0.80) translateY(4px); }
+  50% { transform: scale(1.12, 0.77) translateY(5px); }
+}
+
+@keyframes sissyBriefMusic {
+  0%, 100% { transform: rotate(-3.5deg) translateY(0px); }
+  25% { transform: rotate(0deg) translateY(-2.5px); }
+  50% { transform: rotate(3.5deg) translateY(0px); }
+  75% { transform: rotate(0deg) translateY(-2.5px); }
+}
+
+@keyframes sissyCuriousTilt {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-5.5deg); }
+  70% { transform: rotate(4.5deg); }
+}
+
+@keyframes sissyStretch {
+  0%, 100% { transform: scale(1, 1); }
+  45% { transform: scale(0.95, 1.07) translateY(-2px); }
+  65% { transform: scale(0.97, 1.05) translateY(-1.5px); }
+}
+
+@keyframes sissyBlink {
+  0%, 91%, 100% { transform: scaleY(1); }
+  94.5% { transform: scaleY(0.12); }
+}
+
+@keyframes sissyGlance {
+  0%, 18%, 100% { transform: translateX(0px); }
+  32%, 52% { transform: translateX(-2.2px); }
+  68%, 84% { transform: translateX(2.4px); }
+}
+
+.sissy-contact-shadow {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(42, 34, 24, 0.34) 0%,
+    rgba(42, 34, 24, 0.16) 52%,
+    rgba(42, 34, 24, 0) 78%
+  );
+}
+
+html.dark .sissy-contact-shadow {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0.84) 0%,
+    rgba(0, 0, 0, 0.54) 52%,
+    rgba(0, 0, 0, 0) 80%
+  );
+}
+
+.sissy-breath {
+  animation: sissyBreath 4.2s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-waddle {
+  animation: sissyWaddle 0.92s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-hop {
+  animation: sissyHop 0.78s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-swing-l {
+  animation: sissySwingL 2.1s ease-in-out infinite;
+  transform-origin: 38px 94px;
+}
+
+.sissy-swing-r {
+  animation: sissySwingR 2.1s ease-in-out infinite;
+  transform-origin: 62px 94px;
+}
+
+.sissy-leg-walk-l {
+  animation: sissyLegWaddleL 0.46s ease-in-out infinite;
+}
+
+.sissy-leg-walk-r {
+  animation: sissyLegWaddleR 0.46s ease-in-out infinite;
+}
+
+.sissy-warm-sway {
+  animation: sissyWarmSway 4.8s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-hand-warm {
+  animation: sissyHandWarm 2.6s ease-in-out infinite;
+  transform-origin: center center;
+}
+
+.sissy-nap {
+  animation: sissyNapBreath 4.6s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-brief-music {
+  animation: sissyBriefMusic 0.96s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-curious-tilt {
+  animation: sissyCuriousTilt 6.4s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-stretch {
+  animation: sissyStretch 5.2s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.sissy-blink {
+  animation: sissyBlink 5.4s ease-in-out infinite;
+  transform-origin: 50px 41px;
+}
+
+.sissy-glance {
+  animation: sissyGlance 7.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sissy-breath,
+  .sissy-waddle,
+  .sissy-hop,
+  .sissy-swing-l,
+  .sissy-swing-r,
+  .sissy-leg-walk-l,
+  .sissy-leg-walk-r,
+  .sissy-warm-sway,
+  .sissy-hand-warm,
+  .sissy-nap,
+  .sissy-brief-music,
+  .sissy-curious-tilt,
+  .sissy-stretch,
+  .sissy-blink,
+  .sissy-glance {
+    animation: none;
+  }
+}
+
+/* Smooth motions for exact transparent Sissy avatar */
+@keyframes avatarIdle {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.018, 0.986); }
+}
+
+@keyframes avatarWalk {
+  0%, 100% { transform: translateY(0px) rotate(-3.2deg) scale(1.01, 0.99); }
+  25% { transform: translateY(-4px) rotate(0deg) scale(0.99, 1.02); }
+  50% { transform: translateY(0px) rotate(3.2deg) scale(1.01, 0.99); }
+  75% { transform: translateY(-4px) rotate(0deg) scale(0.99, 1.02); }
+}
+
+@keyframes avatarHop {
+  0%, 100% { transform: translateY(0px) scale(1.04, 0.95); }
+  45% { transform: translateY(-16px) scale(0.95, 1.05); }
+}
+
+@keyframes avatarDance {
+  0%, 100% { transform: translateY(0px) rotate(-5.5deg) scale(1.03, 0.97); }
+  25% { transform: translateY(-7px) rotate(0deg) scale(0.97, 1.04); }
+  50% { transform: translateY(0px) rotate(5.5deg) scale(1.03, 0.97); }
+  75% { transform: translateY(-7px) rotate(0deg) scale(0.97, 1.04); }
+}
+
+@keyframes avatarGrab {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-3px) rotate(3deg) scale(1.02); }
+}
+
+@keyframes avatarRead {
+  0%, 100% { transform: translateY(0px) rotate(-1deg) scale(1, 1); }
+  50% { transform: translateY(1.5px) rotate(1deg) scale(1.015, 0.988); }
+}
+
+@keyframes avatarReadVibe {
+  0%, 100% { transform: translateY(0px) rotate(-3deg) scale(1.015, 0.985); }
+  50% { transform: translateY(-3.5px) rotate(3deg) scale(0.99, 1.018); }
+}
+
+@keyframes avatarNod {
+  0%, 100% { transform: translateY(0px) rotate(-2deg) scale(1.01, 0.99); }
+  50% { transform: translateY(2.5px) rotate(2deg) scale(1.025, 0.972); }
+}
+
+.avatar-idle {
+  animation: avatarIdle 4.2s ease-in-out infinite;
+}
+
+.avatar-walk {
+  animation: avatarWalk 0.72s ease-in-out infinite;
+}
+
+.avatar-hop {
+  animation: avatarHop 0.78s ease-in-out infinite;
+}
+
+.avatar-dance {
+  animation: avatarDance 0.62s ease-in-out infinite;
+}
+
+.avatar-grab {
+  animation: avatarGrab 0.9s ease-in-out infinite;
+}
+
+.avatar-read {
+  animation: avatarRead 4.4s ease-in-out infinite;
+}
+
+.avatar-read-vibe {
+  animation: avatarReadVibe 0.68s ease-in-out infinite;
+}
+
+.avatar-nod {
+  animation: avatarNod 0.72s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-idle,
+  .avatar-walk,
+  .avatar-hop,
+  .avatar-dance,
+  .avatar-grab,
+  .avatar-read,
+  .avatar-read-vibe,
+  .avatar-nod {
+    animation: none;
+  }
+}
+
+
+

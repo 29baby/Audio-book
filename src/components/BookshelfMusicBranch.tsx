@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowDownRight,
+  Check,
+  Download,
   ListMusic,
   Loader2,
   Music,
@@ -48,14 +50,7 @@ export function BookshelfMusicBranch({
   };
 
   if (variant === 'wall-round') {
-    const WAVE_PROFILE = [
-      0.38, 0.56, 0.82, 0.48, 0.94, 0.68, 0.44, 0.88, 1.0, 0.72, 0.48, 0.9,
-      0.62, 0.96, 0.52, 0.78, 0.46, 0.86, 0.95, 0.6, 0.76, 0.42, 0.68, 0.48, 0.36,
-    ];
-    const progressPct =
-      state.duration > 0
-        ? Math.min(100, Math.max(0, (state.currentTime / state.duration) * 100))
-        : 0;
+    const volumePct = Math.round(Math.max(0, Math.min(1, state.volume)) * 100);
 
     return (
       <div
@@ -125,6 +120,49 @@ export function BookshelfMusicBranch({
             <Shuffle className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={2.4} />
           </button>
 
+          {state.currentTrack && (() => {
+            const current = state.currentTrack;
+            const isOffline = state.downloadedIds.includes(current.id);
+            const dlPct = state.downloadingMap[current.id];
+            const isDl = dlPct !== undefined;
+            return (
+              <button
+                type="button"
+                disabled={isDl}
+                onClick={() => {
+                  if (isOffline) {
+                    void musicEngine.removeDownload(current.id);
+                  } else {
+                    void musicEngine.downloadTrack(current);
+                  }
+                }}
+                aria-label={
+                  isOffline
+                    ? `Remove offline download for ${current.title}`
+                    : `Download ${current.title}`
+                }
+                title={
+                  isOffline
+                    ? 'Saved offline — click to remove'
+                    : 'Download song offline (0 data)'
+                }
+                className={`flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-lg border cursor-pointer transition-colors disabled:opacity-65 ${
+                  isOffline
+                    ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] shadow-sm dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                    : 'border-[#2c1807]/45 bg-[#3d230b]/18 text-[#1f1003] shadow-[inset_0_1px_0_rgba(255,244,226,0.32),0_2px_6px_rgba(24,12,2,0.18)] backdrop-blur-[1px] hover:bg-[#3d230b]/30 dark:border-[#ecdac2]/35 dark:bg-[#120b05]/45 dark:text-[#f6ede0] dark:shadow-[inset_0_1px_0_rgba(255,236,210,0.16),0_2px_8px_rgba(0,0,0,0.45)] dark:hover:bg-[#120b05]/65'
+                }`}
+              >
+                {isDl ? (
+                  <Loader2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 animate-spin" strokeWidth={2.4} />
+                ) : isOffline ? (
+                  <Check className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={2.6} />
+                ) : (
+                  <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={2.4} />
+                )}
+              </button>
+            );
+          })()}
+
           <button
             type="button"
             onClick={onGoToFullPlayer}
@@ -137,41 +175,52 @@ export function BookshelfMusicBranch({
           </button>
         </div>
 
-        {/* Bottom Row: Light-Pink Audio Wave starting at 50% of the Previous key and extending forward */}
+        {/* Bottom Row: Minimalist Open-Air Ascending Hairline Volume Control (zero icons, zero letters, zero box) */}
         <div
-          aria-hidden="true"
-          className="flex h-4 sm:h-5 w-full items-center justify-between pl-[14px] sm:pl-[18px]"
+          role="group"
+          aria-label="Music volume"
+          className="flex h-5 sm:h-6 w-full items-center px-1"
         >
-          {WAVE_PROFILE.map((peak, idx) => {
-            const barPct = ((idx + 1) / WAVE_PROFILE.length) * 100;
-            const isFormed =
-              state.currentTrack != null &&
-              (state.duration > 0 ? barPct <= progressPct + 4 : state.isPlaying);
-            const activeHeightPx = Math.round(6 + peak * 13);
-            const restHeightPx = state.isPlaying
-              ? activeHeightPx
-              : Math.round(4 + peak * 5);
+          {/* Sculptural ascending vertical hairline ticks directly on the oak wood */}
+          <div className="relative flex h-4 sm:h-5 flex-1 items-end justify-between gap-[2px] sm:gap-[3px]">
+            {Array.from({ length: 18 }, (_, i) => {
+              const barCount = 18;
+              const threshold = ((i + 1) / barCount) * 100;
+              const isActive = volumePct > 0 && volumePct >= threshold - (100 / barCount) * 0.45;
+              const isLead =
+                isActive &&
+                (i === barCount - 1 ||
+                  volumePct < ((i + 2) / barCount) * 100 - (100 / barCount) * 0.45);
+              const heightPct = Math.round(28 + (i / (barCount - 1)) * 72);
 
-            return (
-              <span
-                key={idx}
-                className={`block w-[2px] sm:w-[2.5px] rounded-full transition-[height,background-color,opacity] duration-300 ${
-                  isFormed
-                    ? 'bg-[#ffd8e2] opacity-100 shadow-[0_0_6px_rgba(255,216,226,0.45)]'
-                    : state.isPlaying
-                    ? 'bg-[#f4bccb] opacity-85'
-                    : 'bg-[#f4bccb] opacity-75'
-                } ${state.isPlaying ? 'folio-shelf-wave-bar' : ''}`}
-                style={{
-                  height: `${restHeightPx}px`,
-                  animationDelay: state.isPlaying ? `${(idx * 0.065).toFixed(3)}s` : undefined,
-                  animationDuration: state.isPlaying
-                    ? `${(0.85 + (idx % 4) * 0.14).toFixed(2)}s`
-                    : undefined,
-                }}
-              />
-            );
-          })}
+              return (
+                <span
+                  key={i}
+                  aria-hidden="true"
+                  className={`block w-[2px] sm:w-[2.5px] rounded-full transition-colors duration-100 ${
+                    isLead
+                      ? 'bg-[#f6385c] shadow-[0_0_5px_rgba(246,56,92,0.45)]'
+                      : isActive
+                      ? 'bg-[#1f1003]/85 dark:bg-[#f6ede0]/90'
+                      : 'bg-[#2c1807]/22 dark:bg-[#f6ede0]/18'
+                  }`}
+                  style={{ height: `${heightPct}%` }}
+                />
+              );
+            })}
+
+            {/* Invisible accessible range overlay for smooth click, drag & touch scrubbing */}
+            <input
+              type="range"
+              aria-label="Music volume"
+              min={0}
+              max={1}
+              step={0.01}
+              value={state.volume}
+              onChange={(e) => musicEngine.setVolume(Number(e.target.value))}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            />
+          </div>
         </div>
       </div>
     );
@@ -224,17 +273,55 @@ export function BookshelfMusicBranch({
             <span>{state.isPlaying ? 'Pause' : 'Play'}</span>
           </button>
 
-          {state.currentTrack && (
-            <button
-              type="button"
-              onClick={() => musicEngine.next()}
-              aria-label="Next song"
-              title="Next song"
-              className="folio-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl border-[#cfc8b9] bg-[#fcfbf8] px-2.5 py-2 text-[#1c241e] hover:bg-[#efebe1] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#252c28] cursor-pointer"
-            >
-              <SkipForward className="h-4 w-4" strokeWidth={2.4} />
-            </button>
-          )}
+          {state.currentTrack && (() => {
+            const current = state.currentTrack;
+            const isOffline = state.downloadedIds.includes(current.id);
+            const dlPct = state.downloadingMap[current.id];
+            const isDl = dlPct !== undefined;
+            return (
+              <>
+                <button
+                  type="button"
+                  disabled={isDl}
+                  onClick={() => {
+                    if (isOffline) {
+                      void musicEngine.removeDownload(current.id);
+                    } else {
+                      void musicEngine.downloadTrack(current);
+                    }
+                  }}
+                  aria-label={
+                    isOffline
+                      ? `Remove offline download for ${current.title}`
+                      : `Download ${current.title}`
+                  }
+                  title={isOffline ? 'Saved offline — click to remove' : 'Download offline (0 data)'}
+                  className={`folio-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl px-2.5 py-2 cursor-pointer disabled:opacity-65 ${
+                    isOffline
+                      ? 'border-[#8fae9a] bg-[#dce8df] text-[#163626] dark:border-[#3c5947] dark:bg-[#203026] dark:text-[#b8cfc0]'
+                      : 'border-[#cfc8b9] bg-[#fcfbf8] text-[#1c241e] hover:bg-[#efebe1] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#252c28]'
+                  }`}
+                >
+                  {isDl ? (
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.4} />
+                  ) : isOffline ? (
+                    <Check className="h-4 w-4" strokeWidth={2.5} />
+                  ) : (
+                    <Download className="h-4 w-4" strokeWidth={2.4} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => musicEngine.next()}
+                  aria-label="Next song"
+                  title="Next song"
+                  className="folio-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl border-[#cfc8b9] bg-[#fcfbf8] px-2.5 py-2 text-[#1c241e] hover:bg-[#efebe1] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#252c28] cursor-pointer"
+                >
+                  <SkipForward className="h-4 w-4" strokeWidth={2.4} />
+                </button>
+              </>
+            );
+          })()}
 
           <button
             type="button"
@@ -317,17 +404,52 @@ export function BookshelfMusicBranch({
           <span>{state.isPlaying ? 'Pause' : 'Play'}</span>
         </button>
 
-        {state.currentTrack && (
-          <button
-            type="button"
-            onClick={() => musicEngine.next()}
-            aria-label="Next song"
-            title="Next song"
-            className="folio-wood-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-lg px-2.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer"
-          >
-            <SkipForward className="h-[18px] w-[18px]" strokeWidth={2.4} />
-          </button>
-        )}
+        {state.currentTrack && (() => {
+          const current = state.currentTrack;
+          const isOffline = state.downloadedIds.includes(current.id);
+          const dlPct = state.downloadingMap[current.id];
+          const isDl = dlPct !== undefined;
+          return (
+            <>
+              <button
+                type="button"
+                disabled={isDl}
+                onClick={() => {
+                  if (isOffline) {
+                    void musicEngine.removeDownload(current.id);
+                  } else {
+                    void musicEngine.downloadTrack(current);
+                  }
+                }}
+                aria-label={
+                  isOffline
+                    ? `Remove offline download for ${current.title}`
+                    : `Download ${current.title}`
+                }
+                title={isOffline ? 'Saved offline — click to remove' : 'Download offline (0 data)'}
+                data-active={isOffline}
+                className="folio-wood-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-lg px-2.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-65"
+              >
+                {isDl ? (
+                  <Loader2 className="h-[18px] w-[18px] animate-spin" strokeWidth={2.4} />
+                ) : isOffline ? (
+                  <Check className="h-[18px] w-[18px]" strokeWidth={2.6} />
+                ) : (
+                  <Download className="h-[18px] w-[18px]" strokeWidth={2.4} />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => musicEngine.next()}
+                aria-label="Next song"
+                title="Next song"
+                className="folio-wood-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-lg px-2.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer"
+              >
+                <SkipForward className="h-[18px] w-[18px]" strokeWidth={2.4} />
+              </button>
+            </>
+          );
+        })()}
 
         <button
           type="button"

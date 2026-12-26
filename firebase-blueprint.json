@@ -666,6 +666,80 @@
         "currentTime",
         "updatedAt"
       ]
+    },
+    "VinylDisc": {
+      "title": "VinylDisc",
+      "description": "User-uploaded custom picture-disc vinyl artwork saved privately under the user's account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 160000,
+          "description": "Compact compressed JPEG/PNG/WebP/GIF data URL for the circular vinyl disc."
+        },
+        "dotColor": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "imageDataUrl",
+        "dotColor",
+        "createdAtMs",
+        "createdAt"
+      ]
+    },
+    "VinylSettings": {
+      "title": "VinylSettings",
+      "description": "Currently selected vinyl disc ID synced for the authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeDiscId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "activeDiscId", "updatedAt"]
     }
   },
   "firestore": {
@@ -704,6 +778,14 @@
     "/users/{userId}/settings/music": {
       "schema": { "$ref": "#/entities/MusicState" },
       "description": "Synced Music Library & Mix Player state owned by userId."
+    },
+    "/users/{userId}/vinylDiscs/{discId}": {
+      "schema": { "$ref": "#/entities/VinylDisc" },
+      "description": "User-uploaded custom picture-disc vinyl artworks owned strictly by userId."
+    },
+    "/users/{userId}/settings/vinyl": {
+      "schema": { "$ref": "#/entities/VinylSettings" },
+      "description": "Currently selected vinyl disc ID owned strictly by userId."
     }
   }
 }

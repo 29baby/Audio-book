@@ -667,6 +667,62 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidVinylDisc(data, userId, discId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'name',
+        'imageDataUrl',
+        'dotColor',
+        'createdAtMs',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'name',
+        'imageDataUrl',
+        'dotColor',
+        'createdAtMs',
+        'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == discId &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string &&
+      data.name.size() >= 1 &&
+      data.name.size() <= 60 &&
+      data.imageDataUrl is string &&
+      data.imageDataUrl.size() >= 1 &&
+      data.imageDataUrl.size() <= 160000 &&
+      data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$') &&
+      data.dotColor is string &&
+      data.dotColor.size() == 7 &&
+      data.dotColor.matches('^#[0-9a-fA-F]{6}$') &&
+      isValidNumber(data.createdAtMs, 0, 9999999999999) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidVinylSettings(data, userId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'activeDiscId',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'activeDiscId',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.activeDiscId) &&
+      data.updatedAt is timestamp;
+    }
+
     // Private user profiles (PII isolated strictly to the authenticated owner)
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -966,6 +1022,49 @@ service cloud.firestore {
             'currentTime',
             'updatedAt'
           ]);
+
+        allow delete: if isValidId(userId) && isOwner(userId);
+      }
+
+      // User-uploaded custom vinyl picture discs
+      match /vinylDiscs/{discId} {
+        allow get: if isValidId(userId) && isValidId(discId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(discId) &&
+          isOwner(userId) &&
+          isValidVinylDisc(incoming(), userId, discId) &&
+          incoming().createdAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(discId) &&
+          isOwner(userId) &&
+          isValidVinylDisc(incoming(), userId, discId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dotColor']);
+
+        allow delete: if isValidId(userId) && isValidId(discId) && isOwner(userId);
+      }
+
+      // Selected active vinyl disc preference
+      match /settings/vinyl {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidVinylSettings(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidVinylSettings(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeDiscId', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isOwner(userId);
       }

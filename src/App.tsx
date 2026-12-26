@@ -39,6 +39,7 @@ import {
 import { bookLearner } from './services/bookLearner';
 import { auth } from './services/firebase';
 import { musicEngine } from './services/musicEngine';
+import { syncVinylFromCloud } from './services/vinylDiscStore';
 import {
   DEFAULT_PREFERENCES,
   clearDeletedBook,
@@ -190,6 +191,13 @@ function AuthenticatedFolio({
   const [activeView, setActiveView] = useState<AppView>('library');
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [importInitialTab, setImportInitialTab] = useState<ImportTab>('file');
+  const [roomCompanionEnabled, setRoomCompanionEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('folio.roomCompanion.visible.v2') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const [elevenLabsConfigured, setElevenLabsConfigured] = useState<boolean | null>(null);
   const [elevenLabsVoices, setElevenLabsVoices] = useState<ElevenLabsVoice[]>([]);
@@ -425,6 +433,11 @@ function AuthenticatedFolio({
       musicEngine.setCloudSyncCallbacks({});
     };
   }, [reportSyncError, uid]);
+
+  // Keep user's saved vinyl designs & active disc synced from Firestore
+  useEffect(() => {
+    void syncVinylFromCloud(uid).catch(() => {});
+  }, [uid]);
 
   // Load account profile + complete cloud snapshot (and run one-time legacy migration if applicable)
   useEffect(() => {
@@ -1265,6 +1278,18 @@ function AuthenticatedFolio({
     });
   }, [handleUpdatePrefs, state.preferences.theme]);
 
+  const handleToggleCompanion = useCallback(() => {
+    setRoomCompanionEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('folio.roomCompanion.visible.v2', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   const handleCycleSpeed = useCallback(() => {
     const idx = SPEED_CYCLE.indexOf(state.preferences.playbackRate);
     const next = SPEED_CYCLE[(idx + 1) % SPEED_CYCLE.length];
@@ -1404,6 +1429,8 @@ function AuthenticatedFolio({
         profileLabel={profileLabel}
         theme={state.preferences.theme}
         onToggleTheme={handleToggleTheme}
+        companionVisible={roomCompanionEnabled}
+        onToggleCompanion={handleToggleCompanion}
         onNavigate={setActiveView}
         onOpenImport={() => openImport('file')}
       />
@@ -1432,6 +1459,7 @@ function AuthenticatedFolio({
             celebrateGoals={state.preferences.celebrateGoals}
             lastCelebratedDailyDate={state.preferences.lastCelebratedDailyDate}
             lastCelebratedWeeklyKey={state.preferences.lastCelebratedWeeklyKey}
+            companionVisible={roomCompanionEnabled}
             onUpdateGoals={handleUpdatePrefs}
             onPlayBook={handlePlayBook}
             onTogglePlayInline={handleTogglePlayBookInline}

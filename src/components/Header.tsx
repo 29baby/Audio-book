@@ -1,4 +1,4 @@
-import { Moon, Plus, Sun } from 'lucide-react';
+import { Moon, Plus, Sparkles, Sun } from 'lucide-react';
 import type { AppView } from '../types/audiobook';
 
 interface HeaderProps {
@@ -6,6 +6,8 @@ interface HeaderProps {
   profileLabel: string;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  companionVisible?: boolean;
+  onToggleCompanion?: () => void;
   onNavigate: (view: AppView) => void;
   onOpenImport: () => void;
 }
@@ -15,6 +17,8 @@ export function Header({
   profileLabel,
   theme,
   onToggleTheme,
+  companionVisible = false,
+  onToggleCompanion,
   onNavigate,
   onOpenImport,
 }: HeaderProps) {
@@ -77,8 +81,25 @@ export function Header({
           {navItems.map(renderNavButton)}
         </nav>
 
-        {/* Actions: Theme + Primary Import */}
+        {/* Actions: Companion + Theme + Primary Import */}
         <div className="flex items-center gap-2 shrink-0">
+          {onToggleCompanion && (
+            <button
+              type="button"
+              onClick={onToggleCompanion}
+              aria-label={companionVisible ? 'Turn off room companion' : 'Turn on room companion'}
+              aria-pressed={companionVisible}
+              title={companionVisible ? 'Companion On' : 'Companion Off'}
+              className={`flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl border cursor-pointer shrink-0 transition-colors ${
+                companionVisible
+                  ? 'border-[#1a3b2b]/50 bg-[#1a3b2b]/12 text-[#1a3b2b] hover:bg-[#1a3b2b]/18 dark:border-[#9fe5e2]/50 dark:bg-[#9fe5e2]/16 dark:text-[#b8e9e6] dark:hover:bg-[#9fe5e2]/24'
+                  : 'border-[#bfb8a8] bg-[#f1ede4] text-[#5c655e] hover:bg-[#e7e1d5] dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#8f9992] dark:hover:bg-[#28302b]'
+              }`}
+            >
+              <Sparkles className="h-[18px] w-[18px]" strokeWidth={2.2} />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleTheme}

@@ -10,6 +10,13 @@ import {
   listOfflineTrackMeta,
   saveOfflineTrack,
 } from './musicOfflineStore';
+import {
+  clearStoredTrackCovers,
+  ensureTrackCover,
+  getCachedTrackCoverUrl,
+  hydrateTrackCoversFromIdb,
+  saveTrackCoverForOffline,
+} from './musicCoverStore';
 import type { CloudMusicState } from './accountSyncService';
 
 export type RepeatMode = 'all' | 'one' | 'off';
@@ -393,6 +400,8 @@ class MusicPlayerEngine {
   private previewAudio: HTMLAudioElement | null = null;
   private audioCtx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private analyserBins: Uint8Array<ArrayBuffer> | null = null;
   private mediaElementSource: MediaElementAudioSourceNode | null = null;
   private mediaElementRouted = false;
   private usingWebAudioOffline = false;
@@ -533,6 +542,17 @@ class MusicPlayerEngine {
       const gain = ctx.createGain();
       gain.gain.value = perceptualVolume(this.volume);
       gain.connect(ctx.destination);
+      try {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.84;
+        gain.connect(analyser);
+        this.analyser = analyser;
+        this.analyserBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      } catch {
+        this.analyser = null;
+        this.analyserBins = null;
+      }
       ctx.addEventListener('statechange', () => {
         if (ctx.state === 'running') {
           this.applyMasterGain(this.volume, false);
@@ -852,6 +872,14 @@ class MusicPlayerEngine {
     for (const item of metaList.slice(0, 2)) {
       this.warmOfflineTrack(item.id);
     }
+    // Hydrate cached album covers from IndexedDB and gently backfill any missing covers for offline songs
+    void hydrateTrackCoversFromIdb().then(async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      for (const item of metaList) {
+        if (getCachedTrackCoverUrl(item.id)) continue;
+        await ensureTrackCover(item.id);
+      }
+    });
     this.emit();
   }
 
@@ -1089,13 +1117,25 @@ class MusicPlayerEngine {
   private getFilteredTracks(genre: MusicFilter = this.genreFilter): MusicTrack[] {
     if (genre === 'All') return MUSIC_CATALOG;
     if (genre === 'Favorites') {
-      return MUSIC_CATALOG.filter((t) => this.favoriteIds.has(t.id));
+      const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
+      const ordered: MusicTrack[] = [];
+      for (const id of this.favoriteIds) {
+        const track = byId.get(id);
+        if (track) ordered.push(track);
+      }
+      return ordered;
     }
     if (genre === 'Saved Genres') {
       return MUSIC_CATALOG.filter((t) => this.savedGenres.has(t.genre));
     }
     if (genre === 'Offline') {
-      return MUSIC_CATALOG.filter((t) => this.downloadedIds.has(t.id));
+      const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
+      const ordered: MusicTrack[] = [];
+      for (const id of this.downloadedIds) {
+        const track = byId.get(id);
+        if (track) ordered.push(track);
+      }
+      return ordered;
     }
     return MUSIC_CATALOG.filter((t) => t.genre === genre);
   }
@@ -1482,6 +1522,77 @@ class MusicPlayerEngine {
     };
   }
 
+  public getPlaybackMotion(): {
+    active: boolean;
+    energy: number;
+    bass: number;
+    trackId: string;
+    genre: MusicGenre | null;
+    playbackTime: number;
+    isLiveSignal: boolean;
+  } {
+    const isPreview = this.previewPlaying && Boolean(this.previewTrack);
+    const active = isPreview || this.isPlaying;
+    const track = isPreview ? this.previewTrack : this.currentTrack;
+    const playbackTime = isPreview ? this.previewCurrentTime : this.currentTime;
+
+    if (!active || !track) {
+      return {
+        active: false,
+        energy: 0,
+        bass: 0,
+        trackId: track?.id ?? '',
+        genre: track?.genre ?? null,
+        playbackTime,
+        isLiveSignal: false,
+      };
+    }
+
+    let energy = 0;
+    let bass = 0;
+    let isLiveSignal = false;
+
+    if (
+      this.analyser &&
+      this.analyserBins &&
+      this.audioCtx &&
+      this.audioCtx.state === 'running'
+    ) {
+      try {
+        this.analyser.getByteFrequencyData(this.analyserBins);
+        const len = this.analyserBins.length;
+        let sum = 0;
+        let bassSum = 0;
+        const bassCount = Math.min(8, len);
+        for (let i = 0; i < len; i += 1) {
+          const v = this.analyserBins[i];
+          sum += v;
+          if (i < bassCount) bassSum += v;
+        }
+        const avg = len > 0 ? sum / (len * 255) : 0;
+        const bassAvg = bassCount > 0 ? bassSum / (bassCount * 255) : 0;
+        if (avg > 0.008 || bassAvg > 0.012) {
+          // Normalize gently so quiet songs stay calm and louder sections breathe smoothly
+          energy = Math.min(1, avg * 2.1);
+          bass = Math.min(1, bassAvg * 1.55);
+          isLiveSignal = true;
+        }
+      } catch {
+        isLiveSignal = false;
+      }
+    }
+
+    return {
+      active,
+      energy,
+      bass,
+      trackId: track.id,
+      genre: track.genre,
+      playbackTime,
+      isLiveSignal,
+    };
+  }
+
   public subscribe(listener: MusicListener): () => void {
     this.listeners.add(listener);
     listener(this.getState());
@@ -1506,7 +1617,8 @@ class MusicPlayerEngine {
     if (this.favoriteIds.has(trackId)) {
       this.favoriteIds.delete(trackId);
     } else {
-      this.favoriteIds.add(trackId);
+      // Prepend so newly favorited songs appear at the top (newest first)
+      this.favoriteIds = new Set([trackId, ...this.favoriteIds]);
     }
     if (this.genreFilter === 'Favorites') {
       this.rebuildQueue(this.currentTrack?.id, true);
@@ -1821,7 +1933,12 @@ class MusicPlayerEngine {
   }
 
   public async downloadTrack(track: MusicTrack): Promise<boolean> {
-    if (this.downloadedIds.has(track.id)) return true;
+    if (this.downloadedIds.has(track.id)) {
+      if (!getCachedTrackCoverUrl(track.id)) {
+        void saveTrackCoverForOffline(track.id);
+      }
+      return true;
+    }
     const pending = this.downloadInFlight.get(track.id);
     if (pending) return pending;
 
@@ -1894,14 +2011,16 @@ class MusicPlayerEngine {
         const meta = await saveOfflineTrack(track, blob);
         this.cacheOfflineBlob(track.id, blob);
         const prevSize = this.downloadedSizes.get(track.id) ?? 0;
-        this.downloadedIds.add(track.id);
+        // Prepend so newly downloaded songs appear at the top (newest first)
+        this.downloadedIds = new Set([track.id, ...this.downloadedIds]);
         this.downloadedSizes.set(track.id, meta.sizeBytes);
         this.offlineBytes = Math.max(0, this.offlineBytes - prevSize + meta.sizeBytes);
-        this.cloudSavedOfflineIds.add(track.id);
+        this.cloudSavedOfflineIds = new Set([track.id, ...this.cloudSavedOfflineIds]);
         if (this.genreFilter === 'Offline') {
           this.rebuildQueue(this.currentTrack?.id, true);
         }
         this.notifyCloudChange();
+        void saveTrackCoverForOffline(track.id);
         return true;
       } catch {
         this.error = `Could not download "${track.title}" right now. Try again on a stronger connection.`;
@@ -1952,6 +2071,7 @@ class MusicPlayerEngine {
 
   public async clearAllDownloads(): Promise<void> {
     await clearAllOfflineTracks();
+    void clearStoredTrackCovers();
     this.offlineBlobCache.clear();
     this.decodedBufferCache.clear();
     this.downloadedIds.clear();

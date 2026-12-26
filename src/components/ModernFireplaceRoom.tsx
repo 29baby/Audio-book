@@ -1,8 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import oakGrainV from '../assets/images/oak_shelf_back_panel_1798110642325.jpg';
 import oakGrainH from '../assets/images/oak_shelf_horizontal_plank_1798110643180.jpg';
 import shelfEmptyBayArt from '../assets/images/shelf_empty_oak_bay_1798114776681.jpg';
 import shelfTopArt from '../assets/images/shelf_top_roman_flowers_1798109993602.jpg';
+import { musicEngine, type MusicPlayerState } from '../services/musicEngine';
+import {
+  BUILT_IN_VINYL_DISCS,
+  getVinylSongSpeedDegPerSec,
+  getVinylState,
+  subscribeVinylState,
+  type VinylCollectionState,
+} from '../services/vinylDiscStore';
+import {
+  ensureTrackCover,
+  getCachedTrackCoverUrl,
+  subscribeTrackCovers,
+} from '../services/musicCoverStore';
 import type { Audiobook, BookProgress } from '../types/audiobook';
 import {
   buildCoverCssBackground,
@@ -10,12 +23,14 @@ import {
   resolveBookCoverColors,
 } from '../utils/coverArt';
 import { formatCleanBookTitle } from '../utils/textAndTime';
+import { RoomCompanion } from './RoomCompanion';
 
 interface ModernFireplaceRoomProps {
   books?: Audiobook[];
   progressByBookId?: Record<string, BookProgress>;
   activeBookId?: string | null;
   isPlaying?: boolean;
+  companionVisible?: boolean;
   onSelectBook?: (book: Audiobook) => void;
   onScrollToShelf?: () => void;
   onOpenImport?: () => void;
@@ -85,6 +100,7 @@ export function ModernFireplaceRoom({
   progressByBookId = {},
   activeBookId = null,
   isPlaying = false,
+  companionVisible = false,
   onSelectBook,
   onScrollToShelf,
   onOpenImport,
@@ -94,6 +110,165 @@ export function ModernFireplaceRoom({
     pct: number;
     isPlaying: boolean;
   } | null>(null);
+  const [musicState, setMusicState] = useState<MusicPlayerState>(() =>
+    musicEngine.getState()
+  );
+  const shelfScrollRef = useRef<HTMLDivElement | null>(null);
+  const [sissyHighlightedBookId, setSissyHighlightedBookId] = useState<string | null>(null);
+  const [sissyTakenBookId, setSissyTakenBookId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!companionVisible) {
+      setSissyHighlightedBookId(null);
+      setSissyTakenBookId(null);
+    }
+  }, [companionVisible]);
+
+  const [vinylState, setVinylState] = useState<VinylCollectionState>(() =>
+    getVinylState()
+  );
+  const activeVinyl = vinylState.activeDisc;
+
+  const vinylActive = musicState.isPlaying || musicState.previewPlaying;
+  const activeTrack =
+    musicState.previewPlaying && musicState.previewTrack
+      ? musicState.previewTrack
+      : musicState.currentTrack;
+
+  // Weighted belt-drive turntable inertia refs (unbroken silky spin, zero clock ticks)
+  const vinylDiscRef = useRef<HTMLDivElement | null>(null);
+  const angleRef = useRef(0);
+  const velocityRef = useRef(0);
+  const targetSpeedRef = useRef(0);
+  const tapTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return musicEngine.subscribe(setMusicState);
+  }, []);
+
+  useEffect(() => {
+    return subscribeVinylState(setVinylState);
+  }, []);
+
+  const [coverVersion, setCoverVersion] = useState(0);
+  const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeTrackCovers(() => setCoverVersion((v) => v + 1));
+  }, []);
+
+  const activeTrackId = activeTrack?.id ?? null;
+
+  useEffect(() => {
+    if (!activeTrackId) return;
+    void ensureTrackCover(activeTrackId);
+  }, [activeTrackId]);
+
+  const rawSongCoverUrl = useMemo(() => {
+    void coverVersion;
+    return activeTrackId ? getCachedTrackCoverUrl(activeTrackId) : null;
+  }, [activeTrackId, coverVersion]);
+
+  const accountDefaultImageUrl = BUILT_IN_VINYL_DISCS[0]?.imageUrl;
+  const rawPersonalCoverUrl =
+    activeVinyl.kind === 'photo'
+      ? activeVinyl.imageUrl || accountDefaultImageUrl
+      : activeVinyl.builtIn
+      ? undefined
+      : accountDefaultImageUrl;
+  const songCoverUrl =
+    rawSongCoverUrl && rawSongCoverUrl !== failedCoverUrl ? rawSongCoverUrl : null;
+  const displayVinylImageUrl = songCoverUrl ?? rawPersonalCoverUrl;
+  const grooveDark = songCoverUrl ? 'rgba(18, 12, 8, 0.28)' : activeVinyl.grooveDark;
+  const grooveLight = songCoverUrl ? 'rgba(255, 246, 224, 0.18)' : activeVinyl.grooveLight;
+  const trackGapColor = songCoverUrl ? 'rgba(20, 13, 8, 0.34)' : activeVinyl.trackGapColor;
+  const deadWaxFill = songCoverUrl ? 'rgba(22, 14, 8, 0.28)' : activeVinyl.deadWaxFill;
+
+  useEffect(() => {
+    targetSpeedRef.current = vinylActive
+      ? getVinylSongSpeedDegPerSec(activeTrack?.id, activeTrack?.genre)
+      : 0;
+  }, [vinylActive, activeTrack?.id, activeTrack?.genre]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      // Smooth continuous frame delta clamped against tab sleep spikes
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+
+      const target = targetSpeedRef.current;
+      // Steady weighted inertia: gentle glide up to the song's RPM, smooth coast down on pause
+      const rate = target > velocityRef.current ? 1.8 : 1.35;
+      const alpha = 1 - Math.exp(-rate * dt);
+      velocityRef.current += (target - velocityRef.current) * alpha;
+
+      if (target === 0 && velocityRef.current < 0.08) {
+        velocityRef.current = 0;
+      }
+
+      if (velocityRef.current > 0) {
+        angleRef.current = (angleRef.current + velocityRef.current * dt) % 360;
+        if (vinylDiscRef.current) {
+          vinylDiscRef.current.style.transform = `translate3d(0, 0, 0) rotate(${angleRef.current.toFixed(4)}deg)`;
+        }
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (tapTimerRef.current !== null) {
+        window.clearTimeout(tapTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Pre-compute razor-sharp concentric LP micro-grooves + exact evenly spaced track dividers
+  const vinylGrooves = useMemo(() => {
+    const rings: Array<{ r: number; stroke: string; width: number }> = [];
+    const trackGaps = [171, 147, 123, 99];
+    for (let r = 194; r >= 80; r -= 2.2) {
+      if (trackGaps.some((gap) => Math.abs(r - gap) < 1.3)) continue;
+      const idx = Math.round((194 - r) / 2.2);
+      const isDark = idx % 2 === 0;
+      rings.push({
+        r,
+        stroke: isDark ? grooveDark : grooveLight,
+        width: isDark ? 0.65 : 0.4,
+      });
+    }
+    for (const gap of trackGaps) {
+      rings.push({ r: gap, stroke: trackGapColor, width: 1.7 });
+    }
+    return rings;
+  }, [grooveDark, grooveLight, trackGapColor]);
+
+  // Tonearm rests smoothly on the grooves when playing and parks cleanly off the rim when paused
+  const tonearmAngleDeg = vinylActive ? 28 : -6;
+
+  const handleVinylClick = () => {
+    if (tapTimerRef.current !== null) {
+      window.clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
+      // Double-tap / double-click skips cleanly to next track
+      musicEngine.next();
+      return;
+    }
+    tapTimerRef.current = window.setTimeout(() => {
+      tapTimerRef.current = null;
+      musicEngine.togglePlayPause();
+    }, 190);
+  };
 
   const orderedBooks = useMemo(() => {
     return [...books].sort(
@@ -154,6 +329,354 @@ export function ModernFireplaceRoom({
               'radial-gradient(ellipse 36% 24% at 49.3% 69%, rgba(255, 132, 36, 0.24) 0%, rgba(255, 92, 16, 0.09) 55%, transparent 100%)',
           }}
         />
+
+        {/* ====================================================================
+            WALL-MOUNTED REALISTIC PICTURE-DISC VINYL RECORD PLAYER
+            Centered squarely in the left alcove space (no wall contact),
+            dark obsidian rim matching the black center, sharp SVG grooves,
+            and smooth inertia spin
+           ==================================================================== */}
+        <div
+          className="absolute z-10 aspect-square"
+          style={{
+            left: '25.9%',
+            top: '30.6%',
+            width: '11.4%',
+            transform: 'translate(-50%, -50%)',
+          }}
+        >
+          {/* Soft diffuse directional wall shadow matching the right-side window light (deep pure black in dark mode) */}
+          <div
+            aria-hidden="true"
+            className="folio-vinyl-wall-shadow pointer-events-none absolute -inset-[5%] rounded-full blur-[8px] sm:blur-[13px] transition-[background] duration-300"
+            style={{
+              transform: 'translate(-9px, 6px)',
+            }}
+          />
+
+          {/* Tighter perimeter contact ambient occlusion & depth shadow cast onto the plaster wall */}
+          <div
+            aria-hidden="true"
+            className="folio-vinyl-wall-ao pointer-events-none absolute inset-0 rounded-full transition-shadow duration-300"
+          />
+
+          {/* Dark obsidian outer backing rim matching the black center circle */}
+          <div
+            aria-hidden="true"
+            className="folio-vinyl-rim pointer-events-none absolute -inset-[2.4%] rounded-full transition-[background,box-shadow] duration-300"
+          />
+
+          {/* Clickable Vinyl Record Disk (#f6385c Crimson-Rose with sharp SVG grooves & black center circle) */}
+          <button
+            type="button"
+            onClick={handleVinylClick}
+            aria-label={
+              musicState.currentTrack
+                ? `${vinylActive ? 'Pause' : 'Play'} ${musicState.currentTrack.title} on vinyl player`
+                : 'Play music on vinyl player'
+            }
+            aria-pressed={vinylActive}
+            className="group/vinyl relative isolate block h-full w-full overflow-hidden rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a3b2b]/70 transition-[filter,transform] duration-200 active:scale-[0.98] dark:brightness-[0.42] dark:contrast-[1.15] dark:saturate-[0.92]"
+            style={{
+              WebkitMaskImage: '-webkit-radial-gradient(white, black)',
+              boxShadow:
+                'inset 0 0 0 1.5px rgba(10, 10, 12, 0.85), inset 1.5px -1px 3px rgba(26, 16, 10, 0.45), inset -1.5px 1px 3px rgba(255, 240, 214, 0.28)',
+            }}
+          >
+            {/* Rotating LP Disk driven by smooth GPU-composited rAF angular inertia */}
+            <div
+              ref={vinylDiscRef}
+              className="relative h-full w-full rounded-full will-change-transform transform-gpu"
+              style={{
+                transform: 'translate3d(0, 0, 0) rotate(0deg)',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
+                background: activeVinyl.fallbackGradient,
+              }}
+            >
+              {/* Song album cover or pressed picture-disc artwork rotating in lockstep with the grooves */}
+              {displayVinylImageUrl && (
+                <img
+                  key={displayVinylImageUrl}
+                  src={displayVinylImageUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  onError={() => {
+                    if (songCoverUrl && displayVinylImageUrl === songCoverUrl) {
+                      setFailedCoverUrl(songCoverUrl);
+                    }
+                  }}
+                  className="pointer-events-none absolute inset-0 h-full w-full rounded-full object-cover object-center select-none transition-opacity duration-300"
+                />
+              )}
+
+              {/* Crisp high-resolution SVG grooves + track dividers + black small center circle */}
+              <svg
+                viewBox="0 0 400 400"
+                className="pointer-events-none relative block h-full w-full"
+                aria-hidden="true"
+              >
+                <defs>
+                  <radialGradient id="folioBlackCenterGrad" cx="42%" cy="38%" r="65%">
+                    <stop offset="0%" stopColor="#2a2a2f" />
+                    <stop offset="55%" stopColor="#121215" />
+                    <stop offset="100%" stopColor="#070708" />
+                  </radialGradient>
+                </defs>
+
+                {/* Crisp dark obsidian outer rim lip matching the black center */}
+                <circle
+                  cx="200"
+                  cy="200"
+                  r="197.5"
+                  fill="none"
+                  stroke="#0e0e10"
+                  strokeWidth="4.5"
+                />
+                {/* Subtle rotating glint on the outer dark rim so the entire disc turns as one piece */}
+                <path
+                  d="M 200 3 A 197 197 0 0 1 322 46"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.22)"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 200 397 A 197 197 0 0 1 78 354"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.16)"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                />
+
+                {/* Razor-sharp concentric LP micro-grooves & track separator bands */}
+                {vinylGrooves.map((g, i) => (
+                  <circle
+                    key={i}
+                    cx="200"
+                    cy="200"
+                    r={g.r}
+                    fill="none"
+                    stroke={g.stroke}
+                    strokeWidth={g.width}
+                  />
+                ))}
+
+                {/* Delicate pressed-vinyl shimmer arcs across tracks so groove rotation reads crisply */}
+                <path
+                  d="M 200 18 A 182 182 0 0 1 318 62"
+                  fill="none"
+                  stroke="rgba(255, 250, 236, 0.28)"
+                  strokeWidth="1.05"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 200 382 A 182 182 0 0 1 82 338"
+                  fill="none"
+                  stroke="rgba(255, 250, 236, 0.22)"
+                  strokeWidth="0.95"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 42 200 A 158 158 0 0 1 102 76"
+                  fill="none"
+                  stroke="rgba(255, 250, 238, 0.24)"
+                  strokeWidth="0.95"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 358 200 A 158 158 0 0 1 298 324"
+                  fill="none"
+                  stroke="rgba(255, 250, 238, 0.18)"
+                  strokeWidth="0.9"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 118 112 A 120 120 0 0 1 244 88"
+                  fill="none"
+                  stroke="rgba(20, 14, 8, 0.34)"
+                  strokeWidth="1.1"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 282 288 A 120 120 0 0 1 156 312"
+                  fill="none"
+                  stroke="rgba(20, 14, 8, 0.28)"
+                  strokeWidth="1.0"
+                  strokeLinecap="round"
+                />
+
+                {/* Smooth glossy dead-wax run-out zone right outside black center */}
+                <circle
+                  cx="200"
+                  cy="200"
+                  r="76"
+                  fill={deadWaxFill}
+                  stroke="rgba(16, 10, 6, 0.48)"
+                  strokeWidth="1.2"
+                />
+                <circle
+                  cx="200"
+                  cy="200"
+                  r="69"
+                  fill="none"
+                  stroke="rgba(255, 244, 218, 0.28)"
+                  strokeWidth="0.65"
+                />
+                <path
+                  d="M 152 152 A 68 68 0 0 1 232 140"
+                  fill="none"
+                  stroke="rgba(255, 248, 230, 0.36)"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                />
+
+                {/* Matte solid black small center circle */}
+                <circle
+                  cx="200"
+                  cy="200"
+                  r="48"
+                  fill="url(#folioBlackCenterGrad)"
+                  stroke="#050506"
+                  strokeWidth="1.5"
+                />
+                {/* Crisp subtle groove ring etched inside the black center */}
+                <circle
+                  cx="200"
+                  cy="200"
+                  r="38"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.14)"
+                  strokeWidth="0.9"
+                />
+                {/* Delicate partial highlight arc etched inside the black label so spin is unmistakable */}
+                <path
+                  d="M 173 173 A 38 38 0 0 1 224 171"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.32)"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                />
+                {/* Minimal rotation index dot harmonized with the active vinyl disc */}
+                <circle
+                  cx="200"
+                  cy="169"
+                  r="4.2"
+                  fill={activeVinyl.dotColor}
+                  stroke="rgba(255, 244, 224, 0.55)"
+                  strokeWidth="0.8"
+                />
+
+                {/* Tiny center spindle hole */}
+                <circle
+                  cx="200"
+                  cy="200"
+                  r="8"
+                  fill="#040405"
+                  stroke="rgba(255, 255, 255, 0.32)"
+                  strokeWidth="1.1"
+                />
+              </svg>
+
+              {/* Rotating pressed-vinyl bow-tie sheen (subtly dimmed in dark mode so it never glows) */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full mix-blend-screen transition-opacity duration-300 dark:opacity-20"
+                style={{
+                  background:
+                    'conic-gradient(from 12deg, rgba(255,252,244,0.0) 0deg, rgba(255,252,244,0.24) 28deg, rgba(255,232,196,0.07) 58deg, rgba(255,255,255,0.0) 96deg, rgba(255,255,255,0.0) 172deg, rgba(255,250,238,0.22) 208deg, rgba(255,228,192,0.07) 240deg, rgba(255,255,255,0.0) 282deg, rgba(255,255,255,0.0) 360deg)',
+                }}
+              />
+              {/* Complementary soft shadow troughs moving with the disc for rich 3D groove depth */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full mix-blend-multiply"
+                style={{
+                  background:
+                    'conic-gradient(from 68deg, rgba(28,18,10,0.0) 0deg, rgba(28,18,10,0.18) 44deg, rgba(28,18,10,0.0) 92deg, rgba(28,18,10,0.0) 182deg, rgba(28,18,10,0.16) 226deg, rgba(28,18,10,0.0) 276deg, rgba(28,18,10,0.0) 360deg)',
+                }}
+              />
+            </div>
+
+            {/* Subtle stationary room-light edge wrap: dimmed in dark mode so shadow stays deep */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-full mix-blend-screen transition-opacity duration-300 dark:opacity-10"
+              style={{
+                background:
+                  'conic-gradient(from 28deg, rgba(255,252,248,0.0) 0deg, rgba(255,252,246,0.15) 36deg, rgba(255,238,210,0.04) 70deg, rgba(255,255,255,0.0) 136deg, rgba(255,255,255,0.0) 204deg, rgba(255,240,218,0.07) 232deg, rgba(255,255,255,0.0) 272deg, rgba(255,255,255,0.0) 360deg)',
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-full transition-opacity duration-300 dark:opacity-0"
+              style={{
+                background:
+                  'linear-gradient(232deg, rgba(255,250,238,0.14) 0%, transparent 32%, transparent 66%, rgba(24, 16, 10, 0.24) 100%)',
+              }}
+            />
+          </button>
+
+          {/* Minimalist Intelligent Wall Tonearm (rests at 28deg when playing, parks cleanly at -6deg when paused) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-[11%] -top-[4%] h-[21%] w-[21%] z-20 transition-[filter] duration-300 dark:brightness-[0.42]"
+          >
+            {/* Soft cast shadow of the pivot mount down-left */}
+            <div
+              className="folio-vinyl-pivot-shadow absolute -inset-[8%] rounded-full blur-[4px] sm:blur-[5px]"
+              style={{
+                transform: 'translate(-4px, 4px)',
+              }}
+            />
+            {/* Matte obsidian-bronze circular pivot housing */}
+            <div
+              className="relative h-full w-full rounded-full"
+              style={{
+                background:
+                  'radial-gradient(circle at 38% 34%, #d6ccc2 0%, #7d6d5e 52%, #29221d 100%)',
+                boxShadow:
+                  'inset 0 0.5px 1px rgba(255,250,244,0.45), -3px 2px 6px rgba(34,27,20,0.24), 0 1px 2px rgba(20,14,8,0.42)',
+              }}
+            >
+              {/* Pivoting tonearm wand + cartridge needle */}
+              <div
+                className="absolute left-1/2 top-1/2 w-[14%] origin-top transition-transform duration-700 ease-out"
+                style={{
+                  height: '295%',
+                  transform: `translateX(-50%) rotate(${tonearmAngleDeg.toFixed(1)}deg)`,
+                }}
+              >
+                {/* Arm drop shadow onto wall/vinyl */}
+                <span
+                  className="folio-vinyl-arm-shadow absolute inset-0 rounded-full blur-[2px]"
+                  style={{
+                    transform: 'translate(-2.5px, 2.5px)',
+                  }}
+                />
+                {/* Brushed silver-steel slender arm shaft */}
+                <span
+                  className="relative block h-full w-full rounded-full"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #4b423b 0%, #f4eee8 45%, #817469 100%)',
+                  }}
+                />
+                {/* Matte black cartridge headshell resting on the vinyl grooves */}
+                <span
+                  className="absolute -bottom-[6%] left-1/2 h-[17%] w-[260%] rounded-[1px] bg-[#141416]"
+                  style={{
+                    transform: 'translateX(-50%) rotate(16deg)',
+                    boxShadow: '-2px 2px 4px rgba(28, 22, 16, 0.42)',
+                  }}
+                />
+              </div>
+              {/* Center pivot cap screw */}
+              <span className="absolute inset-[28%] rounded-full bg-[#1a1816] shadow-inner" />
+            </div>
+          </div>
+        </div>
 
         {/* ====================================================================
             WALL-MOUNTED SCALE MODEL OF THE MAIN OAK BOOKSHELF
@@ -229,6 +752,7 @@ export function ModernFireplaceRoom({
 
               {/* Recessed Shelf Bays — scrollable without visible scrollbar when user has many books */}
               <div
+                ref={shelfScrollRef}
                 className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-[#9a754c]"
                 style={{ scrollbarWidth: 'none' }}
                 onClick={(e) => {
@@ -313,10 +837,13 @@ export function ModernFireplaceRoom({
                               const maxWidthPct =
                                 booksPerRow === 5 ? '16.5%' : '19.5%';
 
-                              return (
+                                const isTakenBySissy = sissyTakenBookId === book.id;
+
+                                return (
                                 <button
                                   key={book.id}
                                   type="button"
+                                  data-room-book-id={book.id}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onSelectBook?.(book);
@@ -338,7 +865,9 @@ export function ModernFireplaceRoom({
                                   }
                                   onBlur={() => setHoveredBook(null)}
                                   aria-label={`Open ${cleanTitle} from wall shelf`}
-                                  className="group/book relative flex items-end cursor-pointer focus-visible:outline-none shrink-0"
+                                  className={`group/book relative flex items-end cursor-pointer focus-visible:outline-none shrink-0 transition-all duration-300 ${
+                                    isTakenBySissy ? 'opacity-0 scale-75 pointer-events-none' : 'opacity-100 scale-100'
+                                  }`}
                                   style={{ width: maxWidthPct }}
                                 >
                                   {/* Grounded soft plank contact shadow right under each book base */}
@@ -348,7 +877,11 @@ export function ModernFireplaceRoom({
                                   />
                                   {/* Matte seated hardcover book — no shiny edges */}
                                   <div
-                                    className="relative aspect-[2/3] w-full overflow-hidden rounded-[0.5px] transition-transform duration-150 group-hover/book:-translate-y-[1.5px] group-hover/book:scale-[1.06] group-focus-visible/book:scale-[1.06]"
+                                    className={`relative aspect-[2/3] w-full overflow-hidden rounded-[0.5px] transition-transform duration-300 group-hover/book:-translate-y-[1.5px] group-hover/book:scale-[1.06] group-focus-visible/book:scale-[1.06] ${
+                                      sissyHighlightedBookId === book.id
+                                        ? '-translate-y-[4px] scale-[1.14] ring-2 ring-[#fff6d6]'
+                                        : ''
+                                    }`}
                                     style={{
                                       boxShadow:
                                         '-2px 1px 3px rgba(34, 22, 11, 0.24), 0 1px 1.5px rgba(34, 22, 11, 0.20)',
@@ -545,6 +1078,47 @@ export function ModernFireplaceRoom({
               background: '#ffaa33',
               boxShadow: '0 0 8px #ff5500',
               animation: 'fireHearthRiseEmber 1.5s infinite ease-out 0.2s',
+            }}
+          />
+        </div>
+
+        {/* Sissy — default OFF until switched ON in header, sits inside the green chair */}
+        {companionVisible && (
+          <RoomCompanion
+            isReading={isPlaying}
+            isMusicPlaying={vinylActive}
+            activeBook={
+              activeBookId
+                ? orderedBooks.find((b) => b.id === activeBookId) ?? null
+                : null
+            }
+            activeBookId={activeBookId}
+            shelfScrollRef={shelfScrollRef}
+            onHighlightBook={setSissyHighlightedBookId}
+            onTakeBook={setSissyTakenBookId}
+            visible={companionVisible}
+          />
+        )}
+
+        {/* Foreground emerald velvet chair armrest ("handle") overlay so companion visibly sits inside the chair */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[25] select-none"
+          style={{
+            clipPath:
+              'polygon(81.6% 69.2%, 83.2% 66.8%, 87.2% 66.0%, 94.5% 66.3%, 100% 67.5%, 100% 98.5%, 83.2% 98.5%, 81.6% 82.5%, 81.2% 74.5%)',
+          }}
+        >
+          <img
+            src="/assets/aistudio/IMG_6258_40a1f191.png"
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover object-center select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.36] dark:contrast-[1.16] dark:saturate-[0.82]"
+          />
+          <div
+            className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+            style={{
+              background:
+                'radial-gradient(ellipse 52% 48% at 49.3% 62%, rgba(255, 138, 42, 0.14) 0%, rgba(180, 74, 18, 0.06) 36%, rgba(10, 12, 15, 0.56) 72%, rgba(6, 8, 10, 0.78) 100%)',
             }}
           />
         </div>

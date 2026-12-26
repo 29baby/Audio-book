@@ -1,0 +1,294 @@
+const DB_NAME = 'folio-music-covers-db';
+const DB_VERSION = 1;
+const STORE_NAME = 'covers';
+const MISS_STORAGE_KEY = 'folio.music.coverMisses.v1';
+const MISS_TTL_MS = 12 * 60 * 60 * 1000;
+
+interface StoredCoverRecord {
+  trackId: string;
+  blob: Blob;
+  savedAt: number;
+}
+
+type CoverListener = () => void;
+
+const listeners = new Set<CoverListener>();
+const objectUrlByTrackId = new Map<string, string>();
+const inFlightByTrackId = new Map<string, Promise<string | null>>();
+let missingCache: Record<string, number> | null = null;
+let idbHydrated = false;
+let idbHydratePromise: Promise<void> | null = null;
+
+function emit(): void {
+  listeners.forEach((fn) => fn());
+}
+
+function readMissingCache(): Record<string, number> {
+  if (missingCache) return missingCache;
+  try {
+    const raw = window.localStorage.getItem(MISS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, number>;
+      if (parsed && typeof parsed === 'object') {
+        missingCache = parsed;
+        return missingCache;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  missingCache = {};
+  return missingCache;
+}
+
+function markMissing(trackId: string): void {
+  const cache = readMissingCache();
+  cache[trackId] = Date.now() + MISS_TTL_MS;
+  try {
+    window.localStorage.setItem(MISS_STORAGE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isKnownMissing(trackId: string): boolean {
+  const cache = readMissingCache();
+  const expiresAt = cache[trackId] ?? 0;
+  if (expiresAt > Date.now()) return true;
+  if (expiresAt > 0) {
+    delete cache[trackId];
+  }
+  return false;
+}
+
+function clearMissing(trackId: string): void {
+  const cache = readMissingCache();
+  if (trackId in cache) {
+    delete cache[trackId];
+    try {
+      window.localStorage.setItem(MISS_STORAGE_KEY, JSON.stringify(cache));
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function openCoverDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const database = req.result;
+        if (!database.objectStoreNames.contains(STORE_NAME)) {
+          database.createObjectStore(STORE_NAME, { keyPath: 'trackId' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readCoverBlobFromIdb(trackId: string): Promise<Blob | null> {
+  const database = await openCoverDb();
+  if (!database) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(trackId);
+      req.onsuccess = () => {
+        const row = req.result as StoredCoverRecord | undefined;
+        resolve(row?.blob instanceof Blob && row.blob.size > 0 ? row.blob : null);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeCoverBlobToIdb(trackId: string, blob: Blob): Promise<void> {
+  const database = await openCoverDb();
+  if (!database) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = database.transaction(STORE_NAME, 'readwrite');
+      const record: StoredCoverRecord = { trackId, blob, savedAt: Date.now() };
+      tx.objectStore(STORE_NAME).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function registerObjectUrl(trackId: string, blob: Blob): string {
+  const existing = objectUrlByTrackId.get(trackId);
+  if (existing) return existing;
+  const url = URL.createObjectURL(blob);
+  objectUrlByTrackId.set(trackId, url);
+  clearMissing(trackId);
+  return url;
+}
+
+export async function hydrateTrackCoversFromIdb(): Promise<void> {
+  if (idbHydrated) return;
+  if (idbHydratePromise) return idbHydratePromise;
+  idbHydratePromise = (async () => {
+    const database = await openCoverDb();
+    if (!database) {
+      idbHydrated = true;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = database.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => {
+          const rows = Array.isArray(req.result) ? req.result : [];
+          let added = false;
+          for (const row of rows as StoredCoverRecord[]) {
+            if (
+              row &&
+              typeof row.trackId === 'string' &&
+              row.blob instanceof Blob &&
+              row.blob.size > 0 &&
+              !objectUrlByTrackId.has(row.trackId)
+            ) {
+              registerObjectUrl(row.trackId, row.blob);
+              added = true;
+            }
+          }
+          if (added) emit();
+          resolve();
+        };
+        req.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+    idbHydrated = true;
+  })();
+  return idbHydratePromise;
+}
+
+export function getCachedTrackCoverUrl(trackId: string | undefined | null): string | null {
+  if (!trackId) return null;
+  return objectUrlByTrackId.get(trackId) ?? null;
+}
+
+export async function ensureTrackCover(
+  trackId: string | undefined | null,
+  options?: { forceNetwork?: boolean }
+): Promise<string | null> {
+  if (!trackId) return null;
+
+  const mem = objectUrlByTrackId.get(trackId);
+  if (mem) return mem;
+
+  const existingPromise = inFlightByTrackId.get(trackId);
+  if (existingPromise) return existingPromise;
+
+  const task = (async () => {
+    try {
+      // 1. Always check IndexedDB first so downloaded songs work 100% offline
+      const storedBlob = await readCoverBlobFromIdb(trackId);
+      if (storedBlob) {
+        const url = registerObjectUrl(trackId, storedBlob);
+        emit();
+        return url;
+      }
+
+      // 2. If offline or already known missing (unless forced on explicit download), skip network
+      if (!options?.forceNetwork && isKnownMissing(trackId)) {
+        return null;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return null;
+      }
+
+      // 3. Look up via server cover proxy (Internet Archive + iTunes fallback)
+      const resp = await fetch(`/api/music/cover/${encodeURIComponent(trackId)}`);
+      if (resp.status === 204 || resp.status === 404) {
+        markMissing(trackId);
+        return null;
+      }
+      if (!resp.ok) return null;
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        markMissing(trackId);
+        return null;
+      }
+      const blob = await resp.blob();
+      if (blob.size < 1500) {
+        markMissing(trackId);
+        return null;
+      }
+
+      await writeCoverBlobToIdb(trackId, blob);
+      const url = registerObjectUrl(trackId, blob);
+      emit();
+      return url;
+    } catch {
+      return null;
+    } finally {
+      inFlightByTrackId.delete(trackId);
+    }
+  })();
+
+  inFlightByTrackId.set(trackId, task);
+  return task;
+}
+
+/**
+ * Fetches and persists the cover blob in IndexedDB whenever a song is downloaded
+ * so offline playback always displays its artwork with zero network dependency.
+ */
+export async function saveTrackCoverForOffline(trackId: string): Promise<void> {
+  if (!trackId) return;
+  await ensureTrackCover(trackId, { forceNetwork: true });
+}
+
+export async function clearStoredTrackCovers(): Promise<void> {
+  for (const url of objectUrlByTrackId.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+  objectUrlByTrackId.clear();
+  missingCache = {};
+  try {
+    window.localStorage.removeItem(MISS_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  const database = await openCoverDb();
+  if (!database) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = database.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  emit();
+}
+
+export function subscribeTrackCovers(listener: CoverListener): () => void {
+  listeners.add(listener);
+  void hydrateTrackCoversFromIdb();
+  return () => {
+    listeners.delete(listener);
+  };
+}

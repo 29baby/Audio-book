@@ -14,7 +14,7 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { GoogleGenAI } from '@google/genai';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { MUSIC_STREAM_URLS } from './src/data/musicCatalog.ts';
+import { MUSIC_CATALOG, MUSIC_STREAM_URLS } from './src/data/musicCatalog.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -4745,6 +4745,306 @@ async function startServer() {
     } else {
       downloadAmbientSource(entry.key, entry.url).catch(() => {});
     }
+  });
+
+  const musicCatalogById = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
+  const MUSIC_COVER_CACHE_DIR = path.join(os.tmpdir(), 'folio-music-cover-cache');
+  const MAX_COVER_IMAGE_BYTES = 2_500_000;
+  const archiveCoverFileCache = new Map<string, string | null>();
+  const musicCoverMissingUntil = new Map<string, number>();
+  const musicCoverInFlight = new Map<
+    string,
+    Promise<{ buffer: Buffer; mime: string } | null>
+  >();
+
+  const safeCoverCacheKey = (id: string) =>
+    id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+
+  const isAllowedCoverHost = (rawUrl: string): boolean => {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      const host = u.hostname.toLowerCase();
+      return (
+        host === 'archive.org' ||
+        host.endsWith('.archive.org') ||
+        host.endsWith('.mzstatic.com') ||
+        host === 'mzstatic.com'
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const fetchCoverBytes = async (
+    rawUrl: string,
+    minBytes = 2500
+  ): Promise<{ buffer: Buffer; mime: string } | null> => {
+    if (!isAllowedCoverHost(rawUrl)) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const resp = await fetch(rawUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'FolioAudioStudio/1.0',
+          Accept: 'image/webp,image/jpeg,image/png,image/*;q=0.8',
+        },
+        redirect: 'follow',
+      });
+      if (!resp.ok) return null;
+      if (resp.url && !isAllowedCoverHost(resp.url)) return null;
+      const rawMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!rawMime.startsWith('image/')) return null;
+      const lenHeader = Number(resp.headers.get('content-length') || 0);
+      if (lenHeader > MAX_COVER_IMAGE_BYTES) return null;
+      const arrayBuf = await resp.arrayBuffer();
+      if (arrayBuf.byteLength < minBytes || arrayBuf.byteLength > MAX_COVER_IMAGE_BYTES) {
+        return null;
+      }
+      return { buffer: Buffer.from(arrayBuf), mime: rawMime };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const resolveArchiveCoverUrl = async (identifier: string): Promise<string | null> => {
+    if (archiveCoverFileCache.has(identifier)) {
+      return archiveCoverFileCache.get(identifier) ?? null;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const metaUrl = `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`;
+      const resp = await fetch(metaUrl, {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'FolioAudioStudio/1.0' },
+      });
+      if (!resp.ok) {
+        archiveCoverFileCache.set(identifier, null);
+        return null;
+      }
+      const data = (await resp.json()) as {
+        result?: Array<{ name?: string; format?: string; source?: string; size?: string }>;
+      };
+      const files = Array.isArray(data?.result) ? data.result : [];
+      const badRe = /(spectrogram|waveform|__ia_thumb|_thumb\.|_itemimage|cd_label)/i;
+      const preferredRe = /(cover|front|folder|album|art|jacket|booklet)/i;
+      const imgExtRe = /\.(jpe?g|png|webp)$/i;
+
+      const candidates = files
+        .filter((f) => {
+          const name = typeof f.name === 'string' ? f.name : '';
+          if (!name || !imgExtRe.test(name)) return false;
+          if (badRe.test(name)) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const aName = a.name || '';
+          const bName = b.name || '';
+          const aScore =
+            (preferredRe.test(aName) ? 10 : 0) +
+            (a.source === 'original' ? 4 : 0) +
+            (/\.jpe?g$/i.test(aName) ? 1 : 0);
+          const bScore =
+            (preferredRe.test(bName) ? 10 : 0) +
+            (b.source === 'original' ? 4 : 0) +
+            (/\.jpe?g$/i.test(bName) ? 1 : 0);
+          if (bScore !== aScore) return bScore - aScore;
+          return (Number(b.size) || 0) - (Number(a.size) || 0);
+        });
+
+      const bestName = candidates[0]?.name;
+      if (bestName) {
+        const encodedPath = bestName
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/');
+        const fullUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${encodedPath}`;
+        archiveCoverFileCache.set(identifier, fullUrl);
+        return fullUrl;
+      }
+      archiveCoverFileCache.set(identifier, null);
+      return null;
+    } catch {
+      archiveCoverFileCache.set(identifier, null);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const normalizeSearchTokens = (input: string): string[] =>
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !['the', 'and', 'feat', 'with', 'from', 'for', 'track', 'mix', 'cut', 'instrumental', 'vocal', 'edit', 'remaster', 'version', 'op', 'no', 'bwv'].includes(t));
+
+  const resolveItunesCoverUrl = async (title: string, artist: string): Promise<string | null> => {
+    const cleanTitle = title
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleanArtist = artist
+      .split('·')[0]
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!cleanTitle || cleanTitle.length < 3 || !cleanArtist || cleanArtist.length < 3) {
+      return null;
+    }
+
+    const titleTokens = normalizeSearchTokens(cleanTitle);
+    const artistTokens = normalizeSearchTokens(cleanArtist);
+    if (titleTokens.length === 0 || artistTokens.length === 0) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const term = encodeURIComponent(`${cleanArtist} ${cleanTitle}`);
+      const resp = await fetch(
+        `https://itunes.apple.com/search?term=${term}&entity=song&limit=5`,
+        {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'FolioAudioStudio/1.0' },
+        }
+      );
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        results?: Array<{
+          trackName?: string;
+          artistName?: string;
+          artworkUrl100?: string;
+        }>;
+      };
+      const results = Array.isArray(data?.results) ? data.results : [];
+      for (const item of results) {
+        if (!item.artworkUrl100) continue;
+        const rArtist = (item.artistName || '').toLowerCase();
+        const rTitle = (item.trackName || '').toLowerCase();
+        const artistMatch = artistTokens.some((tok) => rArtist.includes(tok));
+        const titleMatches = titleTokens.filter((tok) => rTitle.includes(tok)).length;
+        const titleStrong =
+          titleMatches >= Math.min(2, titleTokens.length) ||
+          (titleTokens.length === 1 && titleMatches === 1 && titleTokens[0].length >= 5);
+        if (artistMatch && titleStrong) {
+          return item.artworkUrl100.replace(/\/\d+x\d+bb\./i, '/600x600bb.');
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const resolveMusicCoverBytes = async (
+    key: string,
+    sourceUrl: string
+  ): Promise<{ buffer: Buffer; mime: string } | null> => {
+    const cacheBase = path.join(MUSIC_COVER_CACHE_DIR, safeCoverCacheKey(key));
+    const dataFile = `${cacheBase}.bin`;
+    const metaFile = `${cacheBase}.mime`;
+    if (existsSync(dataFile) && existsSync(metaFile)) {
+      try {
+        const [buffer, mime] = await Promise.all([
+          fsp.readFile(dataFile),
+          fsp.readFile(metaFile, 'utf8'),
+        ]);
+        if (buffer.byteLength > 2000 && mime.startsWith('image/')) {
+          return { buffer, mime: mime.trim() };
+        }
+      } catch {
+        // fall through to fresh fetch
+      }
+    }
+
+    let found: { buffer: Buffer; mime: string } | null = null;
+
+    // 1. Internet Archive real album/release artwork
+    const iaMatch = sourceUrl.match(/https?:\/\/archive\.org\/download\/([^/]+)\//i);
+    if (iaMatch && iaMatch[1]) {
+      const identifier = decodeURIComponent(iaMatch[1]);
+      const metaCoverUrl = await resolveArchiveCoverUrl(identifier);
+      if (metaCoverUrl) {
+        found = await fetchCoverBytes(metaCoverUrl, 2500);
+      }
+      if (!found) {
+        found = await fetchCoverBytes(
+          `https://archive.org/services/img/${encodeURIComponent(identifier)}`,
+          3500
+        );
+      }
+    }
+
+    // 2. Fallback to strict iTunes Search API match (helpful for classical & indie releases)
+    if (!found) {
+      const track = musicCatalogById.get(key);
+      if (track) {
+        const itunesUrl = await resolveItunesCoverUrl(track.title, track.artist);
+        if (itunesUrl) {
+          found = await fetchCoverBytes(itunesUrl, 3000);
+        }
+      }
+    }
+
+    if (found) {
+      try {
+        mkdirSync(MUSIC_COVER_CACHE_DIR, { recursive: true });
+        await Promise.all([
+          fsp.writeFile(dataFile, found.buffer),
+          fsp.writeFile(metaFile, found.mime, 'utf8'),
+        ]);
+      } catch {
+        // ignore cache write failure
+      }
+      return found;
+    }
+
+    return null;
+  };
+
+  app.get('/api/music/cover/:id', async (req: Request, res: Response) => {
+    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
+    const entry = resolveMusicEntry(rawId);
+    if (!entry) {
+      res.status(204).end();
+      return;
+    }
+
+    const missUntil = musicCoverMissingUntil.get(entry.key) ?? 0;
+    if (Date.now() < missUntil) {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.status(204).end();
+      return;
+    }
+
+    let pending = musicCoverInFlight.get(entry.key);
+    if (!pending) {
+      pending = resolveMusicCoverBytes(entry.key, entry.url).finally(() => {
+        musicCoverInFlight.delete(entry.key);
+      });
+      musicCoverInFlight.set(entry.key, pending);
+    }
+
+    const result = await pending;
+    if (!result) {
+      musicCoverMissingUntil.set(entry.key, Date.now() + 6 * 60 * 60 * 1000);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.status(204).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', result.mime);
+    res.setHeader('Content-Length', String(result.buffer.byteLength));
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.status(200).send(result.buffer);
   });
 
   app.get('/api/music/preview/:id', handleMusicPreview);

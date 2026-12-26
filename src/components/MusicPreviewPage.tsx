@@ -86,24 +86,36 @@ export function MusicPreviewPage({
     return ['All', 'Offline', 'Favorites', ...genres];
   }, []);
 
+  const trackById = useMemo(
+    () => new Map(MUSIC_CATALOG.map((t) => [t.id, t])),
+    []
+  );
+
   const visibleTracks = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return MUSIC_CATALOG.filter((track) => {
-      if (activeTab === 'Offline') {
-        if (!downloadedIdSet.has(track.id)) return false;
-      } else if (activeTab === 'Favorites') {
-        if (!favoriteIdSet.has(track.id)) return false;
-      } else if (activeTab !== 'All' && track.genre !== activeTab) {
-        return false;
-      }
-      if (!q) return true;
-      return (
+    let base: MusicTrack[];
+    if (activeTab === 'Offline') {
+      base = state.downloadedIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is MusicTrack => Boolean(t));
+    } else if (activeTab === 'Favorites') {
+      base = state.favoriteIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is MusicTrack => Boolean(t));
+    } else if (activeTab !== 'All') {
+      base = MUSIC_CATALOG.filter((track) => track.genre === activeTab);
+    } else {
+      base = MUSIC_CATALOG;
+    }
+
+    if (!q) return base;
+    return base.filter(
+      (track) =>
         track.title.toLowerCase().includes(q) ||
         track.artist.toLowerCase().includes(q) ||
         track.genre.toLowerCase().includes(q)
-      );
-    });
-  }, [activeTab, downloadedIdSet, favoriteIdSet, query]);
+    );
+  }, [activeTab, query, state.downloadedIds, state.favoriteIds, trackById]);
 
   const tabCounts = useMemo(() => {
     const counts: Record<string, number> = {

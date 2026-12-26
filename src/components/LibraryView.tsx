@@ -71,6 +71,7 @@ interface LibraryViewProps {
   celebrateGoals: boolean;
   lastCelebratedDailyDate?: string;
   lastCelebratedWeeklyKey?: string;
+  companionVisible?: boolean;
   onUpdateGoals: (patch: {
     dailyGoalMinutes?: number;
     weeklyGoalDays?: number;
@@ -122,6 +123,7 @@ export function LibraryView({
   celebrateGoals,
   lastCelebratedDailyDate,
   lastCelebratedWeeklyKey,
+  companionVisible = false,
   onUpdateGoals,
   onPlayBook,
   onTogglePlayInline,
@@ -355,6 +357,7 @@ export function LibraryView({
         progressByBookId={progressByBookId}
         activeBookId={activeBookId}
         isPlaying={isPlaying}
+        companionVisible={companionVisible}
         onSelectBook={(book) => handleSelectBookForDesk(book, true)}
         onScrollToShelf={() => {
           bookcaseRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
