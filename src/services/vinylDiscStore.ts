@@ -563,6 +563,8 @@ const VINYL_GENRE_BASE_DEG_PER_SEC: Record<MusicGenre, number> = {
   Funk: 44,
   Rock: 45,
   Electronic: 46,
+  Techno: 47,
+  'Techno & Vocals': 46,
 };
 
 /**

@@ -17,6 +17,7 @@ import {
   Volume2,
   VolumeX,
   WifiOff,
+  X,
 } from 'lucide-react';
 import {
   MUSIC_CATALOG,
@@ -291,8 +292,26 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
     return subscribeTrackCovers(() => setCoverVersion((v) => v + 1));
   }, []);
 
-  const activeDeckTrack =
-    state.previewPlaying && state.previewTrack ? state.previewTrack : state.currentTrack;
+  const activePreviewTrack =
+    state.previewTrack &&
+    (state.previewPlaying ||
+      state.previewLoading ||
+      state.previewCurrentTime > 0 ||
+      Boolean(state.previewError))
+      ? state.previewTrack
+      : null;
+  const isDeckPreview = Boolean(activePreviewTrack);
+  const deckDisplayTrack = activePreviewTrack ?? state.currentTrack;
+  const deckIsPlaying = isDeckPreview ? state.previewPlaying : state.isPlaying;
+  const deckIsLoading = isDeckPreview ? state.previewLoading : state.isLoading;
+  const deckDuration = isDeckPreview
+    ? state.previewDuration > 0
+      ? state.previewDuration
+      : 22
+    : state.duration;
+  const deckCurrentTime = isDeckPreview ? state.previewCurrentTime : state.currentTime;
+
+  const activeDeckTrack = activePreviewTrack ?? state.currentTrack;
   const activeDeckTrackId = activeDeckTrack?.id ?? null;
 
   useEffect(() => {
@@ -388,22 +407,57 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
       ? savedGenreSet.size > 0
       : true;
 
-  const isCurrentFavorite = state.currentTrack
-    ? favoriteIdSet.has(state.currentTrack.id)
+  const isCurrentFavorite = deckDisplayTrack
+    ? favoriteIdSet.has(deckDisplayTrack.id)
     : false;
-  const isCurrentOffline = state.currentTrack
-    ? downloadedIdSet.has(state.currentTrack.id)
+  const isCurrentOffline = deckDisplayTrack
+    ? downloadedIdSet.has(deckDisplayTrack.id)
     : false;
-  const currentDlPct = state.currentTrack
-    ? state.downloadingMap[state.currentTrack.id]
+  const currentDlPct = deckDisplayTrack
+    ? state.downloadingMap[deckDisplayTrack.id]
     : undefined;
   const isCurrentDownloading = currentDlPct !== undefined;
 
   const progressPct =
-    state.duration > 0
-      ? Math.min(100, Math.max(0, (state.currentTime / state.duration) * 100))
+    deckDuration > 0
+      ? Math.min(100, Math.max(0, (deckCurrentTime / deckDuration) * 100))
       : 0;
   const volumePct = Math.round(state.volume * 100);
+
+  const pickPreviewCandidate = (pool: MusicTrack[]): MusicTrack | null => {
+    if (pool.length === 0) return null;
+    if (pool.length === 1) return pool[0];
+    const withoutCurrent = pool.filter((t) => t.id !== state.previewTrack?.id);
+    const choices = withoutCurrent.length > 0 ? withoutCurrent : pool;
+    return choices[Math.floor(Math.random() * choices.length)] ?? choices[0];
+  };
+
+  const handleTogglePreviewPool = (pool: MusicTrack[], isPoolPreviewActive: boolean) => {
+    if (isPoolPreviewActive) {
+      musicEngine.pausePreview();
+      return;
+    }
+    const candidate = pickPreviewCandidate(pool);
+    if (candidate) {
+      void musicEngine.startPreview(candidate);
+    }
+  };
+
+  const savedGenresPool = useMemo(
+    () => MUSIC_CATALOG.filter((track) => savedGenreSet.has(track.genre)),
+    [savedGenreSet]
+  );
+
+  const isVisiblePoolPreviewActive = Boolean(
+    state.previewTrack &&
+      (state.previewPlaying || state.previewLoading) &&
+      visibleTracks.some((t) => t.id === state.previewTrack?.id)
+  );
+  const isMixPreviewActive = Boolean(
+    state.previewTrack &&
+      (state.previewPlaying || state.previewLoading) &&
+      savedGenreSet.has(state.previewTrack.genre)
+  );
 
   const primaryTabs: Array<{ key: MusicFilter; label: string; count?: number }> = [
     { key: 'All', label: 'All', count: MUSIC_CATALOG.length },
@@ -455,16 +509,49 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
             LEFT: MINIMALIST LISTENING DECK (single calm focal anchor)
            ================================================================ */}
         <div className="flex flex-col justify-between gap-6 border-b border-[#dfd9cc] px-6 py-7 sm:px-8 sm:py-8 lg:border-b-0 lg:border-r dark:border-[#2a312c]">
-          <div className="flex items-center justify-between text-xs font-medium text-[#5f6861] dark:text-[#96a099]">
-            <span>{state.isPlaying ? 'Now Playing' : state.currentTrack ? 'Paused' : 'Music Player'}</span>
-            {state.currentTrack && (
-              <span className="tabular-nums">
-                {state.isPlayingOffline
-                  ? 'Offline'
-                  : state.queueLength > 0
-                  ? `${state.queuePosition} / ${state.queueLength}`
-                  : ''}
-              </span>
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#5f6861] dark:text-[#96a099]">
+            <span>
+              {isDeckPreview
+                ? state.previewLoading
+                  ? 'Loading preview'
+                  : state.previewPlaying
+                  ? 'Preview · 22s clip'
+                  : 'Preview paused'
+                : state.isPlaying
+                ? 'Now Playing'
+                : state.currentTrack
+                ? 'Paused'
+                : 'Music Player'}
+            </span>
+            {isDeckPreview && activePreviewTrack ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => musicEngine.playTrack(activePreviewTrack)}
+                  className="text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                >
+                  Play full
+                </button>
+                <button
+                  type="button"
+                  onClick={() => musicEngine.stopPreview(true)}
+                  aria-label="Close preview"
+                  title="Close preview"
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-[#6c756e] hover:bg-[#efebe2] hover:text-[#121614] dark:text-[#8f9992] dark:hover:bg-[#262d28] dark:hover:text-[#eae7e0] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={2.2} />
+                </button>
+              </div>
+            ) : (
+              state.currentTrack && (
+                <span className="tabular-nums">
+                  {state.isPlayingOffline
+                    ? 'Offline'
+                    : state.queueLength > 0
+                    ? `${state.queuePosition} / ${state.queueLength}`
+                    : ''}
+                </span>
+              )
             )}
           </div>
 
@@ -472,19 +559,23 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
             <DeckVinyl
               disc={vinylState.activeDisc}
               coverUrl={activeDeckCoverUrl}
-              isPlaying={state.isPlaying}
-              trackId={state.currentTrack?.id}
-              genre={state.currentTrack?.genre}
-              onTogglePlay={() => musicEngine.togglePlayPause()}
+              isPlaying={deckIsPlaying}
+              trackId={deckDisplayTrack?.id}
+              genre={deckDisplayTrack?.genre}
+              onTogglePlay={() =>
+                isDeckPreview && activePreviewTrack
+                  ? void musicEngine.togglePreview(activePreviewTrack)
+                  : musicEngine.togglePlayPause()
+              }
             />
 
             <div className="space-y-1 text-center">
               <h2 className="font-display text-2xl sm:text-[26px] font-semibold leading-tight text-[#121614] dark:text-[#f1eee8] text-balance">
-                {state.currentTrack ? state.currentTrack.title : 'Choose a song'}
+                {deckDisplayTrack ? deckDisplayTrack.title : 'Choose a song'}
               </h2>
               <p className="truncate text-sm text-[#566059] dark:text-[#9fa8a1]">
-                {state.currentTrack
-                  ? `${state.currentTrack.artist} · ${state.currentTrack.genre}`
+                {deckDisplayTrack
+                  ? `${deckDisplayTrack.artist} · ${deckDisplayTrack.genre}`
                   : `${MUSIC_CATALOG.length} songs across ${MUSIC_GENRES.length - 1} genres`}
               </p>
             </div>
@@ -500,19 +591,23 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 </div>
                 <input
                   type="range"
-                  aria-label="Seek music position"
+                  aria-label={isDeckPreview ? 'Seek song preview' : 'Seek music position'}
                   min={0}
-                  max={state.duration > 0 ? state.duration : 100}
-                  step={0.5}
-                  value={state.duration > 0 ? Math.min(state.currentTime, state.duration) : 0}
-                  disabled={!state.currentTrack || state.duration <= 0}
-                  onChange={(e) => musicEngine.seek(Number(e.target.value))}
+                  max={deckDuration > 0 ? deckDuration : 100}
+                  step={0.25}
+                  value={deckDuration > 0 ? Math.min(deckCurrentTime, deckDuration) : 0}
+                  disabled={!deckDisplayTrack || deckDuration <= 0}
+                  onChange={(e) => {
+                    const sec = Number(e.target.value);
+                    if (isDeckPreview) musicEngine.seekPreview(sec);
+                    else musicEngine.seek(sec);
+                  }}
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
                 />
               </div>
               <div className="flex items-center justify-between text-xs text-[#677069] dark:text-[#8f9992] tabular-nums">
-                <span>{formatClock(state.currentTime)}</span>
-                <span>{formatClock(state.duration)}</span>
+                <span>{formatClock(deckCurrentTime)}</span>
+                <span>{formatClock(deckDuration)}</span>
               </div>
             </div>
 
@@ -543,13 +638,25 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
 
               <button
                 type="button"
-                onClick={() => musicEngine.togglePlayPause()}
-                aria-label={state.isPlaying ? 'Pause music' : 'Play music'}
+                onClick={() =>
+                  isDeckPreview && activePreviewTrack
+                    ? void musicEngine.togglePreview(activePreviewTrack)
+                    : musicEngine.togglePlayPause()
+                }
+                aria-label={
+                  isDeckPreview
+                    ? deckIsPlaying
+                      ? 'Pause preview'
+                      : 'Play preview'
+                    : deckIsPlaying
+                    ? 'Pause music'
+                    : 'Play music'
+                }
                 className="flex h-14 w-14 items-center justify-center rounded-full bg-[#1a3b2b] text-[#fcfbf8] hover:bg-[#132c20] dark:bg-[#b8cfc0] dark:text-[#131e18] dark:hover:bg-[#a6c2af] cursor-pointer transition-transform active:scale-95"
               >
-                {state.isLoading ? (
+                {deckIsLoading ? (
                   <Loader2 className="h-6 w-6 animate-spin" strokeWidth={2.4} />
-                ) : state.isPlaying ? (
+                ) : deckIsPlaying ? (
                   <Pause className="h-6 w-6 fill-current" />
                 ) : (
                   <Play className="h-6 w-6 fill-current translate-x-[1px]" />
@@ -619,24 +726,41 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 />
               </div>
 
-              {state.currentTrack && (
+              {deckDisplayTrack && (
                 <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void musicEngine.togglePreview(deckDisplayTrack)}
+                    aria-label={
+                      isDeckPreview && deckIsPlaying
+                        ? `Pause preview for ${deckDisplayTrack.title}`
+                        : `Preview ${deckDisplayTrack.title}`
+                    }
+                    aria-pressed={Boolean(isDeckPreview && deckIsPlaying)}
+                    title={isDeckPreview && deckIsPlaying ? 'Pause preview' : 'Preview 22s clip'}
+                    className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-colors ${
+                      isDeckPreview && (deckIsPlaying || deckIsLoading)
+                        ? 'text-[#1a3b2b] bg-[#e3ece5] dark:text-[#b8cfc0] dark:bg-[#243229]'
+                        : 'text-[#5f6861] hover:bg-[#efebe2] hover:text-[#1a3b2b] dark:text-[#98a29b] dark:hover:bg-[#262d28] dark:hover:text-[#b8cfc0]'
+                    }`}
+                  >
+                    <Headphones className="h-4 w-4" strokeWidth={2.1} />
+                  </button>
+
                   <button
                     type="button"
                     disabled={isCurrentDownloading}
                     onClick={() => {
-                      const current = state.currentTrack;
-                      if (!current) return;
                       if (isCurrentOffline) {
-                        void musicEngine.removeDownload(current.id);
+                        void musicEngine.removeDownload(deckDisplayTrack.id);
                       } else {
-                        void musicEngine.downloadTrack(current);
+                        void musicEngine.downloadTrack(deckDisplayTrack);
                       }
                     }}
                     aria-label={
                       isCurrentOffline
-                        ? `Remove offline download for ${state.currentTrack.title}`
-                        : `Download ${state.currentTrack.title}`
+                        ? `Remove offline download for ${deckDisplayTrack.title}`
+                        : `Download ${deckDisplayTrack.title}`
                     }
                     className={`flex h-8 min-w-[32px] items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums cursor-pointer transition-colors disabled:opacity-60 ${
                       isCurrentOffline
@@ -658,13 +782,11 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
 
                   <button
                     type="button"
-                    onClick={() =>
-                      state.currentTrack && musicEngine.toggleFavorite(state.currentTrack.id)
-                    }
+                    onClick={() => musicEngine.toggleFavorite(deckDisplayTrack.id)}
                     aria-label={
                       isCurrentFavorite
-                        ? `Remove ${state.currentTrack.title} from favorites`
-                        : `Add ${state.currentTrack.title} to favorites`
+                        ? `Remove ${deckDisplayTrack.title} from favorites`
+                        : `Add ${deckDisplayTrack.title} to favorites`
                     }
                     aria-pressed={isCurrentFavorite}
                     className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-colors ${
@@ -682,12 +804,12 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
               )}
             </div>
 
-            {state.error && (
+            {(isDeckPreview ? state.previewError : state.error) && (
               <p
                 role="alert"
                 className="text-center text-xs font-medium text-[#8c2727] dark:text-[#efb8b8]"
               >
-                {state.error}
+                {isDeckPreview ? state.previewError : state.error}
               </p>
             )}
           </div>
@@ -715,15 +837,43 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
               />
             </div>
 
-            <button
-              type="button"
-              disabled={!canShuffleCurrent}
-              onClick={() => musicEngine.playShuffleMix(state.genreFilter)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#e6eee8] px-3.5 py-1.5 text-xs font-semibold text-[#163626] hover:bg-[#d8e5db] disabled:opacity-40 dark:bg-[#233229] dark:text-[#c7dfd0] dark:hover:bg-[#2b3e32] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Shuffle className="h-3.5 w-3.5" strokeWidth={2.25} />
-              Shuffle
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={visibleTracks.length === 0}
+                onClick={() =>
+                  handleTogglePreviewPool(visibleTracks, isVisiblePoolPreviewActive)
+                }
+                aria-pressed={isVisiblePoolPreviewActive}
+                title={
+                  isVisiblePoolPreviewActive
+                    ? 'Pause active preview'
+                    : 'Preview a 22s clip from this view'
+                }
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors disabled:opacity-40 ${
+                  isVisiblePoolPreviewActive
+                    ? 'bg-[#e6eee8] text-[#163626] dark:bg-[#233229] dark:text-[#c7dfd0]'
+                    : 'text-[#566059] hover:bg-[#efebe2] hover:text-[#121614] dark:text-[#9fa8a1] dark:hover:bg-[#262d28] dark:hover:text-[#eae7e0]'
+                }`}
+              >
+                {isVisiblePoolPreviewActive ? (
+                  <Pause className="h-3.5 w-3.5 fill-current" />
+                ) : (
+                  <Headphones className="h-3.5 w-3.5" strokeWidth={2.15} />
+                )}
+                {isVisiblePoolPreviewActive ? 'Pause' : 'Preview'}
+              </button>
+
+              <button
+                type="button"
+                disabled={!canShuffleCurrent}
+                onClick={() => musicEngine.playShuffleMix(state.genreFilter)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#e6eee8] px-3.5 py-1.5 text-xs font-semibold text-[#163626] hover:bg-[#d8e5db] disabled:opacity-40 dark:bg-[#233229] dark:text-[#c7dfd0] dark:hover:bg-[#2b3e32] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Shuffle className="h-3.5 w-3.5" strokeWidth={2.25} />
+                Shuffle
+              </button>
+            </div>
           </div>
 
           {/* Clean underline tabs + compact genre selector */}
@@ -808,6 +958,21 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
+                      onClick={() =>
+                        handleTogglePreviewPool(savedGenresPool, isMixPreviewActive)
+                      }
+                      aria-pressed={isMixPreviewActive}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#4e5750] hover:text-[#1a3b2b] dark:text-[#9fa8a1] dark:hover:text-[#b8cfc0] cursor-pointer"
+                    >
+                      {isMixPreviewActive ? (
+                        <Pause className="h-3.5 w-3.5 fill-current" />
+                      ) : (
+                        <Headphones className="h-3.5 w-3.5" strokeWidth={2.15} />
+                      )}
+                      {isMixPreviewActive ? 'Pause preview' : 'Preview mix'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => musicEngine.playSavedGenresMix()}
                       className="text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                     >
@@ -882,6 +1047,9 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
               visibleTracks.map((track, idx) => {
                 const isCurrent = state.currentTrack?.id === track.id;
                 const isThisPlaying = isCurrent && state.isPlaying;
+                const isRowPreviewTarget = state.previewTrack?.id === track.id;
+                const isRowPreviewPlaying = isRowPreviewTarget && state.previewPlaying;
+                const isRowPreviewLoading = isRowPreviewTarget && state.previewLoading;
                 const isFav = favoriteIdSet.has(track.id);
                 const isOffline = downloadedIdSet.has(track.id);
                 const dlPct = state.downloadingMap[track.id];
@@ -890,7 +1058,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                   <div
                     key={track.id}
                     className={`group flex items-center gap-2 px-4 sm:px-6 transition-colors ${
-                      isCurrent
+                      isCurrent || isRowPreviewPlaying || isRowPreviewLoading
                         ? 'bg-[#edf3ee] dark:bg-[#222d26]'
                         : 'hover:bg-[#f5f1e8] dark:hover:bg-[#202622]'
                     }`}
@@ -911,7 +1079,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                     >
                       <span
                         className={`flex h-6 w-6 shrink-0 items-center justify-center text-xs tabular-nums ${
-                          isCurrent
+                          isCurrent || isRowPreviewPlaying
                             ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
                             : 'text-[#838c85] dark:text-[#768079]'
                         }`}
@@ -930,7 +1098,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                       <div className="min-w-0 flex-1">
                         <p
                           className={`truncate text-sm ${
-                            isCurrent
+                            isCurrent || isRowPreviewPlaying
                               ? 'font-semibold text-[#163626] dark:text-[#cde3d5]'
                               : 'font-medium text-[#171c19] dark:text-[#eae7e0]'
                           }`}
@@ -948,12 +1116,31 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => openPreviewFor(track)}
-                        aria-label={`Preview ${track.title}`}
-                        title="Preview clip"
-                        className="hidden sm:flex h-8 w-8 items-center justify-center rounded-full text-[#7c857e] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0] cursor-pointer transition-all"
+                        onClick={() => void musicEngine.togglePreview(track)}
+                        aria-label={
+                          isRowPreviewPlaying
+                            ? `Pause preview for ${track.title}`
+                            : `Preview ${track.title}`
+                        }
+                        aria-pressed={isRowPreviewPlaying}
+                        title={
+                          isRowPreviewPlaying
+                            ? 'Pause 22s preview'
+                            : 'Preview 22s clip'
+                        }
+                        className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-all ${
+                          isRowPreviewPlaying || isRowPreviewLoading
+                            ? 'bg-[#dde8e0] text-[#1a3b2b] opacity-100 dark:bg-[#27382d] dark:text-[#b8cfc0]'
+                            : 'text-[#7c857e] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0]'
+                        }`}
                       >
-                        <Headphones className="h-3.5 w-3.5" strokeWidth={2.1} />
+                        {isRowPreviewLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isRowPreviewPlaying ? (
+                          <Pause className="h-3.5 w-3.5 fill-current" />
+                        ) : (
+                          <Headphones className="h-3.5 w-3.5" strokeWidth={2.1} />
+                        )}
                       </button>
 
                       <button

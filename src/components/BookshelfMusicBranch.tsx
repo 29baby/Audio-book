@@ -3,6 +3,7 @@ import {
   ArrowDownRight,
   Check,
   Download,
+  Headphones,
   ListMusic,
   Loader2,
   Music,
@@ -30,13 +31,39 @@ export function BookshelfMusicBranch({
     return musicEngine.subscribe(setState);
   }, []);
 
-  const subtitle = state.currentTrack
+  const isPreviewMode = Boolean(
+    state.previewTrack && (state.previewPlaying || state.previewLoading)
+  );
+  const displayTrack = isPreviewMode ? state.previewTrack : state.currentTrack;
+
+  const subtitle = isPreviewMode && state.previewTrack
+    ? `Preview · ${state.previewTrack.artist} · ${state.previewTrack.genre}`
+    : state.currentTrack
     ? `${state.currentTrack.artist} · ${state.currentTrack.genre}${
         state.isPlayingOffline ? ' · Offline (0 data)' : ''
       }`
     : state.offlineOnly
     ? `${state.downloadedIds.length} offline songs · 0 mobile data`
     : `${MUSIC_CATALOG.length} tracks · ${MUSIC_GENRES.length - 1} genres · Mix & Vocals`;
+
+  const handleTogglePreviewHere = () => {
+    if (isPreviewMode) {
+      musicEngine.pausePreview();
+      return;
+    }
+    const target = state.currentTrack ?? musicEngine.getFilteredTracks()[0] ?? MUSIC_CATALOG[0];
+    if (target) {
+      void musicEngine.togglePreview(target);
+    }
+  };
+
+  const handleTogglePlayOrPreview = () => {
+    if (isPreviewMode) {
+      musicEngine.pausePreview();
+      return;
+    }
+    musicEngine.togglePlayPause();
+  };
 
   const handleToggleShuffle = () => {
     if (state.currentTrack) {
@@ -77,18 +104,18 @@ export function BookshelfMusicBranch({
 
           <button
             type="button"
-            onClick={() => musicEngine.togglePlayPause()}
-            aria-label={state.isPlaying ? 'Pause music' : 'Play music'}
+            onClick={handleTogglePlayOrPreview}
+            aria-label={isPreviewMode || state.isPlaying ? 'Pause music' : 'Play music'}
             title={
-              state.currentTrack
-                ? `${state.isPlaying ? 'Pause' : 'Play'}: ${state.currentTrack.title}`
+              displayTrack
+                ? `${isPreviewMode || state.isPlaying ? 'Pause' : 'Play'}: ${displayTrack.title}`
                 : 'Play music'
             }
             className="relative flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-lg bg-[#1a3b2b] text-[#fcfbf8] border border-[#122a1e]/60 shadow-[0_3px_10px_rgba(20,10,2,0.32)] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] dark:border-[#d6e6dc]/60 dark:hover:bg-[#a6c2af] cursor-pointer transition-colors"
           >
-            {state.isLoading ? (
+            {state.isLoading || state.previewLoading ? (
               <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.5} />
-            ) : state.isPlaying ? (
+            ) : isPreviewMode || state.isPlaying ? (
               <Pause className="h-4 w-4 fill-current" strokeWidth={2.4} />
             ) : (
               <Play className="h-4 w-4 fill-current translate-x-[1px]" strokeWidth={2.4} />
@@ -118,6 +145,21 @@ export function BookshelfMusicBranch({
             }`}
           >
             <Shuffle className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={2.4} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTogglePreviewHere}
+            aria-label={isPreviewMode ? 'Pause song preview' : 'Preview current song'}
+            aria-pressed={isPreviewMode}
+            title={isPreviewMode ? 'Pause 22s preview' : 'Preview 22s clip'}
+            className={`flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+              isPreviewMode
+                ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] shadow-sm dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                : 'border-[#2c1807]/45 bg-[#3d230b]/18 text-[#1f1003] shadow-[inset_0_1px_0_rgba(255,244,226,0.3)] hover:bg-[#3d230b]/30 dark:border-[#ecdac2]/35 dark:bg-[#120b05]/45 dark:text-[#f6ede0] dark:hover:bg-[#120b05]/65'
+            }`}
+          >
+            <Headphones className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={2.4} />
           </button>
 
           {state.currentTrack && (() => {
@@ -248,7 +290,7 @@ export function BookshelfMusicBranch({
           </span>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm sm:text-[15px] font-bold text-[#1c241e] dark:text-[#f2efe9]">
-              {state.currentTrack ? state.currentTrack.title : 'Music Mix & Classical'}
+              {displayTrack ? displayTrack.title : 'Music Mix & Classical'}
             </p>
             <p className="truncate text-xs sm:text-sm font-medium text-[#59635b] dark:text-[#9ca59e]">
               {subtitle}
@@ -259,18 +301,33 @@ export function BookshelfMusicBranch({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => musicEngine.togglePlayPause()}
-            aria-label={state.isPlaying ? 'Pause music' : 'Play music'}
+            onClick={handleTogglePlayOrPreview}
+            aria-label={isPreviewMode || state.isPlaying ? 'Pause music' : 'Play music'}
             className="folio-btn inline-flex min-h-[42px] items-center gap-2 rounded-xl border-[#cfc8b9] bg-[#fcfbf8] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#1c241e] hover:bg-[#efebe1] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#252c28] cursor-pointer whitespace-nowrap"
           >
-            {state.isLoading ? (
+            {state.isLoading || state.previewLoading ? (
               <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.4} />
-            ) : state.isPlaying ? (
+            ) : isPreviewMode || state.isPlaying ? (
               <Pause className="h-4 w-4 fill-current" strokeWidth={2.4} />
             ) : (
               <Play className="h-4 w-4 fill-current" strokeWidth={2.4} />
             )}
-            <span>{state.isPlaying ? 'Pause' : 'Play'}</span>
+            <span>{isPreviewMode || state.isPlaying ? 'Pause' : 'Play'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTogglePreviewHere}
+            aria-label={isPreviewMode ? 'Pause preview' : 'Preview 22s clip'}
+            aria-pressed={isPreviewMode}
+            title={isPreviewMode ? 'Pause preview' : 'Preview 22s clip'}
+            className={`folio-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl px-2.5 py-2 cursor-pointer ${
+              isPreviewMode
+                ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                : 'border-[#cfc8b9] bg-[#fcfbf8] text-[#1c241e] hover:bg-[#efebe1] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:hover:bg-[#252c28]'
+            }`}
+          >
+            <Headphones className="h-4 w-4" strokeWidth={2.35} />
           </button>
 
           {state.currentTrack && (() => {
@@ -377,9 +434,7 @@ export function BookshelfMusicBranch({
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm sm:text-base font-semibold text-[#241203] dark:text-[#f2eae0]">
-            {state.currentTrack
-              ? state.currentTrack.title
-              : 'Music Mix & Classical'}
+            {displayTrack ? displayTrack.title : 'Music Mix & Classical'}
           </p>
           <p className="truncate text-xs sm:text-sm font-medium text-[#3b2007]/85 dark:text-[#cfc4b4]/85">
             {subtitle}
@@ -390,18 +445,30 @@ export function BookshelfMusicBranch({
       <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
         <button
           type="button"
-          onClick={() => musicEngine.togglePlayPause()}
-          aria-label={state.isPlaying ? 'Pause music' : 'Play music'}
+          onClick={handleTogglePlayOrPreview}
+          aria-label={isPreviewMode || state.isPlaying ? 'Pause music' : 'Play music'}
           className="folio-wood-btn inline-flex min-h-[42px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
         >
-          {state.isLoading ? (
+          {state.isLoading || state.previewLoading ? (
             <Loader2 className="h-[18px] w-[18px] animate-spin" strokeWidth={2.4} />
-          ) : state.isPlaying ? (
+          ) : isPreviewMode || state.isPlaying ? (
             <Pause className="h-[18px] w-[18px] fill-current" strokeWidth={2.4} />
           ) : (
             <Play className="h-[18px] w-[18px] fill-current" strokeWidth={2.4} />
           )}
-          <span>{state.isPlaying ? 'Pause' : 'Play'}</span>
+          <span>{isPreviewMode || state.isPlaying ? 'Pause' : 'Play'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleTogglePreviewHere}
+          aria-label={isPreviewMode ? 'Pause preview' : 'Preview 22s clip'}
+          aria-pressed={isPreviewMode}
+          data-active={isPreviewMode}
+          title={isPreviewMode ? 'Pause preview' : 'Preview 22s clip'}
+          className="folio-wood-btn inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-lg px-2.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer"
+        >
+          <Headphones className="h-[18px] w-[18px]" strokeWidth={2.4} />
         </button>
 
         {state.currentTrack && (() => {

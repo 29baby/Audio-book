@@ -40,16 +40,16 @@ interface RoomNode {
 // table (x:41..58, y:67..86); spans the brown small chair under the vinyl,
 // open floor, cream carpet, green chair, backrest, and mini wall bookshelf.
 const NODES: Record<NodeId, RoomNode> = {
-  brown_chair: { id: 'brown_chair', x: 20.1, y: 65.4, scale: 1.78, hop: true },
-  floor_far_left: { id: 'floor_far_left', x: 15.0, y: 85.5, scale: 2.32 },
-  carpet_back_left: { id: 'carpet_back_left', x: 33.5, y: 76.0, scale: 2.04 },
-  carpet_start: { id: 'carpet_start', x: 28.5, y: 94.0, scale: 2.52 },
-  rug_front_center: { id: 'rug_front_center', x: 49.0, y: 96.4, scale: 2.48 },
-  rug_front_right: { id: 'rug_front_right', x: 68.5, y: 93.8, scale: 2.38 },
-  teal_chaise: { id: 'teal_chaise', x: 65.8, y: 70.6, scale: 1.98, hop: true },
-  green_chair: { id: 'green_chair', x: 79.0, y: 74.4, scale: 1.66, hop: true },
-  sofa_back_step: { id: 'sofa_back_step', x: 75.4, y: 58.2, scale: 1.54, hop: true },
-  shelf_reach: { id: 'shelf_reach', x: 73.2, y: 50.0, scale: 1.42, hop: true },
+  brown_chair: { id: 'brown_chair', x: 20.1, y: 65.4, scale: 1.92, hop: true },
+  floor_far_left: { id: 'floor_far_left', x: 15.0, y: 85.5, scale: 2.14 },
+  carpet_back_left: { id: 'carpet_back_left', x: 33.5, y: 76.0, scale: 2.02 },
+  carpet_start: { id: 'carpet_start', x: 28.5, y: 94.0, scale: 2.24 },
+  rug_front_center: { id: 'rug_front_center', x: 49.0, y: 96.4, scale: 2.26 },
+  rug_front_right: { id: 'rug_front_right', x: 68.5, y: 93.8, scale: 2.22 },
+  teal_chaise: { id: 'teal_chaise', x: 65.8, y: 70.6, scale: 1.96, hop: true },
+  green_chair: { id: 'green_chair', x: 79.0, y: 74.4, scale: 1.88, hop: true },
+  sofa_back_step: { id: 'sofa_back_step', x: 75.4, y: 58.2, scale: 1.84, hop: true },
+  shelf_reach: { id: 'shelf_reach', x: 73.2, y: 50.0, scale: 1.80, hop: true },
 };
 
 const EDGES: Record<NodeId, NodeId[]> = {

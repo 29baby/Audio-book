@@ -1114,7 +1114,7 @@ class MusicPlayerEngine {
     return this.lockedVolumeDevice;
   }
 
-  private getFilteredTracks(genre: MusicFilter = this.genreFilter): MusicTrack[] {
+  public getFilteredTracks(genre: MusicFilter = this.genreFilter): MusicTrack[] {
     if (genre === 'All') return MUSIC_CATALOG;
     if (genre === 'Favorites') {
       const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
@@ -2434,6 +2434,7 @@ class MusicPlayerEngine {
   public resume(): void {
     if (!this.currentTrack) return;
     this.resumeAudioContext();
+    this.stopPreview(true);
     if (this.usingWebAudioOffline && this.activeOfflineBuffer) {
       this.startOfflineBufferPlayback(
         this.activeOfflineBuffer,
