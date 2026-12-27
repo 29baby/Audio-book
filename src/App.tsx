@@ -1442,7 +1442,10 @@ function AuthenticatedFolio({
           showMiniPlayer ? 'pb-44 md:pb-28' : 'pb-28 md:pb-14'
         }`}
       >
-        {activeView === 'library' && (
+        <div
+          className={activeView === 'library' ? 'contents' : 'hidden'}
+          aria-hidden={activeView !== 'library'}
+        >
           <LibraryView
             books={books}
             progressByBookId={state.progressByBookId}
@@ -1454,6 +1457,8 @@ function AuthenticatedFolio({
             activeCurrentTime={engine.currentTime}
             playbackRate={state.preferences.playbackRate}
             isPlaying={engine.isPlaying}
+            audioVolume={state.preferences.audioVolume}
+            sleepRemainingSec={engine.sleepRemainingSec}
             bookmarkCount={state.bookmarks.length}
             voiceConfig={companionVoiceConfig}
             dailyGoalMinutes={state.preferences.dailyGoalMinutes}
@@ -1477,7 +1482,7 @@ function AuthenticatedFolio({
             onOpenBookmarks={() => setActiveView('bookmarks')}
             onNotice={showToast}
           />
-        )}
+        </div>
 
         {activeView === 'player' && (
           <NowPlayingView

@@ -3,6 +3,8 @@ import {
   Bookmark as BookmarkIcon,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileText,
   HardDrive,
@@ -33,6 +35,7 @@ import {
   formatDuration,
   formatFileSize,
   formatTotalLabel,
+  todayIsoDate,
 } from '../utils/textAndTime';
 import { CoverArt } from './CoverArt';
 import { BookCompanionPanel } from './BookCompanionPanel';
@@ -64,6 +67,8 @@ interface LibraryViewProps {
   activeCurrentTime: number;
   playbackRate: number;
   isPlaying: boolean;
+  audioVolume?: number;
+  sleepRemainingSec?: number | null;
   bookmarkCount: number;
   voiceConfig?: CompanionVoiceConfig;
   dailyGoalMinutes: number;
@@ -116,6 +121,8 @@ export function LibraryView({
   activeCurrentTime,
   playbackRate,
   isPlaying,
+  audioVolume = 0.92,
+  sleepRemainingSec = null,
   bookmarkCount,
   voiceConfig,
   dailyGoalMinutes,
@@ -148,6 +155,8 @@ export function LibraryView({
   const [previewChapterIdx, setPreviewChapterIdx] = useState<number>(0);
   const [noteComposerOpen, setNoteComposerOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
+  const [noteSignal, setNoteSignal] = useState(0);
+  const [goalSignal, setGoalSignal] = useState(0);
   const [shelfCapacity, setShelfCapacity] = useState<number>(5);
   const [offlineSummary, setOfflineSummary] = useState<OfflineVoiceSummary | null>(null);
   const [deskBookDlProgress, setDeskBookDlProgress] = useState<{
@@ -160,7 +169,10 @@ export function LibraryView({
   const [deskBookDlError, setDeskBookDlError] = useState<string | null>(null);
   const deskBookAbortRef = useRef<AbortController | null>(null);
   const bookcaseRef = useRef<HTMLDivElement | null>(null);
+  const [shelfRowOffset, setShelfRowOffset] = useState(0);
+  const [shelfReturnCycle, setShelfReturnCycle] = useState(0);
   const deskRef = useRef<HTMLElement | null>(null);
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -245,11 +257,56 @@ export function LibraryView({
     for (let i = 0; i < filteredBooks.length; i += shelfCapacity) {
       rows.push(filteredBooks.slice(i, i + shelfCapacity));
     }
-    while (rows.length < 2) {
+    // Keep 3 book rows beneath the top decor bay = 4 vertical rows in the main shelf
+    while (rows.length < 3) {
       rows.push([]);
     }
     return rows;
   }, [filteredBooks, shelfCapacity]);
+
+  const hasShelfOverflow = layoutMode === 'shelf' && shelfRows.length > 3;
+  const maxShelfOffset = hasShelfOverflow ? shelfRows.length - 3 : 0;
+  const clampedShelfOffset = Math.min(shelfRowOffset, maxShelfOffset);
+  const isAtShelfBottom = hasShelfOverflow && clampedShelfOffset >= maxShelfOffset;
+
+  // Reset shelf slide position whenever filters, layout, or capacity change
+  useEffect(() => {
+    setShelfRowOffset(0);
+  }, [genreFilter, layoutMode, shelfCapacity]);
+
+  // Clamp offset if books are deleted while shifted
+  useEffect(() => {
+    if (shelfRowOffset > maxShelfOffset) {
+      setShelfRowOffset(maxShelfOffset);
+    }
+  }, [shelfRowOffset, maxShelfOffset]);
+
+  // Automatically glide back to the main 4 rows 10 seconds after reaching the bottom
+  useEffect(() => {
+    if (!isAtShelfBottom) return;
+    setShelfReturnCycle((c) => c + 1);
+    const timer = window.setTimeout(() => {
+      setShelfRowOffset(0);
+    }, 10_000);
+    return () => window.clearTimeout(timer);
+  }, [isAtShelfBottom]);
+
+  const handleShelfAction = () => {
+    if (!hasShelfOverflow) return;
+    if (isAtShelfBottom) {
+      setShelfRowOffset(0);
+      return;
+    }
+    setShelfRowOffset((prev) => Math.min(maxShelfOffset, prev + 1));
+  };
+
+  const shelfTrackTransform = !hasShelfOverflow || clampedShelfOffset === 0
+    ? 'translate3d(0, 0, 0)'
+    : isAtShelfBottom
+    ? `translate3d(0, calc(-1 * (${maxShelfOffset} * (var(--bay-h) + var(--lip-h)) - var(--bay-h) * 0.28)), 0)`
+    : `translate3d(0, calc(-1 * ${clampedShelfOffset} * (var(--bay-h) + var(--lip-h))), 0)`;
+
+  const totalShelfSteps = maxShelfOffset + 1;
 
   const deskProgress = deskBook ? progressByBookId[deskBook.id] : undefined;
   const deskPct = deskProgress ? Math.round(deskProgress.completionRatio * 100) : 0;
@@ -344,8 +401,41 @@ export function LibraryView({
     }
     setNoteDraft('');
     setNoteComposerOpen(false);
+    setNoteSignal((s) => s + 1);
     setDeskTab('notes');
   };
+
+  const handleOpenCompanionFromRoom = () => {
+    if (books.length === 0) {
+      onOpenImport('file');
+      return;
+    }
+    if (!selectedBookId && deskBook) {
+      setSelectedBookId(deskBook.id);
+    }
+    setDeskTab('companion');
+    requestAnimationFrame(() => {
+      deskRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleFocusNoteInputFromRoom = () => {
+    if (!deskBook) return;
+    setNoteComposerOpen(true);
+    requestAnimationFrame(() => {
+      noteInputRef.current?.focus();
+    });
+  };
+
+  const todayMinutes = Math.round((listeningLog[todayIsoDate()] ?? 0) / 60);
+  const activeBookObj = activeBookId
+    ? books.find((b) => b.id === activeBookId) ?? null
+    : null;
+  const liveChapterTitle =
+    activeBookObj?.chapters[activeChapterIndex]?.title ?? deskChapter?.title;
+  const sleepTimerMinutesLeft =
+    sleepRemainingSec != null ? Math.ceil(sleepRemainingSec / 60) : undefined;
+  const isGoalReachedToday = dailyGoalMinutes > 0 && todayMinutes >= dailyGoalMinutes;
 
   return (
     <div className="w-full pb-10">
@@ -356,13 +446,27 @@ export function LibraryView({
         books={books}
         progressByBookId={progressByBookId}
         activeBookId={activeBookId}
+        activeChapterIndex={activeChapterIndex}
+        activeChapterTitle={liveChapterTitle}
+        activeSentenceIndex={activeSentenceIndex}
+        activeCurrentTime={activeCurrentTime}
         isPlaying={isPlaying}
+        audioVolume={audioVolume}
+        sleepTimerMinutesLeft={sleepTimerMinutesLeft}
+        dailyMinutes={todayMinutes}
+        dailyGoalMinutes={dailyGoalMinutes}
+        isGoalReached={isGoalReachedToday}
         companionVisible={companionVisible}
+        noteActive={noteComposerOpen}
+        noteSignal={noteSignal}
+        goalSignal={goalSignal}
         onSelectBook={(book) => handleSelectBookForDesk(book, true)}
         onScrollToShelf={() => {
           bookcaseRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}
         onOpenImport={() => onOpenImport('file')}
+        onOpenCompanion={handleOpenCompanionFromRoom}
+        onFocusNoteInput={handleFocusNoteInputFromRoom}
       />
 
       {/* ====================================================================
@@ -462,9 +566,21 @@ export function LibraryView({
           <div className="folio-bookcase-stile-left" aria-hidden="true" />
 
           <div className="folio-bookcase-interior">
+            <div
+              className={hasShelfOverflow ? 'folio-main-shelf-viewport' : undefined}
+              onScroll={(e) => {
+                if (e.currentTarget.scrollTop !== 0) {
+                  e.currentTarget.scrollTop = 0;
+                }
+              }}
+            >
+            <div
+              className={hasShelfOverflow ? 'folio-main-shelf-track' : undefined}
+              style={hasShelfOverflow ? { transform: shelfTrackTransform } : undefined}
+            >
             {/* Flat wooden top shelf display with jars of flowers, stone Roman carvings, and centered Music strip */}
             <div className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]">
-              <div className="relative h-[215px] w-full overflow-hidden sm:h-[295px] md:h-[345px] lg:h-[390px] xl:h-[420px]">
+              <div className="relative h-[var(--bay-h)] w-full overflow-hidden">
                 <img
                   src={shelfTopArt}
                   alt="Warm wooden top shelf holding glass and stoneware jars of flowers beside carved stone Roman sculptures"
@@ -607,7 +723,7 @@ export function LibraryView({
                     key={`shelf-${rowIdx}`}
                     className="relative overflow-hidden bg-[#ab8356] dark:bg-[#2a1f16]"
                   >
-                    <div className="relative h-[215px] w-full overflow-hidden sm:h-[295px] md:h-[345px] lg:h-[390px] xl:h-[420px]">
+                    <div className="relative h-[var(--bay-h)] w-full overflow-hidden">
                       <img
                         src={shelfEmptyBayArt}
                         alt=""
@@ -895,10 +1011,84 @@ export function LibraryView({
                 </div>
               </div>
             )}
+            </div>
+            </div>
+
+            {/* Teaser row actuator button — slides the next row up smoothly (manual scrolling has no effect) */}
+            {hasShelfOverflow && !isAtShelfBottom && (
+              <div className="folio-main-shelf-teaser-fade pointer-events-none absolute inset-x-0 bottom-0 z-20 flex h-[68px] sm:h-[86px] items-end justify-center pb-2.5 sm:pb-3.5">
+                <button
+                  type="button"
+                  onClick={handleShelfAction}
+                  aria-label="Slide shelf to reveal the next row of books"
+                  className="folio-shelf-actuator-btn pointer-events-auto"
+                >
+                  <span className="folio-shelf-actuator-icon folio-shelf-actuator-icon--down" aria-hidden="true">
+                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={2.75} />
+                  </span>
+                  <span className="text-xs sm:text-[13px] font-semibold tracking-[0.02em]">
+                    Show next row
+                  </span>
+                  {totalShelfSteps <= 7 && (
+                    <span className="ml-0.5 flex items-center gap-1" aria-hidden="true">
+                      {Array.from({ length: totalShelfSteps }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-1.5 rounded-full transition-all duration-300 ${
+                            idx === clampedShelfOffset
+                              ? 'w-3.5 bg-[#fff2f4]'
+                              : 'w-1.5 bg-[#fff2f4]/35'
+                          }`}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
           <div className="folio-bookcase-stile-right" aria-hidden="true" />
         </div>
-        <div className="folio-bookcase-bottom" aria-hidden="true" />
+
+        {/* Integrated bottom oak plinth return bar when at the final row (keeps bottom books 100% uncovered) */}
+        {isAtShelfBottom ? (
+          <div className="folio-shelf-plinth-bar">
+            <button
+              type="button"
+              onClick={handleShelfAction}
+              aria-label="Return shelf to the main 4 rows"
+              className="folio-shelf-actuator-btn"
+            >
+              <span className="folio-shelf-actuator-icon folio-shelf-actuator-icon--up" aria-hidden="true">
+                <ChevronUp className="h-3.5 w-3.5" strokeWidth={2.75} />
+              </span>
+              <span className="text-xs sm:text-[13px] font-semibold tracking-[0.02em]">
+                Back to top
+              </span>
+              {totalShelfSteps <= 7 && (
+                <span className="ml-0.5 flex items-center gap-1" aria-hidden="true">
+                  {Array.from({ length: totalShelfSteps }).map((_, idx) => (
+                    <span
+                      key={idx}
+                      className={`h-1.5 rounded-full transition-all duration-300 ${
+                        idx === clampedShelfOffset
+                          ? 'w-3.5 bg-[#fff2f4]'
+                          : 'w-1.5 bg-[#fff2f4]/35'
+                      }`}
+                    />
+                  ))}
+                </span>
+              )}
+              <span
+                key={shelfReturnCycle}
+                aria-hidden="true"
+                className="folio-shelf-countdown-line pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
+              />
+            </button>
+          </div>
+        ) : (
+          <div className="folio-bookcase-bottom" aria-hidden="true" />
+        )}
       </section>
 
       <div className="mx-auto w-full max-w-6xl overflow-x-hidden px-3.5 pt-6 sm:px-8 sm:pt-8 space-y-6 sm:space-y-8">
@@ -1026,7 +1216,10 @@ export function LibraryView({
 
                   <button
                     type="button"
-                    onClick={() => setNoteComposerOpen((open) => !open)}
+                    onClick={() => {
+                      setNoteComposerOpen((open) => !open);
+                      setNoteSignal((s) => s + 1);
+                    }}
                     className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#c7c0b2] bg-[#f4f1ea] px-3.5 py-2 text-sm font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap"
                   >
                     <BookmarkIcon className="h-[18px] w-[18px]" strokeWidth={2.35} />
@@ -1080,6 +1273,7 @@ export function LibraryView({
                 {noteComposerOpen && (
                   <form onSubmit={handleSaveQuickNote} className="flex items-center gap-2.5 pt-1">
                     <input
+                      ref={noteInputRef}
                       type="text"
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
@@ -1198,7 +1392,14 @@ export function LibraryView({
                     voiceConfig={voiceConfig}
                     compact={true}
                     onPauseBook={onPauseBook}
-                    onSaveNote={deskIsActive ? onAddBookmark : undefined}
+                    onSaveNote={
+                      deskIsActive
+                        ? (input) => {
+                            onAddBookmark(input);
+                            setNoteSignal((s) => s + 1);
+                          }
+                        : undefined
+                    }
                     onNotice={onNotice}
                   />
                 )}
@@ -1491,7 +1692,10 @@ export function LibraryView({
                         </p>
                         <button
                           type="button"
-                          onClick={() => setNoteComposerOpen(true)}
+                          onClick={() => {
+                            setNoteComposerOpen(true);
+                            setNoteSignal((s) => s + 1);
+                          }}
                           className="text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
                         >
                           Write your first note
@@ -1585,6 +1789,7 @@ export function LibraryView({
         lastCelebratedWeeklyKey={lastCelebratedWeeklyKey}
         onUpdateGoals={onUpdateGoals}
         onNotice={onNotice}
+        onGoalCelebrated={() => setGoalSignal((s) => s + 1)}
       />
 
       {/* ====================================================================

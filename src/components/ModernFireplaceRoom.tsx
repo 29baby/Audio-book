@@ -29,11 +29,25 @@ interface ModernFireplaceRoomProps {
   books?: Audiobook[];
   progressByBookId?: Record<string, BookProgress>;
   activeBookId?: string | null;
+  activeChapterIndex?: number;
+  activeChapterTitle?: string;
+  activeSentenceIndex?: number;
+  activeCurrentTime?: number;
   isPlaying?: boolean;
+  audioVolume?: number;
+  sleepTimerMinutesLeft?: number;
+  dailyMinutes?: number;
+  dailyGoalMinutes?: number;
+  isGoalReached?: boolean;
   companionVisible?: boolean;
+  noteActive?: boolean;
+  noteSignal?: number;
+  goalSignal?: number;
   onSelectBook?: (book: Audiobook) => void;
   onScrollToShelf?: () => void;
   onOpenImport?: () => void;
+  onOpenCompanion?: () => void;
+  onFocusNoteInput?: () => void;
 }
 
 /**
@@ -99,11 +113,25 @@ export function ModernFireplaceRoom({
   books = [],
   progressByBookId = {},
   activeBookId = null,
+  activeChapterIndex = 0,
+  activeChapterTitle,
+  activeSentenceIndex,
+  activeCurrentTime,
   isPlaying = false,
+  audioVolume = 0.92,
+  sleepTimerMinutesLeft,
+  dailyMinutes = 0,
+  dailyGoalMinutes = 30,
+  isGoalReached = false,
   companionVisible = false,
+  noteActive = false,
+  noteSignal = 0,
+  goalSignal = 0,
   onSelectBook,
   onScrollToShelf,
   onOpenImport,
+  onOpenCompanion,
+  onFocusNoteInput,
 }: ModernFireplaceRoomProps) {
   const [hoveredBook, setHoveredBook] = useState<{
     title: string;
@@ -1093,9 +1121,24 @@ export function ModernFireplaceRoom({
                 : null
             }
             activeBookId={activeBookId}
+            availableBooks={orderedBooks}
+            activeChapterIndex={activeChapterIndex}
+            activeChapterTitle={activeChapterTitle}
+            activeSentenceIndex={activeSentenceIndex}
+            activeCurrentTime={activeCurrentTime}
+            audioVolume={audioVolume}
+            sleepTimerMinutesLeft={sleepTimerMinutesLeft}
+            dailyMinutes={dailyMinutes}
+            dailyGoalMinutes={dailyGoalMinutes}
+            isGoalReached={isGoalReached}
             shelfScrollRef={shelfScrollRef}
             onHighlightBook={setSissyHighlightedBookId}
             onTakeBook={setSissyTakenBookId}
+            onOpenCompanion={onOpenCompanion}
+            onFocusNoteInput={onFocusNoteInput}
+            noteActive={noteActive}
+            noteSignal={noteSignal}
+            goalSignal={goalSignal}
             visible={companionVisible}
           />
         )}

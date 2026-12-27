@@ -28,6 +28,7 @@ interface ListeningRhythmCardProps {
     lastCelebratedWeeklyKey?: string;
   }) => void;
   onNotice?: (message: string) => void;
+  onGoalCelebrated?: () => void;
 }
 
 const DAILY_PRESETS = [15, 20, 30, 45, 60, 90, 120];
@@ -72,6 +73,7 @@ export function ListeningRhythmCard({
   lastCelebratedWeeklyKey,
   onUpdateGoals,
   onNotice,
+  onGoalCelebrated,
 }: ListeningRhythmCardProps) {
   const safeDailyGoal = Math.max(5, Math.min(480, Math.round(dailyGoalMinutes || DEFAULT_DAILY_GOAL)));
   const safeWeeklyDays = Math.max(1, Math.min(7, Math.round(weeklyGoalDays || DEFAULT_WEEKLY_DAYS)));
@@ -178,6 +180,7 @@ export function ListeningRhythmCard({
   const triggerCelebration = (title: string, subtitle: string) => {
     setCelebrationBanner({ title, subtitle });
     setShowConfetti(true);
+    onGoalCelebrated?.();
     if (confettiTimerRef.current !== null) {
       window.clearTimeout(confettiTimerRef.current);
     }
