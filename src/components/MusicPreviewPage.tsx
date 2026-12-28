@@ -25,6 +25,12 @@ import {
   formatBytes,
   shareOfflineTrackToFiles,
 } from '../services/musicOfflineStore';
+import {
+  ensureTrackCover,
+  getCachedTrackCoverUrl,
+  subscribeTrackCovers,
+} from '../services/musicCoverStore';
+import { SongCoverThumb } from './SongCoverThumb';
 
 type PreviewTab = 'All' | 'Favorites' | 'Offline' | MusicGenre;
 
@@ -62,10 +68,24 @@ export function MusicPreviewPage({
   const [batchRunning, setBatchRunning] = useState(false);
   const [sharingTrackId, setSharingTrackId] = useState<string | null>(null);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const [coverVersion, setCoverVersion] = useState(0);
 
   useEffect(() => {
     return musicEngine.subscribe(setState);
   }, []);
+
+  useEffect(() => {
+    return subscribeTrackCovers(() => setCoverVersion((v) => v + 1));
+  }, []);
+
+  useEffect(() => {
+    void ensureTrackCover(selectedTrack.id);
+  }, [selectedTrack.id]);
+
+  const selectedCoverUrl = useMemo(() => {
+    void coverVersion;
+    return getCachedTrackCoverUrl(selectedTrack.id) ?? selectedTrack.artworkUrl ?? null;
+  }, [coverVersion, selectedTrack.artworkUrl, selectedTrack.id]);
 
   useEffect(() => {
     if (initialTrack) {
@@ -256,23 +276,30 @@ export function MusicPreviewPage({
       {/* Featured Low-Data Teaser Deck */}
       <div className="rounded-2xl border border-[#cfc9bb] bg-[#f4f0e7] p-5 sm:p-6 dark:border-[#2c322e] dark:bg-[#151a17] space-y-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="text-xs sm:text-sm font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
-              {selectedTrack.genre}
-              {isSelectedDownloaded
-                ? ` · Saved offline (${selectedSize ? formatBytes(selectedSize) : 'local'}) · 0 data`
-                : isSelectedPreviewActive && state.previewBytes > 0
-                ? ` · Low-data teaser (${formatBytes(state.previewBytes)}${
-                    savingsPct ? ` · ${savingsPct}% less data` : ''
-                  })`
-                : ' · ~22s low-data teaser (~130 KB)'}
-            </p>
-            <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#121614] dark:text-[#f2efe9] leading-tight">
-              {selectedTrack.title}
-            </h3>
-            <p className="text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5]">
-              {selectedTrack.artist}
-            </p>
+          <div className="flex min-w-0 flex-1 items-start gap-4">
+            <SongCoverThumb
+              track={selectedTrack}
+              resolvedCoverUrl={selectedCoverUrl}
+              className="h-20 w-20 sm:h-24 sm:w-24 rounded-xl shadow-[0_8px_20px_rgba(18,22,20,0.16)] ring-1 ring-black/10 dark:ring-white/10"
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-xs sm:text-sm font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
+                {selectedTrack.genre}
+                {isSelectedDownloaded
+                  ? ` · Saved offline (${selectedSize ? formatBytes(selectedSize) : 'local'}) · 0 data`
+                  : isSelectedPreviewActive && state.previewBytes > 0
+                  ? ` · Low-data teaser (${formatBytes(state.previewBytes)}${
+                      savingsPct ? ` · ${savingsPct}% less data` : ''
+                    })`
+                  : ' · ~22s low-data teaser (~130 KB)'}
+              </p>
+              <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#121614] dark:text-[#f2efe9] leading-tight">
+                {selectedTrack.title}
+              </h3>
+              <p className="text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5]">
+                {selectedTrack.artist}
+              </p>
+            </div>
           </div>
 
           <button
@@ -574,13 +601,16 @@ export function MusicPreviewPage({
                   onClick={() => handleSelectAndPreview(track)}
                   className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
                 >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#ebe6da] text-[#1a3b2b] dark:bg-[#232b26] dark:text-[#b8cfc0]">
-                    {isPreviewLoad ? (
-                      <Loader2 className="h-[18px] w-[18px] animate-spin" />
-                    ) : isPreviewPlay ? (
-                      <Pause className="h-[18px] w-[18px] fill-current" />
-                    ) : (
-                      <Headphones className="h-[18px] w-[18px]" strokeWidth={2.3} />
+                  <span className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl ring-1 ring-black/10 dark:ring-white/10">
+                    <SongCoverThumb track={track} className="h-10 w-10 rounded-xl" />
+                    {(isPreviewLoad || isPreviewPlay) && (
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/50 text-white">
+                        {isPreviewLoad ? (
+                          <Loader2 className="h-[18px] w-[18px] animate-spin" />
+                        ) : (
+                          <Pause className="h-[18px] w-[18px] fill-current" />
+                        )}
+                      </span>
                     )}
                   </span>
                   <div className="min-w-0 flex-1">

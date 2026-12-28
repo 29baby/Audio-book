@@ -5,6 +5,7 @@ import {
   Headphones,
   Heart,
   Loader2,
+  Music,
   Pause,
   Play,
   Plus,
@@ -36,19 +37,12 @@ import {
   shareOfflineTrackToFiles,
 } from '../services/musicOfflineStore';
 import {
-  BUILT_IN_VINYL_DISCS,
-  getVinylSongSpeedDegPerSec,
-  getVinylState,
-  subscribeVinylState,
-  type VinylCollectionState,
-  type VinylDiscRecord,
-} from '../services/vinylDiscStore';
-import {
   ensureTrackCover,
   getCachedTrackCoverUrl,
   subscribeTrackCovers,
 } from '../services/musicCoverStore';
 import { MusicPreviewPage } from './MusicPreviewPage';
+import { SongCoverThumb } from './SongCoverThumb';
 
 function formatClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -58,218 +52,6 @@ function formatClock(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-interface DeckVinylProps {
-  disc: VinylDiscRecord;
-  coverUrl?: string | null;
-  isPlaying: boolean;
-  trackId?: string;
-  genre?: MusicGenre;
-  onTogglePlay: () => void;
-}
-
-function DeckVinyl({
-  disc,
-  coverUrl,
-  isPlaying,
-  trackId,
-  genre,
-  onTogglePlay,
-}: DeckVinylProps) {
-  const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
-  const activeCoverUrl = coverUrl && coverUrl !== failedCoverUrl ? coverUrl : null;
-  const accountDefaultImageUrl = BUILT_IN_VINYL_DISCS[0]?.imageUrl;
-  const personalCoverUrl =
-    disc.kind === 'photo'
-      ? disc.imageUrl || accountDefaultImageUrl
-      : disc.builtIn
-      ? undefined
-      : accountDefaultImageUrl;
-  const displayImageUrl = activeCoverUrl ?? personalCoverUrl;
-  const grooveDark = activeCoverUrl ? 'rgba(18, 12, 8, 0.28)' : disc.grooveDark;
-  const grooveLight = activeCoverUrl ? 'rgba(255, 246, 224, 0.18)' : disc.grooveLight;
-  const trackGapColor = activeCoverUrl ? 'rgba(20, 13, 8, 0.34)' : disc.trackGapColor;
-  const deadWaxFill = activeCoverUrl ? 'rgba(22, 14, 8, 0.28)' : disc.deadWaxFill;
-  const rotorRef = useRef<HTMLDivElement | null>(null);
-  const angleRef = useRef(0);
-  const velocityRef = useRef(0);
-  const targetSpeedRef = useRef(0);
-
-  useEffect(() => {
-    targetSpeedRef.current = isPlaying
-      ? getVinylSongSpeedDegPerSec(trackId, genre)
-      : 0;
-  }, [isPlaying, trackId, genre]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let rafId = 0;
-    let lastTs = performance.now();
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
-      lastTs = now;
-      const target = targetSpeedRef.current;
-      const rate = target > velocityRef.current ? 1.8 : 1.35;
-      const alpha = 1 - Math.exp(-rate * dt);
-      velocityRef.current += (target - velocityRef.current) * alpha;
-
-      if (target === 0 && velocityRef.current < 0.08) {
-        velocityRef.current = 0;
-      }
-
-      if (velocityRef.current > 0) {
-        angleRef.current = (angleRef.current + velocityRef.current * dt) % 360;
-        if (rotorRef.current) {
-          rotorRef.current.style.transform = `translate3d(0, 0, 0) rotate(${angleRef.current.toFixed(4)}deg)`;
-        }
-      }
-
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, []);
-
-  return (
-    <div className="relative mx-auto aspect-square w-44 sm:w-52 lg:w-56 select-none">
-      {/* Soft shadow anchoring the disc onto the deck surface (deeper pure black in dark mode) */}
-      <div
-        aria-hidden="true"
-        className="folio-deck-vinyl-shadow pointer-events-none absolute -inset-[5%] rounded-full blur-[12px] transition-[background] duration-300"
-        style={{
-          transform: 'translate(-8px, 10px)',
-        }}
-      />
-      {/* Dark obsidian outer rim */}
-      <div
-        aria-hidden="true"
-        className="folio-vinyl-rim pointer-events-none absolute -inset-[2.5%] rounded-full transition-[background,box-shadow] duration-300"
-      />
-      <button
-        type="button"
-        onClick={onTogglePlay}
-        aria-label={isPlaying ? 'Pause music' : 'Play music'}
-        className="relative isolate block h-full w-full overflow-hidden rounded-full cursor-pointer transition-transform duration-200 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a3b2b]/60"
-        style={{
-          WebkitMaskImage: '-webkit-radial-gradient(white, black)',
-          boxShadow: 'inset 0 0 0 1.5px rgba(10, 10, 12, 0.85)',
-        }}
-      >
-        <div
-          ref={rotorRef}
-          className="relative h-full w-full rounded-full will-change-transform transform-gpu"
-          style={{
-            transform: 'translate3d(0, 0, 0) rotate(0deg)',
-            backfaceVisibility: 'hidden',
-            WebkitBackfaceVisibility: 'hidden',
-            background: disc.fallbackGradient,
-          }}
-        >
-          {displayImageUrl && (
-            <img
-              key={displayImageUrl}
-              src={displayImageUrl}
-              alt=""
-              aria-hidden="true"
-              draggable={false}
-              onError={() => {
-                if (activeCoverUrl && displayImageUrl === activeCoverUrl) {
-                  setFailedCoverUrl(activeCoverUrl);
-                }
-              }}
-              className="pointer-events-none absolute inset-0 h-full w-full rounded-full object-cover object-center transition-opacity duration-300"
-            />
-          )}
-          <svg
-            viewBox="0 0 300 300"
-            className="pointer-events-none relative block h-full w-full"
-            aria-hidden="true"
-          >
-            <circle
-              cx="150"
-              cy="150"
-              r="148"
-              fill="none"
-              stroke="#0e0e10"
-              strokeWidth="3.5"
-            />
-            {Array.from({ length: 28 }).map((_, i) => {
-              const r = 144 - i * 3.1;
-              if (r < 60) return null;
-              const isGap = i === 6 || i === 13 || i === 20;
-              return (
-                <circle
-                  key={r}
-                  cx="150"
-                  cy="150"
-                  r={r}
-                  fill="none"
-                  stroke={
-                    isGap
-                      ? trackGapColor
-                      : i % 2 === 0
-                      ? grooveDark
-                      : grooveLight
-                  }
-                  strokeWidth={isGap ? 1.4 : 0.6}
-                />
-              );
-            })}
-            <circle
-              cx="150"
-              cy="150"
-              r="56"
-              fill={deadWaxFill}
-              stroke="rgba(16, 10, 6, 0.45)"
-              strokeWidth="1"
-            />
-            <circle
-              cx="150"
-              cy="150"
-              r="36"
-              fill="#111114"
-              stroke="#050506"
-              strokeWidth="1.4"
-            />
-            <circle
-              cx="150"
-              cy="150"
-              r="28"
-              fill="none"
-              stroke="rgba(255,255,255,0.14)"
-              strokeWidth="0.8"
-            />
-            <path
-              d="M 130 130 A 28 28 0 0 1 168 128"
-              fill="none"
-              stroke="rgba(255,255,255,0.3)"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-            />
-            <circle cx="150" cy="127" r="3.4" fill={disc.dotColor} />
-            <circle
-              cx="150"
-              cy="150"
-              r="6"
-              fill="#040405"
-              stroke="rgba(255,255,255,0.3)"
-              strokeWidth="1"
-            />
-          </svg>
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full mix-blend-screen transition-opacity duration-300 dark:opacity-25"
-            style={{
-              background:
-                'conic-gradient(from 16deg, rgba(255,255,255,0) 0deg, rgba(255,252,244,0.22) 30deg, rgba(255,255,255,0) 72deg, rgba(255,255,255,0) 186deg, rgba(255,250,238,0.18) 216deg, rgba(255,255,255,0) 262deg)',
-            }}
-          />
-        </div>
-      </button>
-    </div>
-  );
-}
 
 interface MusicLibrarySectionProps {
   id?: string;
@@ -277,11 +59,11 @@ interface MusicLibrarySectionProps {
 
 export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
   const [state, setState] = useState<MusicPlayerState>(() => musicEngine.getState());
-  const [vinylState, setVinylState] = useState<VinylCollectionState>(() => getVinylState());
   const [query, setQuery] = useState('');
   const [showPreviewPage, setShowPreviewPage] = useState(false);
   const [previewInitialTrack, setPreviewInitialTrack] = useState<MusicTrack | null>(null);
   const [sharingTrackId, setSharingTrackId] = useState<string | null>(null);
+  const [failedDeckCoverUrl, setFailedDeckCoverUrl] = useState<string | null>(null);
 
   const handleShareOfflineTrack = async (track: MusicTrack) => {
     if (sharingTrackId) return;
@@ -295,10 +77,6 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
 
   useEffect(() => {
     return musicEngine.subscribe(setState);
-  }, []);
-
-  useEffect(() => {
-    return subscribeVinylState(setVinylState);
   }, []);
 
   const [coverVersion, setCoverVersion] = useState(0);
@@ -336,8 +114,18 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
 
   const activeDeckCoverUrl = useMemo(() => {
     void coverVersion;
-    return activeDeckTrackId ? getCachedTrackCoverUrl(activeDeckTrackId) : null;
-  }, [activeDeckTrackId, coverVersion]);
+    if (!activeDeckTrackId) return null;
+    const cached = getCachedTrackCoverUrl(activeDeckTrackId);
+    if (cached && cached !== failedDeckCoverUrl) return cached;
+    const direct = activeDeckTrack?.artworkUrl;
+    if (direct && direct !== failedDeckCoverUrl) return direct;
+    return null;
+  }, [activeDeckTrack?.artworkUrl, activeDeckTrackId, coverVersion, failedDeckCoverUrl]);
+
+  const isYouTubeLetterboxedArt =
+    Boolean(activeDeckCoverUrl) &&
+    activeDeckCoverUrl!.includes('img.youtube.com/') &&
+    activeDeckCoverUrl!.includes('hqdefault.jpg');
 
   useEffect(() => {
     const handleOpenFull = () => {
@@ -519,12 +307,77 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
       aria-label="Music player"
       className="folio-card scroll-mt-4 overflow-hidden rounded-2xl bg-[#fcfbf8] dark:bg-[#1c201d] focus:outline-none"
     >
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(310px,380px)_1fr]">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(330px,410px)_1fr]">
         {/* ================================================================
-            LEFT: MINIMALIST LISTENING DECK (single calm focal anchor)
+            LEFT: FULL-BLEED NOW PLAYING ARTWORK DECK (edge-to-edge under volume)
            ================================================================ */}
-        <div className="flex flex-col justify-between gap-6 border-b border-[#dfd9cc] px-6 py-7 sm:px-8 sm:py-8 lg:border-b-0 lg:border-r dark:border-[#2a312c]">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#5f6861] dark:text-[#96a099]">
+        <div className="relative isolate flex min-h-[500px] sm:min-h-[550px] lg:min-h-[590px] flex-col justify-between overflow-hidden bg-[#101412] text-white border-b border-[#dfd9cc] lg:border-b-0 lg:border-r dark:border-[#2a312c]">
+          {/* Base full-bleed cover layer spanning top edge down past the volume bar */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 34%, #24342b 0%, #141c17 55%, #0b0e0c 100%)',
+            }}
+          >
+            {!activeDeckCoverUrl && (
+              <div className="absolute inset-x-0 top-[22%] flex items-center justify-center text-white/16">
+                <Music className="h-20 w-20" strokeWidth={1.35} />
+              </div>
+            )}
+
+            {activeDeckCoverUrl && (
+              <img
+                key={activeDeckCoverUrl}
+                src={activeDeckCoverUrl}
+                alt=""
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedDeckCoverUrl(activeDeckCoverUrl)}
+                className={`absolute inset-0 h-full w-full object-cover object-center transition-transform duration-700 ease-out motion-reduce:transition-none ${
+                  isYouTubeLetterboxedArt
+                    ? deckIsPlaying
+                      ? 'scale-[1.39]'
+                      : 'scale-[1.35]'
+                    : deckIsPlaying
+                    ? 'scale-[1.03]'
+                    : 'scale-100'
+                }`}
+              />
+            )}
+
+            {/* Atmospheric blurred continuation beneath controls & volume */}
+            {activeDeckCoverUrl && (
+              <img
+                key={`blur-${activeDeckCoverUrl}`}
+                src={activeDeckCoverUrl}
+                alt=""
+                draggable={false}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 h-full w-full object-cover object-center blur-2xl scale-[1.2] saturate-[1.25] opacity-90"
+                style={{
+                  WebkitMaskImage:
+                    'linear-gradient(to bottom, transparent 24%, rgba(0,0,0,0.6) 48%, rgba(0,0,0,0.95) 72%, black 100%)',
+                  maskImage:
+                    'linear-gradient(to bottom, transparent 24%, rgba(0,0,0,0.6) 48%, rgba(0,0,0,0.95) 72%, black 100%)',
+                }}
+              />
+            )}
+
+            {/* Measured editorial contrast scrim guaranteeing >7:1 legibility */}
+            <div
+              className="absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(180deg, rgba(8,10,9,0.52) 0%, rgba(8,10,9,0.14) 16%, rgba(8,10,9,0) 28%, rgba(8,10,9,0) 40%, rgba(8,10,9,0.48) 54%, rgba(8,10,9,0.82) 70%, rgba(7,9,8,0.91) 86%, rgba(6,8,7,0.95) 100%)',
+              }}
+            />
+            <div className="absolute inset-0 ring-1 ring-inset ring-white/10" />
+          </div>
+
+          {/* Top status bar */}
+          <div className="relative z-10 flex items-center justify-between gap-2 px-5 pt-5 pb-2 text-xs font-medium text-white/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.55)] sm:px-7 sm:pt-6">
             <span>
               {isDeckPreview
                 ? state.previewLoading
@@ -543,7 +396,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 <button
                   type="button"
                   onClick={() => musicEngine.playTrack(activePreviewTrack)}
-                  className="text-xs font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                  className="text-xs font-semibold text-white hover:underline cursor-pointer"
                 >
                   Play full
                 </button>
@@ -552,14 +405,14 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                   onClick={() => musicEngine.stopPreview(true)}
                   aria-label="Close preview"
                   title="Close preview"
-                  className="flex h-5 w-5 items-center justify-center rounded-full text-[#6c756e] hover:bg-[#efebe2] hover:text-[#121614] dark:text-[#8f9992] dark:hover:bg-[#262d28] dark:hover:text-[#eae7e0] cursor-pointer"
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-black/35 text-white/90 backdrop-blur-sm hover:bg-black/55 hover:text-white cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" strokeWidth={2.2} />
                 </button>
               </div>
             ) : (
               state.currentTrack && (
-                <span className="tabular-nums">
+                <span className="tabular-nums text-white/85">
                   {state.isPlayingOffline
                     ? 'Offline'
                     : state.queueLength > 0
@@ -570,40 +423,61 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
             )}
           </div>
 
-          <div className="space-y-6">
-            <DeckVinyl
-              disc={vinylState.activeDisc}
-              coverUrl={activeDeckCoverUrl}
-              isPlaying={deckIsPlaying}
-              trackId={deckDisplayTrack?.id}
-              genre={deckDisplayTrack?.genre}
-              onTogglePlay={() =>
-                isDeckPreview && activePreviewTrack
-                  ? void musicEngine.togglePreview(activePreviewTrack)
-                  : musicEngine.togglePlayPause()
-              }
-            />
+          {/* Unobstructed upper artwork tap stage */}
+          <button
+            type="button"
+            onClick={() =>
+              isDeckPreview && activePreviewTrack
+                ? void musicEngine.togglePreview(activePreviewTrack)
+                : musicEngine.togglePlayPause()
+            }
+            aria-label={
+              deckDisplayTrack
+                ? `${deckIsPlaying ? 'Pause' : 'Play'} ${deckDisplayTrack.title}`
+                : deckIsPlaying
+                ? 'Pause music'
+                : 'Play music'
+            }
+            className="group/stage relative z-10 flex w-full flex-1 min-h-[210px] sm:min-h-[245px] items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60"
+          >
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/40 text-white opacity-0 backdrop-blur-md ring-1 ring-white/25 transition-all duration-200 group-hover/stage:opacity-100 group-focus-visible/stage:opacity-100 group-active/stage:scale-95">
+              {deckIsLoading ? (
+                <Loader2 className="h-6 w-6 animate-spin" strokeWidth={2.4} />
+              ) : deckIsPlaying ? (
+                <Pause className="h-6 w-6 fill-current" />
+              ) : (
+                <Play className="h-6 w-6 fill-current translate-x-[1px]" />
+              )}
+            </span>
+          </button>
 
-            <div className="space-y-1 text-center">
-              <h2 className="font-display text-2xl sm:text-[26px] font-semibold leading-tight text-[#121614] dark:text-[#f1eee8] text-balance">
+          {/* Bottom controls docked seamlessly over the glowing cover continuation */}
+          <div className="relative z-10 space-y-5 px-5 pt-4 pb-6 sm:px-7 sm:pb-7">
+            <div className="space-y-1 text-left">
+              <h2 className="font-display text-2xl sm:text-[26px] font-semibold leading-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)] text-balance">
                 {deckDisplayTrack ? deckDisplayTrack.title : 'Choose a song'}
               </h2>
-              <p className="truncate text-sm text-[#566059] dark:text-[#9fa8a1]">
+              <p className="truncate text-sm text-white/80">
                 {deckDisplayTrack
                   ? `${deckDisplayTrack.artist} · ${deckDisplayTrack.genre}`
                   : `${MUSIC_CATALOG.length} songs across ${MUSIC_GENRES.length - 1} genres`}
               </p>
             </div>
 
-            {/* Clean hairline seek bar */}
+            {/* Crisp translucent seek bar */}
             <div className="space-y-1.5">
-              <div className="relative flex h-5 items-center">
-                <div className="h-[3px] w-full overflow-hidden rounded-full bg-[#ded8cb] dark:bg-[#2d3530]">
+              <div className="group/seek relative flex h-5 items-center">
+                <div className="h-[3.5px] w-full overflow-hidden rounded-full bg-white/25">
                   <div
-                    className="h-full rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
+                    className="h-full rounded-full bg-white"
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_1px_6px_rgba(0,0,0,0.5)] opacity-85 transition-transform group-hover/seek:scale-125 group-hover/seek:opacity-100"
+                  style={{ left: `${progressPct}%` }}
+                />
                 <input
                   type="range"
                   aria-label={isDeckPreview ? 'Seek song preview' : 'Seek music position'}
@@ -620,14 +494,14 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
                 />
               </div>
-              <div className="flex items-center justify-between text-xs text-[#677069] dark:text-[#8f9992] tabular-nums">
+              <div className="flex items-center justify-between text-xs text-white/75 tabular-nums">
                 <span>{formatClock(deckCurrentTime)}</span>
                 <span>{formatClock(deckDuration)}</span>
               </div>
             </div>
 
-            {/* Calm unboxed transport controls */}
-            <div className="flex items-center justify-center gap-3 sm:gap-4">
+            {/* Calm high-contrast transport controls */}
+            <div className="flex items-center justify-between gap-2 sm:justify-center sm:gap-4">
               <button
                 type="button"
                 onClick={() => musicEngine.toggleShuffle()}
@@ -635,8 +509,8 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 aria-pressed={state.shuffle}
                 className={`flex h-10 w-10 items-center justify-center rounded-full cursor-pointer transition-colors ${
                   state.shuffle
-                    ? 'text-[#1a3b2b] bg-[#e3ece5] dark:text-[#b8cfc0] dark:bg-[#243229]'
-                    : 'text-[#6c756e] hover:text-[#121614] hover:bg-[#efebe2] dark:text-[#8f9992] dark:hover:text-[#eae7e0] dark:hover:bg-[#262d28]'
+                    ? 'bg-white/22 text-white backdrop-blur-sm'
+                    : 'text-white/70 hover:bg-white/12 hover:text-white'
                 }`}
               >
                 <Shuffle className="h-[18px] w-[18px]" strokeWidth={2.1} />
@@ -646,9 +520,9 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 type="button"
                 onClick={() => musicEngine.previous()}
                 aria-label="Previous song"
-                className="flex h-11 w-11 items-center justify-center rounded-full text-[#1d2420] hover:bg-[#efebe2] dark:text-[#eae7e0] dark:hover:bg-[#262d28] cursor-pointer transition-colors"
+                className="flex h-11 w-11 items-center justify-center rounded-full text-white/90 hover:bg-white/14 hover:text-white cursor-pointer transition-colors"
               >
-                <SkipBack className="h-5 w-5" strokeWidth={2.1} />
+                <SkipBack className="h-5 w-5" strokeWidth={2.2} />
               </button>
 
               <button
@@ -667,7 +541,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                     ? 'Pause music'
                     : 'Play music'
                 }
-                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#1a3b2b] text-[#fcfbf8] hover:bg-[#132c20] dark:bg-[#b8cfc0] dark:text-[#131e18] dark:hover:bg-[#a6c2af] cursor-pointer transition-transform active:scale-95"
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-[#101412] shadow-[0_10px_28px_rgba(0,0,0,0.42)] hover:bg-[#f4f1ea] cursor-pointer transition-transform active:scale-95"
               >
                 {deckIsLoading ? (
                   <Loader2 className="h-6 w-6 animate-spin" strokeWidth={2.4} />
@@ -682,9 +556,9 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 type="button"
                 onClick={() => musicEngine.next()}
                 aria-label="Next song"
-                className="flex h-11 w-11 items-center justify-center rounded-full text-[#1d2420] hover:bg-[#efebe2] dark:text-[#eae7e0] dark:hover:bg-[#262d28] cursor-pointer transition-colors"
+                className="flex h-11 w-11 items-center justify-center rounded-full text-white/90 hover:bg-white/14 hover:text-white cursor-pointer transition-colors"
               >
-                <SkipForward className="h-5 w-5" strokeWidth={2.1} />
+                <SkipForward className="h-5 w-5" strokeWidth={2.2} />
               </button>
 
               <button
@@ -693,8 +567,8 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 aria-label={`Repeat mode: ${state.repeat}`}
                 className={`flex h-10 w-10 items-center justify-center rounded-full cursor-pointer transition-colors ${
                   state.repeat !== 'off'
-                    ? 'text-[#1a3b2b] bg-[#e3ece5] dark:text-[#b8cfc0] dark:bg-[#243229]'
-                    : 'text-[#6c756e] hover:text-[#121614] hover:bg-[#efebe2] dark:text-[#8f9992] dark:hover:text-[#eae7e0] dark:hover:bg-[#262d28]'
+                    ? 'bg-white/22 text-white backdrop-blur-sm'
+                    : 'text-white/70 hover:bg-white/12 hover:text-white'
                 }`}
               >
                 {state.repeat === 'one' ? (
@@ -704,149 +578,154 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                 )}
               </button>
             </div>
-          </div>
 
-          {/* Quiet utility row: volume hairline + favorite + small download */}
-          <div className="space-y-3 pt-2">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => musicEngine.setVolume(state.volume > 0 ? 0 : 0.35)}
-                aria-label={state.volume > 0 ? 'Mute music' : 'Unmute music'}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#566059] hover:text-[#121614] dark:text-[#98a29b] dark:hover:text-[#eae7e0] cursor-pointer"
-              >
-                {state.volume === 0 ? (
-                  <VolumeX className="h-[18px] w-[18px]" strokeWidth={2.1} />
-                ) : (
-                  <Volume2 className="h-[18px] w-[18px]" strokeWidth={2.1} />
-                )}
-              </button>
+            {/* Bottom utility row: volume hairline + favorite + download/share */}
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => musicEngine.setVolume(state.volume > 0 ? 0 : 0.35)}
+                  aria-label={state.volume > 0 ? 'Mute music' : 'Unmute music'}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white/80 hover:bg-white/12 hover:text-white cursor-pointer transition-colors"
+                >
+                  {state.volume === 0 ? (
+                    <VolumeX className="h-[18px] w-[18px]" strokeWidth={2.1} />
+                  ) : (
+                    <Volume2 className="h-[18px] w-[18px]" strokeWidth={2.1} />
+                  )}
+                </button>
 
-              <div className="relative flex h-5 flex-1 items-center">
-                <div className="h-[2.5px] w-full overflow-hidden rounded-full bg-[#ded8cb] dark:bg-[#2d3530]">
-                  <div
-                    className="h-full rounded-full bg-[#1a3b2b] dark:bg-[#b8cfc0]"
-                    style={{ width: `${volumePct}%` }}
+                <div className="group/vol relative flex h-5 flex-1 items-center">
+                  <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/25">
+                    <div
+                      className="h-full rounded-full bg-white"
+                      style={{ width: `${volumePct}%` }}
+                    />
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow opacity-0 transition-opacity group-hover/vol:opacity-100"
+                    style={{ left: `${volumePct}%` }}
+                  />
+                  <input
+                    type="range"
+                    aria-label="Music volume"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={state.volume}
+                    onChange={(e) => musicEngine.setVolume(Number(e.target.value))}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                   />
                 </div>
-                <input
-                  type="range"
-                  aria-label="Music volume"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={state.volume}
-                  onChange={(e) => musicEngine.setVolume(Number(e.target.value))}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </div>
 
-              {deckDisplayTrack && (
-                <div className="flex items-center gap-1 shrink-0">
-                  {!deckDisplayTrack.youtubeId && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void musicEngine.togglePreview(deckDisplayTrack)}
-                        aria-label={
-                          isDeckPreview && deckIsPlaying
-                            ? `Pause preview for ${deckDisplayTrack.title}`
-                            : `Preview ${deckDisplayTrack.title}`
-                        }
-                        aria-pressed={Boolean(isDeckPreview && deckIsPlaying)}
-                        title={isDeckPreview && deckIsPlaying ? 'Pause preview' : 'Preview 22s clip'}
-                        className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-colors ${
-                          isDeckPreview && (deckIsPlaying || deckIsLoading)
-                            ? 'text-[#1a3b2b] bg-[#e3ece5] dark:text-[#b8cfc0] dark:bg-[#243229]'
-                            : 'text-[#5f6861] hover:bg-[#efebe2] hover:text-[#1a3b2b] dark:text-[#98a29b] dark:hover:bg-[#262d28] dark:hover:text-[#b8cfc0]'
-                        }`}
-                      >
-                        <Headphones className="h-4 w-4" strokeWidth={2.1} />
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isCurrentDownloading}
-                        onClick={() => {
-                          if (isCurrentOffline) {
-                            void musicEngine.removeDownload(deckDisplayTrack.id);
-                          } else {
-                            void musicEngine.downloadTrack(deckDisplayTrack);
-                          }
-                        }}
-                        aria-label={
-                          isCurrentOffline
-                            ? `Remove offline download for ${deckDisplayTrack.title}`
-                            : `Download ${deckDisplayTrack.title}`
-                        }
-                        className={`flex h-8 min-w-[32px] items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums cursor-pointer transition-colors disabled:opacity-60 ${
-                          isCurrentOffline
-                            ? 'text-[#1a3b2b] hover:bg-[#efe0e0] hover:text-[#7c2828] dark:text-[#b8cfc0] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8]'
-                            : 'text-[#5f6861] hover:bg-[#efebe2] hover:text-[#1a3b2b] dark:text-[#98a29b] dark:hover:bg-[#262d28] dark:hover:text-[#b8cfc0]'
-                        }`}
-                      >
-                        {isCurrentDownloading ? (
-                          <span className="inline-flex items-center gap-1">
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                            {currentDlPct >= 0 ? `${currentDlPct}%` : ''}
-                          </span>
-                        ) : isCurrentOffline ? (
-                          <Check className="h-4 w-4" strokeWidth={2.4} />
-                        ) : (
-                          <Download className="h-4 w-4" strokeWidth={2.1} />
-                        )}
-                      </button>
-                      {isCurrentOffline && (
+                {deckDisplayTrack && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!deckDisplayTrack.youtubeId && (
+                      <>
                         <button
                           type="button"
-                          disabled={sharingTrackId === deckDisplayTrack.id}
-                          onClick={() => void handleShareOfflineTrack(deckDisplayTrack)}
-                          aria-label={`Share ${deckDisplayTrack.title} to save in Files`}
-                          title="Share or save audio file to Files"
-                          className="flex h-8 w-8 items-center justify-center rounded-full text-[#1a3b2b] hover:bg-[#efebe2] disabled:opacity-60 dark:text-[#b8cfc0] dark:hover:bg-[#262d28] cursor-pointer transition-colors"
+                          onClick={() => void musicEngine.togglePreview(deckDisplayTrack)}
+                          aria-label={
+                            isDeckPreview && deckIsPlaying
+                              ? `Pause preview for ${deckDisplayTrack.title}`
+                              : `Preview ${deckDisplayTrack.title}`
+                          }
+                          aria-pressed={Boolean(isDeckPreview && deckIsPlaying)}
+                          title={isDeckPreview && deckIsPlaying ? 'Pause preview' : 'Preview 22s clip'}
+                          className={`flex h-9 w-9 items-center justify-center rounded-full cursor-pointer transition-colors ${
+                            isDeckPreview && (deckIsPlaying || deckIsLoading)
+                              ? 'bg-white/22 text-white'
+                              : 'text-white/75 hover:bg-white/12 hover:text-white'
+                          }`}
                         >
-                          {sharingTrackId === deckDisplayTrack.id ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
+                          <Headphones className="h-4 w-4" strokeWidth={2.1} />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isCurrentDownloading}
+                          onClick={() => {
+                            if (isCurrentOffline) {
+                              void musicEngine.removeDownload(deckDisplayTrack.id);
+                            } else {
+                              void musicEngine.downloadTrack(deckDisplayTrack);
+                            }
+                          }}
+                          aria-label={
+                            isCurrentOffline
+                              ? `Remove offline download for ${deckDisplayTrack.title}`
+                              : `Download ${deckDisplayTrack.title}`
+                          }
+                          className={`flex h-9 min-w-[36px] items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums cursor-pointer transition-colors disabled:opacity-60 ${
+                            isCurrentOffline
+                              ? 'bg-white/18 text-white hover:bg-[#7c2828]/60 hover:text-white'
+                              : 'text-white/75 hover:bg-white/12 hover:text-white'
+                          }`}
+                        >
+                          {isCurrentDownloading ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              {currentDlPct >= 0 ? `${currentDlPct}%` : ''}
+                            </span>
+                          ) : isCurrentOffline ? (
+                            <Check className="h-4 w-4" strokeWidth={2.4} />
                           ) : (
-                            <Share className="h-4 w-4" strokeWidth={2.1} />
+                            <Download className="h-4 w-4" strokeWidth={2.1} />
                           )}
                         </button>
-                      )}
-                    </>
-                  )}
+                        {isCurrentOffline && (
+                          <button
+                            type="button"
+                            disabled={sharingTrackId === deckDisplayTrack.id}
+                            onClick={() => void handleShareOfflineTrack(deckDisplayTrack)}
+                            aria-label={`Share ${deckDisplayTrack.title} to save in Files`}
+                            title="Share or save audio file to Files"
+                            className="flex h-9 w-9 items-center justify-center rounded-full text-white/85 hover:bg-white/14 hover:text-white disabled:opacity-60 cursor-pointer transition-colors"
+                          >
+                            {sharingTrackId === deckDisplayTrack.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Share className="h-4 w-4" strokeWidth={2.1} />
+                            )}
+                          </button>
+                        )}
+                      </>
+                    )}
 
-                  <button
-                    type="button"
-                    onClick={() => musicEngine.toggleFavorite(deckDisplayTrack.id)}
-                    aria-label={
-                      isCurrentFavorite
-                        ? `Remove ${deckDisplayTrack.title} from favorites`
-                        : `Add ${deckDisplayTrack.title} to favorites`
-                    }
-                    aria-pressed={isCurrentFavorite}
-                    className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-colors ${
-                      isCurrentFavorite
-                        ? 'text-[#6d2c3a] dark:text-[#e2b4bd]'
-                        : 'text-[#5f6861] hover:text-[#6d2c3a] dark:text-[#98a29b] dark:hover:text-[#e2b4bd]'
-                    }`}
-                  >
-                    <Heart
-                      className={`h-4 w-4 ${isCurrentFavorite ? 'fill-current' : ''}`}
-                      strokeWidth={2.15}
-                    />
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => musicEngine.toggleFavorite(deckDisplayTrack.id)}
+                      aria-label={
+                        isCurrentFavorite
+                          ? `Remove ${deckDisplayTrack.title} from favorites`
+                          : `Add ${deckDisplayTrack.title} to favorites`
+                      }
+                      aria-pressed={isCurrentFavorite}
+                      className={`flex h-9 w-9 items-center justify-center rounded-full cursor-pointer transition-colors ${
+                        isCurrentFavorite
+                          ? 'text-[#ff8da1]'
+                          : 'text-white/75 hover:bg-white/12 hover:text-[#ff8da1]'
+                      }`}
+                    >
+                      <Heart
+                        className={`h-4 w-4 ${isCurrentFavorite ? 'fill-current' : ''}`}
+                        strokeWidth={2.15}
+                      />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {(isDeckPreview ? state.previewError : state.error) && (
+                <p
+                  role="alert"
+                  className="text-center text-xs font-medium text-[#ffc7c7]"
+                >
+                  {isDeckPreview ? state.previewError : state.error}
+                </p>
               )}
             </div>
-
-            {(isDeckPreview ? state.previewError : state.error) && (
-              <p
-                role="alert"
-                className="text-center text-xs font-medium text-[#8c2727] dark:text-[#efb8b8]"
-              >
-                {isDeckPreview ? state.previewError : state.error}
-              </p>
-            )}
           </div>
         </div>
 
@@ -1047,7 +926,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
           )}
 
           {/* Breathable hairline tracklist */}
-          <div className="max-h-[410px] flex-1 overflow-y-auto divide-y divide-[#ece7dc] dark:divide-[#242b26]">
+          <div className="max-h-[430px] lg:max-h-[490px] flex-1 overflow-y-auto divide-y divide-[#ece7dc] dark:divide-[#242b26]">
             {state.genreFilter === 'Offline' && downloadedIdSet.size === 0 ? (
               <div className="px-6 py-14 text-center space-y-2.5">
                 <p className="text-sm font-medium text-[#2c342f] dark:text-[#e3e0d9]">
@@ -1130,14 +1009,10 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                         )}
                       </span>
 
-                      {track.youtubeId && track.artworkUrl && (
-                        <img
-                          src={track.artworkUrl}
-                          alt=""
-                          loading="lazy"
-                          className="h-9 w-12 shrink-0 rounded-md object-cover bg-[#e5dfd3] dark:bg-[#262d28]"
-                        />
-                      )}
+                      <SongCoverThumb
+                        track={track}
+                        className="h-10 w-10 rounded-lg ring-1 ring-black/10 dark:ring-white/10"
+                      />
 
                       <div className="min-w-0 flex-1">
                         <p

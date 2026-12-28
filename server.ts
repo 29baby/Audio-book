@@ -4987,13 +4987,13 @@ async function startServer() {
 
     let found: { buffer: Buffer; mime: string } | null = null;
 
-    // 0. Pinned exact artwork URL from the curated Popular Songs catalog
+    // 0. Pinned exact artwork URL from the curated catalog
     const pinnedCoverUrl = Object.prototype.hasOwnProperty.call(MUSIC_ARTWORK_URLS, key)
       ? MUSIC_ARTWORK_URLS[key]
       : null;
     if (pinnedCoverUrl) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
+      const timer = setTimeout(() => controller.abort(), 6500);
       try {
         const resp = await fetch(pinnedCoverUrl, {
           signal: controller.signal,
@@ -5001,12 +5001,26 @@ async function startServer() {
             'User-Agent': 'FolioAudioStudio/1.0',
             Accept: 'image/webp,image/jpeg,image/png,image/*;q=0.8',
           },
-          redirect: 'manual',
+          redirect: 'follow',
         });
         if (resp.ok) {
+          const finalHost = (() => {
+            try {
+              return new URL(resp.url || pinnedCoverUrl).hostname.toLowerCase();
+            } catch {
+              return '';
+            }
+          })();
+          const isPrivateHost =
+            !finalHost ||
+            finalHost === 'localhost' ||
+            finalHost.startsWith('127.') ||
+            finalHost.startsWith('10.') ||
+            finalHost.startsWith('192.168.') ||
+            finalHost === '0.0.0.0';
           const rawMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
           const lenHeader = Number(resp.headers.get('content-length') || 0);
-          if (rawMime.startsWith('image/') && lenHeader <= MAX_COVER_IMAGE_BYTES) {
+          if (!isPrivateHost && rawMime.startsWith('image/') && lenHeader <= MAX_COVER_IMAGE_BYTES) {
             const arrayBuf = await resp.arrayBuffer();
             if (arrayBuf.byteLength >= 2500 && arrayBuf.byteLength <= MAX_COVER_IMAGE_BYTES) {
               found = { buffer: Buffer.from(arrayBuf), mime: rawMime };
@@ -5014,7 +5028,7 @@ async function startServer() {
           }
         }
       } catch {
-        // fall through to iTunes fallback
+        // fall through to Archive.org / iTunes fallback
       } finally {
         clearTimeout(timer);
       }
