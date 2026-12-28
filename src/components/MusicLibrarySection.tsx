@@ -584,7 +584,7 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => musicEngine.setVolume(state.volume > 0 ? 0 : 0.35)}
+                  onClick={() => musicEngine.setVolume(state.volume > 0 ? 0 : 0.7)}
                   aria-label={state.volume > 0 ? 'Mute music' : 'Unmute music'}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white/80 hover:bg-white/12 hover:text-white cursor-pointer transition-colors"
                 >

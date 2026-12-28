@@ -296,6 +296,20 @@ function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
     : [];
 }
 
+function detectLockedVolumeDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
+  try {
+    const probe = new Audio();
+    probe.volume = 0.25;
+    return Math.abs(probe.volume - 0.25) > 0.05;
+  } catch {
+    return false;
+  }
+}
+
 export function useAudioEngine({
   uid,
   activeBook,
@@ -351,6 +365,7 @@ export function useAudioEngine({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const bookAudioCtxRef = useRef<AudioContext | null>(null);
   const bookGainNodeRef = useRef<GainNode | null>(null);
+  const bookMediaElementSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const bookRoutedElRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const loadedBookIdRef = useRef<string | null>(null);
@@ -441,6 +456,8 @@ export function useAudioEngine({
   audioVolumeRef.current = audioVolume;
   sleepOptionRef.current = sleepOption;
 
+  const isLockedVolumeDevice = useMemo(() => detectLockedVolumeDevice(), []);
+
   const ensureBookGainRouted = useCallback(
     (el: HTMLAudioElement | null, allowCreate = true): GainNode | null => {
       if (!el || typeof window === 'undefined') return null;
@@ -460,41 +477,67 @@ export function useAudioEngine({
         bookAudioCtxRef.current = ctx;
         if (ctx.state !== 'running') {
           void ctx.resume().catch(() => {});
-          // Never permanently hijack <audio> with a suspended/interrupted AudioContext —
-          // doing so causes completely silent book playback until page refresh!
+          const onRunning = () => {
+            if (ctx.state === 'running' && audioRef.current) {
+              const g = ensureBookGainRouted(audioRef.current, true);
+              if (g) {
+                const vol = Math.max(
+                  0,
+                  Math.min(2.5, Number.isFinite(audioVolumeRef.current) ? audioVolumeRef.current : 0.92)
+                );
+                try {
+                  g.gain.setValueAtTime(vol, ctx.currentTime);
+                } catch {
+                  g.gain.value = vol;
+                }
+              }
+            }
+          };
+          ctx.addEventListener('statechange', onRunning, { once: true });
           return null;
         }
-        const source = ctx.createMediaElementSource(el);
-        const gain = ctx.createGain();
-        const limiter = ctx.createDynamicsCompressor();
-        limiter.threshold.value = -1.5;
-        limiter.knee.value = 6;
-        limiter.ratio.value = 3.5;
-        limiter.attack.value = 0.005;
-        limiter.release.value = 0.16;
-        source.connect(gain);
-        gain.connect(limiter);
-        limiter.connect(ctx.destination);
-        ctx.addEventListener('statechange', () => {
-          if (ctx.state === 'running' && bookGainNodeRef.current) {
-            const clamped = Math.max(
-              0,
-              Math.min(2.5, Number.isFinite(audioVolumeRef.current) ? audioVolumeRef.current : 0.92)
-            );
-            bookGainNodeRef.current.gain.setValueAtTime(clamped, ctx.currentTime);
-          } else if (ctx.state === 'suspended' && isPlayingRef.current) {
-            void ctx.resume().catch(() => {});
-          } else if (ctx.state === 'interrupted' && isPlayingRef.current) {
-            // Another app claimed OS audio focus: pause cleanly without fighting it
-            setIsPlaying(false);
-            isPlayingRef.current = false;
-            setIsBuffering(false);
-            releaseWakeLock();
-          }
-        });
-        bookGainNodeRef.current = gain;
-        bookRoutedElRef.current = el;
-        return gain;
+
+        if (!bookMediaElementSourceRef.current) {
+          const source = ctx.createMediaElementSource(el);
+          bookMediaElementSourceRef.current = source;
+          const gain = ctx.createGain();
+          const limiter = ctx.createDynamicsCompressor();
+          limiter.threshold.value = -1.5;
+          limiter.knee.value = 6;
+          limiter.ratio.value = 3.5;
+          limiter.attack.value = 0.005;
+          limiter.release.value = 0.16;
+          source.connect(gain);
+          gain.connect(limiter);
+          limiter.connect(ctx.destination);
+          bookGainNodeRef.current = gain;
+          bookRoutedElRef.current = el;
+          try {
+            el.volume = 1;
+          } catch {}
+
+          ctx.addEventListener('statechange', () => {
+            if (ctx.state === 'running' && bookGainNodeRef.current) {
+              const clamped = Math.max(
+                0,
+                Math.min(2.5, Number.isFinite(audioVolumeRef.current) ? audioVolumeRef.current : 0.92)
+              );
+              try {
+                bookGainNodeRef.current.gain.setValueAtTime(clamped, ctx.currentTime);
+              } catch {
+                bookGainNodeRef.current.gain.value = clamped;
+              }
+            } else if (ctx.state === 'suspended' && isPlayingRef.current) {
+              void ctx.resume().catch(() => {});
+            } else if (ctx.state === 'interrupted' && isPlayingRef.current) {
+              setIsPlaying(false);
+              isPlayingRef.current = false;
+              setIsBuffering(false);
+              releaseWakeLock();
+            }
+          });
+        }
+        return bookGainNodeRef.current;
       } catch {
         return null;
       }
@@ -506,37 +549,46 @@ export function useAudioEngine({
     (el: HTMLAudioElement | null, rawVol: number, tryRoute = true) => {
       if (!el) return;
       const clamped = Math.max(0, Math.min(2.5, Number.isFinite(rawVol) ? rawVol : 0.92));
+      audioVolumeRef.current = clamped;
+
       const userGestureActive =
         typeof navigator === 'undefined' ||
         !('userActivation' in navigator) ||
         Boolean((navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation?.isActive);
-      // Keep normal <=100% playback on direct native hardware <audio> pipeline (zero Web Audio clicks/suspensions);
-      // only route through Web Audio GainNode when user explicitly boosts above 100% during an active gesture.
+
+      const isLocked = isLockedVolumeDevice;
       const shouldUseWebAudio =
-        bookRoutedElRef.current === el || (tryRoute && clamped > 1.005 && userGestureActive);
-      const gain = shouldUseWebAudio ? ensureBookGainRouted(el, userGestureActive) : null;
+        bookRoutedElRef.current === el ||
+        (tryRoute && (isLocked || clamped > 1.005 || userGestureActive));
+
+      const gain = shouldUseWebAudio ? ensureBookGainRouted(el, true) : null;
       if (gain && bookRoutedElRef.current === el) {
         try {
           el.volume = 1;
         } catch {
           // iOS read-only volume
         }
-        if (clamped > 0 && el.muted) {
-          el.muted = false;
-        } else if (clamped <= 0) {
+        if (clamped <= 0) {
           el.muted = true;
+        } else if (el.muted && !pendingSeekMuteRef.current) {
+          el.muted = false;
         }
         const ctx = bookAudioCtxRef.current;
         if (ctx) {
           if (ctx.state !== 'running' && isPlayingRef.current) {
             void ctx.resume().catch(() => {});
           }
-          gain.gain.setTargetAtTime(clamped, ctx.currentTime, 0.015);
+          try {
+            gain.gain.setValueAtTime(clamped, ctx.currentTime);
+          } catch {
+            gain.gain.value = clamped;
+          }
         } else {
           gain.gain.value = clamped;
         }
         return;
       }
+
       if (clamped <= 0) {
         el.muted = true;
       } else if (el.muted && !pendingSeekMuteRef.current) {
@@ -548,7 +600,7 @@ export function useAudioEngine({
         // ignore read-only volume
       }
     },
-    [ensureBookGainRouted]
+    [ensureBookGainRouted, isLockedVolumeDevice]
   );
 
   const effectiveChapters = useMemo<Chapter[]>(() => {
@@ -2028,7 +2080,7 @@ export function useAudioEngine({
             markProgrammaticAudioChange(250);
             audioRef.current.src = url;
             audioRef.current.playbackRate = playbackRateRef.current;
-            applyBookVolume(audioRef.current, audioVolumeRef.current, false);
+            applyBookVolume(audioRef.current, audioVolumeRef.current, true);
             audioRef.current.load();
           }
           setIsLoadingAudio(false);
@@ -2186,9 +2238,7 @@ export function useAudioEngine({
 
   useEffect(() => {
     if (audioRef.current) {
-      // Never create an AudioContext on initial mount (stays suspended -> silent until refresh!).
-      // Only update volume immediately on the native element or an already-routed context.
-      applyBookVolume(audioRef.current, audioVolume, bookRoutedElRef.current === audioRef.current);
+      applyBookVolume(audioRef.current, audioVolume, true);
     }
   }, [audioVolume, applyBookVolume]);
 
@@ -2842,10 +2892,13 @@ export function useAudioEngine({
     if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
       void bookAudioCtxRef.current.resume().catch(() => {});
     }
-    if (audioRef.current && !pendingSeekMuteRef.current && audioVolumeRef.current > 0) {
-      audioRef.current.muted = false;
+    if (audioRef.current) {
+      if (!pendingSeekMuteRef.current && audioVolumeRef.current > 0) {
+        audioRef.current.muted = false;
+      }
+      applyBookVolume(audioRef.current, audioVolumeRef.current, true);
     }
-  }, []);
+  }, [applyBookVolume]);
 
   const onAudioWaiting = useCallback(() => {
     if (isPrimingAudioRef.current) return;

@@ -188,8 +188,11 @@ export interface DailyListeningLog {
   [isoDate: string]: number;
 }
 
+export type RoomMood = 'normal' | 'storm' | 'sunset' | 'blue-hour';
+
 export interface UserPreferences {
   theme: 'light' | 'dark';
+  roomMood: RoomMood;
   voiceEngine: VoiceEngine;
   elevenLabsVoiceId: string;
   elevenLabsVoiceName: string;

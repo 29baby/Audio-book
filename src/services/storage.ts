@@ -13,6 +13,7 @@ const DIGEST_STORE = 'book_digests';
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'light',
+  roomMood: 'normal',
   voiceEngine: 'browser',
   elevenLabsVoiceId: '',
   elevenLabsVoiceName: '',
