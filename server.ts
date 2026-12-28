@@ -5125,16 +5125,52 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: { server: httpServer },
+        ws: hmrDisabled ? false : { server: httpServer },
         hmr: hmrDisabled ? false : { server: httpServer },
+        forwardConsole: false,
       },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    const NO_CACHE_FILES = new Set([
+      '/index.html',
+      '/sw.js',
+      '/registerSW.js',
+      '/manifest.webmanifest',
+    ]);
+    app.use(
+      express.static(distPath, {
+        index: 'index.html',
+        setHeaders: (res, filePath) => {
+          const rel = '/' + path.relative(distPath, filePath).replace(/\\/g, '/');
+          if (NO_CACHE_FILES.has(rel) || /^\/workbox-[^/]+\.js$/.test(rel)) {
+            res.setHeader(
+              'Cache-Control',
+              'no-store, no-cache, must-revalidate, proxy-revalidate'
+            );
+          } else if (rel.startsWith('/assets/') && /-[a-zA-Z0-9_-]{6,}\./.test(rel)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+    app.get('*', (req: Request, res: Response) => {
+      const reqPath = req.path || '/';
+      // Never serve index.html for missing API routes, build assets, or files with extensions
+      if (
+        reqPath.startsWith('/api/') ||
+        reqPath.startsWith('/assets/') ||
+        /\/[^/]+\.[a-zA-Z0-9]{1,12}$/.test(reqPath)
+      ) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader(
+        'Cache-Control',
+        'no-store, no-cache, must-revalidate, proxy-revalidate'
+      );
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

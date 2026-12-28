@@ -16,13 +16,44 @@ type CoverListener = () => void;
 
 const listeners = new Set<CoverListener>();
 const objectUrlByTrackId = new Map<string, string>();
+const dataUrlByTrackId = new Map<string, string>();
+const dataUrlInFlightByTrackId = new Map<string, Promise<string | null>>();
 const inFlightByTrackId = new Map<string, Promise<string | null>>();
+const MAX_DATA_URL_CACHE_ITEMS = 16;
 let missingCache: Record<string, number> | null = null;
 let idbHydrated = false;
 let idbHydratePromise: Promise<void> | null = null;
 
 function emit(): void {
   listeners.forEach((fn) => fn());
+}
+
+function storeDataUrl(trackId: string, dataUrl: string): void {
+  if (dataUrlByTrackId.has(trackId)) {
+    dataUrlByTrackId.delete(trackId);
+  }
+  dataUrlByTrackId.set(trackId, dataUrl);
+  while (dataUrlByTrackId.size > MAX_DATA_URL_CACHE_ITEMS) {
+    const oldest = dataUrlByTrackId.keys().next().value;
+    if (oldest === undefined) break;
+    dataUrlByTrackId.delete(oldest);
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  if (typeof FileReader === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        resolve(typeof reader.result === 'string' ? reader.result : null);
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 function readMissingCache(): Record<string, number> {
@@ -191,6 +222,48 @@ export function getCachedTrackCoverUrl(trackId: string | undefined | null): stri
   return null;
 }
 
+export function getCachedTrackCoverDataUrl(trackId: string | undefined | null): string | null {
+  if (!trackId) return null;
+  return dataUrlByTrackId.get(trackId) ?? null;
+}
+
+export async function ensureTrackCoverDataUrl(
+  trackId: string | undefined | null
+): Promise<string | null> {
+  if (!trackId) return null;
+  const existing = dataUrlByTrackId.get(trackId);
+  if (existing) return existing;
+
+  const direct = MUSIC_ARTWORK_URLS[trackId];
+  if (direct && direct.startsWith('https://img.youtube.com/')) {
+    return null;
+  }
+
+  const pending = dataUrlInFlightByTrackId.get(trackId);
+  if (pending) return pending;
+
+  const task = (async () => {
+    try {
+      const url = await ensureTrackCover(trackId);
+      if (!url || url.startsWith('https://img.youtube.com/')) return null;
+      const blob = await readCoverBlobFromIdb(trackId);
+      if (!blob) return null;
+      const dataUrl = await blobToDataUrl(blob);
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+      storeDataUrl(trackId, dataUrl);
+      emit();
+      return dataUrl;
+    } catch {
+      return null;
+    } finally {
+      dataUrlInFlightByTrackId.delete(trackId);
+    }
+  })();
+
+  dataUrlInFlightByTrackId.set(trackId, task);
+  return task;
+}
+
 export async function ensureTrackCover(
   trackId: string | undefined | null,
   options?: { forceNetwork?: boolean }
@@ -277,6 +350,7 @@ export async function clearStoredTrackCovers(): Promise<void> {
     }
   }
   objectUrlByTrackId.clear();
+  dataUrlByTrackId.clear();
   missingCache = {};
   try {
     window.localStorage.removeItem(MISS_STORAGE_KEY);

@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ambientEngine } from '../services/ambientAudio';
 import {
-  getCachedTrackCoverUrl,
+  ensureTrackCoverDataUrl,
+  getCachedTrackCoverDataUrl,
   subscribeTrackCovers,
 } from '../services/musicCoverStore';
 import { musicEngine } from '../services/musicEngine';
+import {
+  BUILT_IN_VINYL_DISCS,
+  getVinylState,
+  subscribeVinylState,
+} from '../services/vinylDiscStore';
 import {
   buildChapterFreeVoiceBatches,
   buildFreeVoiceClipKey,
@@ -20,7 +26,7 @@ import {
 } from '../services/freeVoiceOfflineStore';
 import { fetchBookChaptersFromCloud } from '../services/accountSyncService';
 import { loadAudioBlob, loadBookChapters, saveBookChapters } from '../services/storage';
-import { resolveBookCoverColors } from '../utils/coverArt';
+import { buildCoverProxyUrl, resolveBookCoverColors } from '../utils/coverArt';
 import type {
   AmbientSound,
   Audiobook,
@@ -126,39 +132,111 @@ interface WakeLockSentinelLike {
 
 const artworkCache = new Map<string, string>();
 
+function inferMediaImageType(src: string): string | undefined {
+  if (src.startsWith('data:image/')) {
+    const mimeMatch = src.match(/^data:(image\/[a-zA-Z0-9.+-]+);/);
+    return mimeMatch ? mimeMatch[1] : undefined;
+  }
+  const extMatch = src.toLowerCase().match(/\.(png|jpe?g|webp|gif)(?:\?|#|$)/);
+  if (!extMatch) return undefined;
+  if (extMatch[1] === 'png') return 'image/png';
+  if (extMatch[1] === 'webp') return 'image/webp';
+  if (extMatch[1] === 'gif') return 'image/gif';
+  return 'image/jpeg';
+}
+
+function toLockScreenMediaImage(rawSrc: string, sizes = '512x512'): MediaImage | null {
+  const raw = rawSrc.trim();
+  if (!raw || raw.startsWith('blob:')) return null;
+  if (raw.startsWith('data:image/')) {
+    const mime = inferMediaImageType(raw);
+    return { src: raw, sizes, ...(mime ? { type: mime } : {}) };
+  }
+  let resolved = raw;
+  if (!/^https?:\/\//i.test(resolved)) {
+    if (typeof window === 'undefined') return null;
+    try {
+      resolved = new URL(
+        resolved.startsWith('/') ? resolved : `/${resolved}`,
+        window.location.origin
+      ).href;
+    } catch {
+      return null;
+    }
+  }
+  const mime = inferMediaImageType(resolved);
+  return { src: resolved, sizes, ...(mime ? { type: mime } : {}) };
+}
+
+function buildSongLockScreenArtwork(track: {
+  id: string;
+  artworkUrl?: string;
+}): { artwork: MediaImage[]; artKey: string } {
+  const cachedDataUrl = getCachedTrackCoverDataUrl(track.id);
+  if (cachedDataUrl) {
+    const img = toLockScreenMediaImage(cachedDataUrl, '512x512');
+    if (img) {
+      return {
+        artwork: [img],
+        artKey: `data:${cachedDataUrl.length}:${cachedDataUrl.slice(-24)}`,
+      };
+    }
+  }
+
+  if (track.artworkUrl) {
+    const raw = track.artworkUrl.trim();
+    const isYt = raw.startsWith('https://img.youtube.com/');
+    const img = toLockScreenMediaImage(raw, isYt ? '480x360' : '512x512');
+    if (img) {
+      return {
+        artwork: [img],
+        artKey: `url:${raw}`,
+      };
+    }
+  }
+
+  const vinyl = getVinylState();
+  const candidates: string[] = [];
+  if (vinyl.activeDisc.kind === 'photo' && vinyl.activeDisc.imageUrl) {
+    candidates.push(vinyl.activeDisc.imageUrl);
+  }
+  const defaultPhoto = BUILT_IN_VINYL_DISCS[0]?.imageUrl;
+  if (defaultPhoto && !candidates.includes(defaultPhoto)) {
+    candidates.push(defaultPhoto);
+  }
+  candidates.push('/pwa-512x512.png');
+
+  const artwork: MediaImage[] = [];
+  for (const candidate of candidates) {
+    const img = toLockScreenMediaImage(candidate, '512x512');
+    if (img && !artwork.some((existing) => existing.src === img.src)) {
+      artwork.push(img);
+    }
+  }
+
+  return {
+    artwork,
+    artKey: `folio:${vinyl.activeDiscId}:${vinyl.activeDisc.imageUrl?.length ?? 0}`,
+  };
+}
+
 function buildLockScreenArtwork(book: Audiobook): MediaImage[] {
   if (book.coverUrl) {
     const raw = book.coverUrl.trim();
-    if (raw.startsWith('data:image/')) {
-      const mimeMatch = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);/);
-      return [
-        {
-          src: raw,
-          sizes: '512x512',
-          ...(mimeMatch ? { type: mimeMatch[1] } : {}),
-        },
-      ];
-    }
-    if (/^https?:\/\//.test(raw)) {
-      return [{ src: raw, sizes: '512x512' }];
-    }
-    if (raw.startsWith('/') && typeof window !== 'undefined') {
-      const extMatch = raw.toLowerCase().match(/\.(png|jpe?g|webp|gif)(?:\?|$)/);
-      const mime =
-        extMatch?.[1] === 'png'
-          ? 'image/png'
-          : extMatch?.[1] === 'webp'
-          ? 'image/webp'
-          : extMatch?.[1] === 'gif'
-          ? 'image/gif'
-          : 'image/jpeg';
-      return [
-        {
-          src: `${window.location.origin}${raw}`,
-          sizes: '512x512',
-          type: mime,
-        },
-      ];
+    const img = toLockScreenMediaImage(raw, '512x512');
+    if (img) {
+      if (/^https?:\/\//i.test(raw) && typeof window !== 'undefined') {
+        try {
+          const parsed = new URL(raw);
+          if (parsed.origin !== window.location.origin) {
+            const proxyImg = toLockScreenMediaImage(buildCoverProxyUrl(raw), '512x512');
+            if (proxyImg) return [img, proxyImg];
+          }
+        } catch {
+          // Ignore malformed URL
+        }
+      }
+      return [img];
     }
   }
   const colors = resolveBookCoverColors(book);
@@ -3058,13 +3136,9 @@ export function useAudioEngine({
       const song = getActiveSongMediaSnapshot();
       if (song) {
         songOwnsMediaSessionRef.current = true;
-        const artUrl = song.track.artworkUrl || getCachedTrackCoverUrl(song.track.id);
-        const artwork: MediaImage[] = artUrl
-          ? [{ src: artUrl, sizes: '512x512', type: 'image/jpeg' }]
-          : book
-          ? buildLockScreenArtwork(book)
-          : [];
-        const key = `song:${song.track.id}:${song.isPreview ? 'p' : 'f'}:${artUrl ?? ''}`;
+        void ensureTrackCoverDataUrl(song.track.id);
+        const { artwork, artKey } = buildSongLockScreenArtwork(song.track);
+        const key = `song:${song.track.id}:${song.isPreview ? 'p' : 'f'}:${artKey}`;
         try {
           if (lastMediaSessionKeyRef.current !== key) {
             lastMediaSessionKeyRef.current = key;
@@ -3105,7 +3179,8 @@ export function useAudioEngine({
 
     const chTitle =
       effectiveChaptersRef.current[chapterIndexRef.current]?.title || book.title;
-    const key = `book:${book.id}:${chapterIndexRef.current}:${chTitle}`;
+    const coverSig = book.coverUrl ? `${book.coverUrl.length}:${book.coverUrl.slice(-16)}` : 'none';
+    const key = `book:${book.id}:${chapterIndexRef.current}:${chTitle}:${coverSig}`;
     try {
       if (lastMediaSessionKeyRef.current !== key) {
         lastMediaSessionKeyRef.current = key;
@@ -3191,6 +3266,12 @@ export function useAudioEngine({
       }
     });
 
+    const unsubVinyl = subscribeVinylState(() => {
+      if (!isPlayingRef.current && songOwnsMediaSessionRef.current) {
+        reassertBookMediaSession();
+      }
+    });
+
     let timer: number | null = null;
     const handleReassert = () => {
       reassertBookMediaSession();
@@ -3227,6 +3308,7 @@ export function useAudioEngine({
     return () => {
       unsubMusic();
       unsubCovers();
+      unsubVinyl();
       if (timer !== null) window.clearTimeout(timer);
       window.removeEventListener('folio:music-playback-change', handleReassert);
       window.removeEventListener('pageshow', handleReassert);
