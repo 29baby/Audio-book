@@ -2466,8 +2466,16 @@ async function streamFreeNeuralWithPool(
 
         audioStream!.on('end', () => {
           const combined = Buffer.concat(chunks);
-          if (combined.byteLength === 0) {
-            finish(new Error('No audio data received from free voice engine.'));
+          const hasMpegOrId3 =
+            combined.byteLength >= 4 &&
+            ((combined[0] === 0x49 && combined[1] === 0x44 && combined[2] === 0x33) ||
+              combined.subarray(0, Math.min(2048, combined.byteLength - 1)).some((b, idx, arr) =>
+                b === 0xff && (arr[idx + 1] & 0xe0) === 0xe0
+              ));
+          const spokenChars = safeText.replace(/<[^>]*>/g, '').replace(/[^a-zA-Z0-9]/g, '').length;
+          const minExpectedBytes = spokenChars >= 40 ? Math.min(3600, spokenChars * 24) : 400;
+          if (combined.byteLength === 0 || !hasMpegOrId3 || combined.byteLength < minExpectedBytes) {
+            finish(new Error('Incomplete or empty audio received from free voice engine.'));
           } else {
             finish(null, combined);
           }
@@ -2495,7 +2503,7 @@ async function streamFreeNeuralWithPool(
     if (isAborted() || (sentAny && !allowRetryAfterPartial)) {
       throw err;
     }
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 90));
     if (isAborted()) throw err;
     try {
       return await runFreshAttempt(edgeVoiceId);
@@ -2515,8 +2523,9 @@ async function synthesizeFreeNeuralMp3(
   text: string,
   edgeVoiceId: string,
   pitchPct: number,
-  isAborted?: () => boolean
+  _isAborted?: () => boolean
 ): Promise<Buffer> {
+  void _isAborted;
   const clampedPitch = Math.max(-18, Math.min(18, Math.round(pitchPct)));
   const effectivePitch = Math.abs(clampedPitch) <= 2 ? 0 : clampedPitch;
   const cacheKey = `${edgeVoiceId}|${effectivePitch}|${text}`;
@@ -2529,12 +2538,14 @@ async function synthesizeFreeNeuralMp3(
 
   const safeText = escapeSsmlText(text);
 
+  // Never abort a shared in-flight synthesis if one browser range-probe socket disconnects early;
+  // completing and caching it guarantees the immediate next request hits cache in 0ms.
   const work = streamFreeNeuralWithPool(
     edgeVoiceId,
     safeText,
     effectivePitch,
     () => {},
-    () => Boolean(isAborted?.()),
+    () => false,
     true
   )
     .then((buf) => {

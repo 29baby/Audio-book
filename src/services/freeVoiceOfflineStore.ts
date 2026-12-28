@@ -135,7 +135,7 @@ export async function normalizeVoiceAudioBlob(
   }
 
   const finalBuffer = info.trimOffset > 0 ? rawBuffer.slice(info.trimOffset) : rawBuffer;
-  if (finalBuffer.byteLength < 200) {
+  if (finalBuffer.byteLength < 500) {
     throw new Error('Downloaded voice audio was empty.');
   }
   const normalizedBlob = new Blob([finalBuffer], { type: info.mimeType });
@@ -146,14 +146,14 @@ function hydrateStoredVoiceClipBlob(row: StoredVoiceClip | undefined): Blob | nu
   if (!row) return null;
   const mime =
     row.mimeType && row.mimeType.startsWith('audio/') ? row.mimeType : 'audio/mpeg';
-  if (row.audioData instanceof ArrayBuffer && row.audioData.byteLength >= 200) {
+  if (row.audioData instanceof ArrayBuffer && row.audioData.byteLength >= 500) {
     const bytes = new Uint8Array(row.audioData);
     const info = inspectVoiceAudioHeader(bytes, mime);
     if (!info.valid) return null;
     const finalBuf = info.trimOffset > 0 ? row.audioData.slice(info.trimOffset) : row.audioData;
     return new Blob([finalBuf], { type: info.mimeType });
   }
-  if (row.blob instanceof Blob && row.blob.size >= 200) {
+  if (row.blob instanceof Blob && row.blob.size >= 500) {
     if (!row.blob.type || !row.blob.type.startsWith('audio/')) {
       return new Blob([row.blob], { type: mime });
     }
@@ -167,7 +167,7 @@ const WARM_CLIP_CACHE_LIMIT = 80;
 const warmedClipCache = new Map<string, Blob>();
 
 function setWarmOfflineVoiceClip(key: string, blob: Blob): void {
-  if (!key || blob.size < 200) return;
+  if (!key || blob.size < 500) return;
   if (warmedClipCache.has(key)) {
     warmedClipCache.delete(key);
   } else if (warmedClipCache.size >= WARM_CLIP_CACHE_LIMIT) {

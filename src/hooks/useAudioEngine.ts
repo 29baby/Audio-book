@@ -287,6 +287,8 @@ export function useAudioEngine({
   const prefetchRetryTimerRef = useRef<number | null>(null);
   const isPrimingAudioRef = useRef(false);
   const hasOfflineClipsForBookRef = useRef(false);
+  const downloadedChaptersForBookRef = useRef<Set<number>>(new Set());
+  const activeClipSrcRef = useRef<string>('');
   const uidRef = useRef(uid);
   uidRef.current = uid;
 
@@ -362,11 +364,11 @@ export function useAudioEngine({
       const source = ctx.createMediaElementSource(el);
       const gain = ctx.createGain();
       const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -4;
-      limiter.knee.value = 10;
-      limiter.ratio.value = 10;
-      limiter.attack.value = 0.003;
-      limiter.release.value = 0.12;
+      limiter.threshold.value = -1.5;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 3.5;
+      limiter.attack.value = 0.005;
+      limiter.release.value = 0.16;
       source.connect(gain);
       gain.connect(limiter);
       limiter.connect(ctx.destination);
@@ -385,7 +387,11 @@ export function useAudioEngine({
     (el: HTMLAudioElement | null, rawVol: number, tryRoute = true) => {
       if (!el) return;
       const clamped = Math.max(0, Math.min(2.5, Number.isFinite(rawVol) ? rawVol : 0.92));
-      const gain = tryRoute ? ensureBookGainRouted(el) : bookGainNodeRef.current;
+      // Keep normal <=100% playback on direct native hardware <audio> pipeline (zero Web Audio clicks/suspensions);
+      // only route through Web Audio GainNode when user explicitly boosts above 100% (or if already routed).
+      const shouldUseWebAudio =
+        bookRoutedElRef.current === el || (tryRoute && clamped > 1.005);
+      const gain = shouldUseWebAudio ? ensureBookGainRouted(el) : null;
       if (gain && bookRoutedElRef.current === el) {
         try {
           el.volume = 1;
@@ -394,6 +400,9 @@ export function useAudioEngine({
         }
         const ctx = bookAudioCtxRef.current;
         if (ctx) {
+          if (ctx.state === 'suspended' && isPlayingRef.current) {
+            void ctx.resume().catch(() => {});
+          }
           gain.gain.setTargetAtTime(clamped, ctx.currentTime, 0.015);
         } else {
           gain.gain.value = clamped;
@@ -540,6 +549,9 @@ export function useAudioEngine({
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isPlayingRef.current) {
         acquireWakeLock();
+        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state === 'suspended') {
+          void bookAudioCtxRef.current.resume().catch(() => {});
+        }
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -939,8 +951,9 @@ export function useAudioEngine({
           }
           const spans = buildChapterSentences(ch);
           if (curSent < spans.length) {
+            const isChapterOffline = downloadedChaptersForBookRef.current.has(curCh);
             const upcoming =
-              engine === 'browser'
+              engine === 'browser' && (offlineOrSaveData || isChapterOffline)
                 ? findCanonicalBatchForSentence(spans, curSent) ??
                   buildElevenLabsBatch(spans, curSent, maxChars, true)
                 : buildElevenLabsBatch(spans, curSent, maxChars, true);
@@ -1023,6 +1036,7 @@ export function useAudioEngine({
       setIsBuffering(false);
       activeUtteranceRef.current = null;
       activeBatchRef.current = null;
+      activeClipSrcRef.current = '';
       elevenLabsAdvanceRef.current = null;
       if (pauseNativeAudio && audioModeRef.current === 'cloud' && audioRef.current) {
         markProgrammaticAudioChange();
@@ -1174,8 +1188,8 @@ export function useAudioEngine({
         ? 'Deepgram'
         : 'ElevenLabs';
 
-      // Use larger multi-paragraph batch if already buffered locally or auto-advancing;
-      // use a crisp 200-char opening clip only on cold start when online & uncached.
+      const isCurrentChapterOffline =
+        isFreeActive && downloadedChaptersForBookRef.current.has(targetChIdx);
       const canonicalBatch = isFreeActive
         ? findCanonicalBatchForSentence(spans, clampedIdx)
         : null;
@@ -1193,10 +1207,13 @@ export function useAudioEngine({
 
       let batchMaxChars = isFreeActive ? FREE_VOICE_BATCH_MAX_CHARS : ELEVENLABS_BATCH_MAX_CHARS;
       let allowMultiParagraph = true;
-      if (useCloudTts && isFreeActive && !fromAutoAdvance) {
+      if (useCloudTts && isFreeActive && !fromAutoAdvance && !isCurrentChapterOffline) {
         const longProbe = buildElevenLabsBatch(spans, clampedIdx, FREE_VOICE_BATCH_MAX_CHARS, true);
         const longCached = longProbe && getCachedElevenLabsClip(longProbe.text);
-        const canonicalCached = canonicalBatch && getCachedElevenLabsClip(canonicalBatch.text);
+        const canonicalCached =
+          canonicalBatch && canonicalBatch.startIdx === clampedIdx
+            ? getCachedElevenLabsClip(canonicalBatch.text)
+            : null;
         if (!longCached && !canonicalCached) {
           batchMaxChars = FREE_FIRST_BATCH_MAX_CHARS;
           allowMultiParagraph = false;
@@ -1288,8 +1305,7 @@ export function useAudioEngine({
       if (useCloudTts && batch) {
         setSpeechNotice(null);
         audioModeRef.current = 'cloud';
-        activeSpanStartSecRef.current = batch.estimatedStartSec;
-        activeBatchRef.current = batch;
+        audioRetryKeyRef.current = '';
         midClipPrefetchKeyRef.current = '';
         elevenLabsAdvanceRef.current = advanceNext;
         pausedVoiceFingerprintRef.current = getVoiceFingerprint();
@@ -1300,7 +1316,8 @@ export function useAudioEngine({
           srcUrl: string,
           apiSpeed: number,
           seekFraction = 0,
-          playRetryCount = 0
+          playRetryCount = 0,
+          commitBatch: ElevenLabsBatch = resolvedBatch ?? batch
         ) => {
           if (
             sessionId !== speechSessionRef.current ||
@@ -1317,11 +1334,23 @@ export function useAudioEngine({
             Math.min(2.2, playbackRateRef.current / Math.max(0.5, apiSpeed))
           );
           isPrimingAudioRef.current = false;
+          activeBatchRef.current = commitBatch;
+          activeSpanStartSecRef.current = commitBatch.estimatedStartSec;
           activeClipApiSpeedRef.current = apiSpeed;
+          activeClipSrcRef.current = srcUrl;
           audioModeRef.current = 'cloud';
           el.defaultPlaybackRate = targetRate;
+
+          const needsDeferredSeek =
+            seekFraction > 0.005 &&
+            !(el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 0.5);
+
           if (el.src !== srcUrl) {
             markProgrammaticAudioChange();
+            if (needsDeferredSeek) {
+              // Avoid emitting 30-80ms of 0:00 before loadedmetadata seek completes
+              el.muted = true;
+            }
             el.src = srcUrl;
           }
           applyBookVolume(el, audioVolumeRef.current, true);
@@ -1330,30 +1359,47 @@ export function useAudioEngine({
           }
 
           if (seekFraction > 0.005) {
+            let unmuteFallbackTimer: number | null = null;
+            const restoreMuted = () => {
+              if (unmuteFallbackTimer !== null) {
+                window.clearTimeout(unmuteFallbackTimer);
+                unmuteFallbackTimer = null;
+              }
+              if (audioRef.current === el && el.src === srcUrl) {
+                el.muted = false;
+              }
+            };
             const applySeek = () => {
               if (
                 sessionId !== speechSessionRef.current ||
                 !isPlayingRef.current ||
                 el.src !== srcUrl
               ) {
+                restoreMuted();
                 return;
               }
               if (Number.isFinite(el.duration) && el.duration > 0.5) {
                 try {
+                  el.addEventListener('seeked', restoreMuted, { once: true });
                   el.currentTime = Math.max(
                     0,
                     Math.min(el.duration - 0.15, seekFraction * el.duration)
                   );
                 } catch {
-                  // Ignore if not seekable yet
+                  restoreMuted();
                 }
+              } else {
+                restoreMuted();
               }
             };
             if (el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 0.5) {
               applySeek();
             } else {
+              unmuteFallbackTimer = window.setTimeout(restoreMuted, 350);
               el.addEventListener('loadedmetadata', applySeek, { once: true });
             }
+          } else if (el.muted && audioVolumeRef.current > 0) {
+            el.muted = false;
           }
 
           const playPromise = el.play();
@@ -1363,9 +1409,13 @@ export function useAudioEngine({
                 if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
                 setIsBuffering(false);
                 freeConsecutiveFailsRef.current = 0;
+                audioRetryKeyRef.current = '';
               })
               .catch((playErr: unknown) => {
                 if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
+                if (el.muted && audioVolumeRef.current > 0) {
+                  el.muted = false;
+                }
                 if (playErr instanceof DOMException && playErr.name === 'AbortError') {
                   return;
                 }
@@ -1381,10 +1431,11 @@ export function useAudioEngine({
                   const retryAction = () => {
                     if (sessionId === speechSessionRef.current && isPlayingRef.current) {
                       playSrcOnPersistentElement(
-                        buildCloudStreamUrl(batch.text, Date.now()),
+                        buildCloudStreamUrl(commitBatch.text, Date.now()),
                         apiSpeed,
                         seekFraction,
-                        playRetryCount + 1
+                        playRetryCount + 1,
+                        commitBatch
                       );
                     }
                   };
@@ -1416,21 +1467,31 @@ export function useAudioEngine({
         if (syncCached) {
           const { cacheKey } = buildElevenLabsCacheParams(batch.text);
           setIsPlayingOfflineVoice(isFreeActive && offlineBlobKeysRef.current.has(cacheKey));
-          playSrcOnPersistentElement(syncCached.url, syncCached.apiSpeed, 0);
+          playSrcOnPersistentElement(syncCached.url, syncCached.apiSpeed, 0, 0, batch);
           return;
         }
 
-        // Check canonical downloaded batch in synchronous Blob URL cache (handles skip/seek/sentence jump!)
-        if (isFreeActive && canonicalBatch) {
+        // Only reuse an earlier canonical batch (with seek) when already aligned or using offline downloaded audio
+        const allowCanonicalMidClipSeek =
+          canonicalBatch !== null &&
+          (canonicalBatch.startIdx === clampedIdx ||
+            isCurrentChapterOffline ||
+            isFreeVoiceOfflineOnly());
+
+        if (isFreeActive && canonicalBatch && allowCanonicalMidClipSeek) {
           const syncCanonicalCached = getCachedElevenLabsClip(canonicalBatch.text);
           if (syncCanonicalCached) {
             const { cacheKey } = buildElevenLabsCacheParams(canonicalBatch.text);
             resolvedBatch = canonicalBatch;
             resolvedNextSpanIdx = canonicalBatch.endIdx + 1;
-            activeBatchRef.current = canonicalBatch;
-            activeSpanStartSecRef.current = canonicalBatch.estimatedStartSec;
             setIsPlayingOfflineVoice(offlineBlobKeysRef.current.has(cacheKey));
-            playSrcOnPersistentElement(syncCanonicalCached.url, 1, canonicalSeekFraction);
+            playSrcOnPersistentElement(
+              syncCanonicalCached.url,
+              1,
+              canonicalSeekFraction,
+              0,
+              canonicalBatch
+            );
             return;
           }
         }
@@ -1440,7 +1501,16 @@ export function useAudioEngine({
           const voiceIdSnap = voiceProfileIdRef.current.trim() || 'clara-us';
           const pitchSnap = voicePitchRef.current;
 
-          if (canonicalBatch) {
+          const batchKeySnap = buildFreeVoiceClipKey(voiceIdSnap, pitchSnap, batch.text);
+          const warmBatch = getWarmOfflineVoiceClipSync(batchKeySnap);
+          if (warmBatch) {
+            const url = storeInMemoryCache(batchKeySnap, warmBatch, true);
+            setIsPlayingOfflineVoice(true);
+            playSrcOnPersistentElement(url, 1, 0, 0, batch);
+            return;
+          }
+
+          if (canonicalBatch && allowCanonicalMidClipSeek) {
             const canonicalKey = buildFreeVoiceClipKey(
               voiceIdSnap,
               pitchSnap,
@@ -1451,24 +1521,13 @@ export function useAudioEngine({
               const url = storeInMemoryCache(canonicalKey, warmCanonical, true);
               resolvedBatch = canonicalBatch;
               resolvedNextSpanIdx = canonicalBatch.endIdx + 1;
-              activeBatchRef.current = canonicalBatch;
-              activeSpanStartSecRef.current = canonicalBatch.estimatedStartSec;
               setIsPlayingOfflineVoice(true);
-              playSrcOnPersistentElement(url, 1, canonicalSeekFraction);
+              playSrcOnPersistentElement(url, 1, canonicalSeekFraction, 0, canonicalBatch);
               return;
             }
           }
 
-          const batchKeySnap = buildFreeVoiceClipKey(voiceIdSnap, pitchSnap, batch.text);
-          const warmBatch = getWarmOfflineVoiceClipSync(batchKeySnap);
-          if (warmBatch) {
-            const url = storeInMemoryCache(batchKeySnap, warmBatch, true);
-            setIsPlayingOfflineVoice(true);
-            playSrcOnPersistentElement(url, 1, 0);
-            return;
-          }
-
-          if (isFreeVoiceOfflineOnly() && !hasOfflineClipsForBookRef.current) {
+          if (isFreeVoiceOfflineOnly() && !isCurrentChapterOffline && !hasOfflineClipsForBookRef.current) {
             setIsBuffering(false);
             setIsPlayingOfflineVoice(false);
             setSpeechNotice(
@@ -1478,14 +1537,21 @@ export function useAudioEngine({
             return;
           }
 
-          // When online and no offline clips are saved for this book, stream directly inside the user tap gesture (0ms wait)
-          if (!isFreeVoiceOfflineOnly() && !hasOfflineClipsForBookRef.current) {
+          // When online and this chapter isn't downloaded offline, stream directly inside tap/ended (0ms wait)
+          if (!isFreeVoiceOfflineOnly() && !isCurrentChapterOffline) {
             setIsBuffering(true);
             setIsPlayingOfflineVoice(false);
             const streamUrl = buildFreeStreamUrl(batch.text);
-            playSrcOnPersistentElement(streamUrl, 1, 0);
+            playSrcOnPersistentElement(streamUrl, 1, 0, 0, batch);
             if (!isFreeVoiceSaveDataActive()) {
-              void fetchElevenLabsClip(batch.text).catch(() => {});
+              window.setTimeout(() => {
+                if (
+                  sessionId === speechSessionRef.current &&
+                  isPlayingRef.current
+                ) {
+                  void fetchElevenLabsClip(batch.text).catch(() => {});
+                }
+              }, 1400);
             }
             return;
           }
@@ -1501,8 +1567,7 @@ export function useAudioEngine({
           );
 
           void (async () => {
-            // Check canonical downloaded 650-char clip first (supports initial play, skip, seek & Read Along tap!)
-            if (canonicalBatch) {
+            if (canonicalBatch && allowCanonicalMidClipSeek) {
               const canonicalKey = buildFreeVoiceClipKey(
                 voiceIdSnap,
                 pitchSnap,
@@ -1514,10 +1579,14 @@ export function useAudioEngine({
                 const url = storeInMemoryCache(canonicalKey, canonicalOfflineBlob, true);
                 resolvedBatch = canonicalBatch;
                 resolvedNextSpanIdx = canonicalBatch.endIdx + 1;
-                activeBatchRef.current = canonicalBatch;
-                activeSpanStartSecRef.current = canonicalBatch.estimatedStartSec;
                 setIsPlayingOfflineVoice(true);
-                playSrcOnPersistentElement(url, 1, canonicalSeekFraction);
+                playSrcOnPersistentElement(
+                  url,
+                  1,
+                  canonicalSeekFraction,
+                  0,
+                  canonicalBatch
+                );
                 return;
               }
             }
@@ -1531,10 +1600,8 @@ export function useAudioEngine({
                 const url = storeInMemoryCache(fullKey, fullOfflineBlob, true);
                 resolvedBatch = fullProbe;
                 resolvedNextSpanIdx = fullProbe.endIdx + 1;
-                activeBatchRef.current = fullProbe;
-                activeSpanStartSecRef.current = fullProbe.estimatedStartSec;
                 setIsPlayingOfflineVoice(true);
-                playSrcOnPersistentElement(url, 1, 0);
+                playSrcOnPersistentElement(url, 1, 0, 0, fullProbe);
                 return;
               }
             }
@@ -1547,7 +1614,7 @@ export function useAudioEngine({
               if (batchOfflineBlob) {
                 const url = storeInMemoryCache(batchKey, batchOfflineBlob, true);
                 setIsPlayingOfflineVoice(true);
-                playSrcOnPersistentElement(url, 1, 0);
+                playSrcOnPersistentElement(url, 1, 0, 0, batch);
                 return;
               }
             }
@@ -1568,9 +1635,16 @@ export function useAudioEngine({
             // Fall back to live MP3 stream and kick off caching via prefetchUpcomingBatches
             setIsPlayingOfflineVoice(false);
             const streamUrl = buildFreeStreamUrl(batch.text);
-            playSrcOnPersistentElement(streamUrl, 1, 0);
+            playSrcOnPersistentElement(streamUrl, 1, 0, 0, batch);
             if (!isFreeVoiceSaveDataActive()) {
-              void fetchElevenLabsClip(batch.text).catch(() => {});
+              window.setTimeout(() => {
+                if (
+                  sessionId === speechSessionRef.current &&
+                  isPlayingRef.current
+                ) {
+                  void fetchElevenLabsClip(batch.text).catch(() => {});
+                }
+              }, 1400);
             }
           })();
           return;
@@ -1688,8 +1762,10 @@ export function useAudioEngine({
     const collectKeys = () => {
       void getOfflineVoiceSummary()
         .then((summary) => {
-          hasOfflineClipsForBookRef.current = summary.chapters.some(
-            (c) => c.bookId === activeBook.id
+          const matchingChapters = summary.chapters.filter((c) => c.bookId === activeBook.id);
+          hasOfflineClipsForBookRef.current = matchingChapters.length > 0;
+          downloadedChaptersForBookRef.current = new Set(
+            matchingChapters.map((c) => c.chapterIndex)
           );
         })
         .catch(() => {});
@@ -2416,6 +2492,13 @@ export function useAudioEngine({
 
     const nowMs = Date.now();
     if (audioModeRef.current === 'cloud') {
+      if (
+        activeClipSrcRef.current &&
+        el.src !== activeClipSrcRef.current &&
+        el.currentSrc !== activeClipSrcRef.current
+      ) {
+        return;
+      }
       const batch = activeBatchRef.current;
       if (batch) {
         const effectiveDur =
@@ -2426,8 +2509,8 @@ export function useAudioEngine({
         const estTime = batch.estimatedStartSec + fraction * batch.estimatedDurationSec;
         setCurrentTime(estTime);
 
-        // Belt-and-suspenders background prefetch once clip passes 25% progress
-        if (fraction >= 0.25 && midClipPrefetchKeyRef.current !== batch.text) {
+        // Belt-and-suspenders background prefetch once clip passes 30% progress
+        if (fraction >= 0.3 && midClipPrefetchKeyRef.current !== batch.text) {
           midClipPrefetchKeyRef.current = batch.text;
           prefetchUpcomingBatches(chapterIndexRef.current, batch.endIdx + 1);
         }
@@ -2485,10 +2568,11 @@ export function useAudioEngine({
     if (isPrimingAudioRef.current) return;
     setIsBuffering(false);
     freeConsecutiveFailsRef.current = 0;
-    if (audioModeRef.current === 'cloud' && activeBatchRef.current && isPlayingRef.current) {
-      prefetchUpcomingBatches(chapterIndexRef.current, activeBatchRef.current.endIdx + 1);
+    audioRetryKeyRef.current = '';
+    if (bookAudioCtxRef.current?.state === 'suspended' && bookRoutedElRef.current === audioRef.current) {
+      void bookAudioCtxRef.current.resume().catch(() => {});
     }
-  }, [prefetchUpcomingBatches]);
+  }, []);
 
   const onAudioWaiting = useCallback(() => {
     if (isPrimingAudioRef.current) return;
@@ -2571,13 +2655,24 @@ export function useAudioEngine({
 
     const batch = activeBatchRef.current;
     if (audioModeRef.current === 'cloud' && batch) {
+      if (
+        activeClipSrcRef.current &&
+        el &&
+        el.src !== activeClipSrcRef.current &&
+        el.currentSrc !== activeClipSrcRef.current
+      ) {
+        return;
+      }
+
       const { cacheKey } = buildElevenLabsCacheParams(batch.text);
-      const retryToken = `${cacheKey}:${chapterIndexRef.current}:${sentenceIndexRef.current}`;
       const isFree = voiceEngineRef.current === 'browser';
       const offlineOnly = isFree && isFreeVoiceOfflineOnly();
 
-      if (audioRetryKeyRef.current !== retryToken) {
-        audioRetryKeyRef.current = retryToken;
+      if (freeConsecutiveFailsRef.current < 2) {
+        const attempt = freeConsecutiveFailsRef.current + 1;
+        freeConsecutiveFailsRef.current = attempt;
+        audioRetryKeyRef.current = `${cacheKey}:${attempt}`;
+
         // Drop any stale blob URL before retrying
         const staleUrl = elevenLabsCacheRef.current.get(cacheKey);
         if (staleUrl) {
@@ -2588,6 +2683,7 @@ export function useAudioEngine({
             // Ignore
           }
         }
+
         const sessionAtError = speechSessionRef.current;
         setIsBuffering(true);
 
@@ -2630,6 +2726,7 @@ export function useAudioEngine({
             0.5,
             Math.min(2.2, playbackRateRef.current / Math.max(0.5, activeClipApiSpeedRef.current))
           );
+          activeClipSrcRef.current = retryUrl;
           target.defaultPlaybackRate = targetRate;
           target.src = retryUrl;
           target.playbackRate = targetRate;
@@ -2645,19 +2742,12 @@ export function useAudioEngine({
           });
         };
 
+        const delayMs = attempt === 1 ? 220 : 650;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
           void tryRetry();
         } else {
-          fallbackReadRef.current = window.setTimeout(() => void tryRetry(), 220);
+          fallbackReadRef.current = window.setTimeout(() => void tryRetry(), delayMs);
         }
-        return;
-      }
-
-      // If this batch failed twice during long background playback, skip cleanly to next batch once rather than halting
-      const spans = chapterSentencesRef.current;
-      if (freeConsecutiveFailsRef.current < 1 && batch.endIdx + 1 < spans.length) {
-        freeConsecutiveFailsRef.current += 1;
-        speakFrom(chapterIndexRef.current, batch.endIdx + 1, true);
         return;
       }
     }
@@ -2670,7 +2760,6 @@ export function useAudioEngine({
     buildElevenLabsCacheParams,
     fetchElevenLabsClip,
     markProgrammaticAudioChange,
-    speakFrom,
     stopAll,
     storeInMemoryCache,
   ]);
