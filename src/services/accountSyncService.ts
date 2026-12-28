@@ -691,7 +691,7 @@ export async function savePreferencesToCloud(
       paragraphPauseMs: clampInt(prefs.paragraphPauseMs, 0, 5000, 650),
       ambientSound: clampStr(prefs.ambientSound, 60) || 'off',
       ambientVolume: clampNum(prefs.ambientVolume, 0, 1, 0.2),
-      audioVolume: clampNum(prefs.audioVolume, 0, 1, 0.92),
+      audioVolume: clampNum(prefs.audioVolume, 0, 2.5, 0.92),
       bassGain: clampNum(prefs.eq?.bassGain, -15, 15, 0),
       midGain: clampNum(prefs.eq?.midGain, -15, 15, 0),
       trebleGain: clampNum(prefs.eq?.trebleGain, -15, 15, 0),

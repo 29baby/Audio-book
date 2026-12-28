@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ambientEngine } from '../services/ambientAudio';
+import { musicEngine } from '../services/musicEngine';
 import {
   buildChapterFreeVoiceBatches,
   buildFreeVoiceClipKey,
@@ -240,6 +241,10 @@ export function useAudioEngine({
   const [rawVoices, setRawVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [sleepOption, setSleepOption] = useState<SleepTimerOption>('off');
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [isMusicActive, setIsMusicActive] = useState<boolean>(() => {
+    const ms = musicEngine.getState();
+    return ms.isPlaying || ms.previewPlaying;
+  });
   const [hydratedState, setHydratedState] = useState<{
     bookId: string;
     chapters: Chapter[];
@@ -250,6 +255,9 @@ export function useAudioEngine({
   } | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const bookAudioCtxRef = useRef<AudioContext | null>(null);
+  const bookGainNodeRef = useRef<GainNode | null>(null);
+  const bookRoutedElRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const loadedBookIdRef = useRef<string | null>(null);
   const speechSessionRef = useRef(0);
@@ -335,6 +343,71 @@ export function useAudioEngine({
   paragraphPauseRef.current = paragraphPauseMs;
   audioVolumeRef.current = audioVolume;
   sleepOptionRef.current = sleepOption;
+
+  const ensureBookGainRouted = useCallback((el: HTMLAudioElement | null): GainNode | null => {
+    if (!el || typeof window === 'undefined') return null;
+    if (bookRoutedElRef.current === el && bookGainNodeRef.current) {
+      if (bookAudioCtxRef.current && bookAudioCtxRef.current.state === 'suspended') {
+        void bookAudioCtxRef.current.resume().catch(() => {});
+      }
+      return bookGainNodeRef.current;
+    }
+    try {
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtxCtor) return null;
+      const ctx = bookAudioCtxRef.current ?? new AudioCtxCtor();
+      bookAudioCtxRef.current = ctx;
+      const source = ctx.createMediaElementSource(el);
+      const gain = ctx.createGain();
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -4;
+      limiter.knee.value = 10;
+      limiter.ratio.value = 10;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.12;
+      source.connect(gain);
+      gain.connect(limiter);
+      limiter.connect(ctx.destination);
+      bookGainNodeRef.current = gain;
+      bookRoutedElRef.current = el;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      return gain;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const applyBookVolume = useCallback(
+    (el: HTMLAudioElement | null, rawVol: number, tryRoute = true) => {
+      if (!el) return;
+      const clamped = Math.max(0, Math.min(2.5, Number.isFinite(rawVol) ? rawVol : 0.92));
+      const gain = tryRoute ? ensureBookGainRouted(el) : bookGainNodeRef.current;
+      if (gain && bookRoutedElRef.current === el) {
+        try {
+          el.volume = 1;
+        } catch {
+          // iOS read-only volume
+        }
+        const ctx = bookAudioCtxRef.current;
+        if (ctx) {
+          gain.gain.setTargetAtTime(clamped, ctx.currentTime, 0.015);
+        } else {
+          gain.gain.value = clamped;
+        }
+        return;
+      }
+      try {
+        el.volume = Math.max(0, Math.min(1, clamped));
+      } catch {
+        // ignore read-only volume
+      }
+    },
+    [ensureBookGainRouted]
+  );
 
   const effectiveChapters = useMemo<Chapter[]>(() => {
     if (!activeBook) return [];
@@ -1029,6 +1102,7 @@ export function useAudioEngine({
     setIsPlaying(false);
     isPlayingRef.current = false;
     setIsPlayingOfflineVoice(false);
+    musicEngine.setBookPlaying(false);
     ambientEngine.stopFromBook();
     ambientEngine.stopKeepAlive();
     releaseWakeLock();
@@ -1172,6 +1246,8 @@ export function useAudioEngine({
           setSleepOption('off');
           setSleepRemainingSec(null);
           stopAll();
+          musicEngine.pause();
+          musicEngine.pausePreview();
           const lastSpanInChunk = resolvedBatch ? spans[resolvedBatch.endIdx] : span;
           if (targetChIdx + 1 < chapters.length) {
             persistProgress(book, targetChIdx + 1, 0, 0, false);
@@ -1248,7 +1324,7 @@ export function useAudioEngine({
             markProgrammaticAudioChange();
             el.src = srcUrl;
           }
-          el.volume = Math.max(0, Math.min(1, audioVolumeRef.current));
+          applyBookVolume(el, audioVolumeRef.current, true);
           if (Math.abs(el.playbackRate - targetRate) > 0.01) {
             el.playbackRate = targetRate;
           }
@@ -1723,7 +1799,7 @@ export function useAudioEngine({
             markProgrammaticAudioChange(250);
             audioRef.current.src = url;
             audioRef.current.playbackRate = playbackRateRef.current;
-            audioRef.current.volume = audioVolumeRef.current;
+            applyBookVolume(audioRef.current, audioVolumeRef.current, false);
             audioRef.current.load();
           }
           setIsLoadingAudio(false);
@@ -1881,9 +1957,9 @@ export function useAudioEngine({
 
   useEffect(() => {
     if (audioRef.current) {
-      audioRef.current.volume = Math.max(0, Math.min(1, audioVolume));
+      applyBookVolume(audioRef.current, audioVolume, true);
     }
-  }, [audioVolume]);
+  }, [audioVolume, applyBookVolume]);
 
   // Ambient sound sync (leaves standalone background music playing if user enabled it)
   useEffect(() => {
@@ -1898,6 +1974,26 @@ export function useAudioEngine({
     ambientEngine.setVolume(ambientVolume);
   }, [ambientVolume]);
 
+  // Automatically duck background music while book audio is playing and restore on pause
+  useEffect(() => {
+    musicEngine.setBookPlaying(isPlaying);
+  }, [isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      musicEngine.setBookPlaying(false);
+    };
+  }, []);
+
+  // Track whether background music or a preview is active so the sleep timer
+  // can count down and stop audio even when the book itself is paused.
+  useEffect(() => {
+    return musicEngine.subscribe((ms) => {
+      const active = ms.isPlaying || ms.previewPlaying;
+      setIsMusicActive((prev) => (prev === active ? prev : active));
+    });
+  }, []);
+
   // Sleep timer
   useEffect(() => {
     if (sleepOption === 'off' || sleepOption === 'chapter') {
@@ -1908,20 +2004,20 @@ export function useAudioEngine({
   }, [sleepOption]);
 
   useEffect(() => {
-    if (!isPlaying || sleepRemainingSec === null) return;
+    if ((!isPlaying && !isMusicActive) || sleepRemainingSec === null) return;
+    if (sleepRemainingSec <= 0) {
+      stopAll();
+      musicEngine.pause();
+      musicEngine.pausePreview();
+      setSleepOption('off');
+      setSleepRemainingSec(null);
+      return;
+    }
     const id = window.setInterval(() => {
-      setSleepRemainingSec((prev) => {
-        if (prev === null) return null;
-        if (prev <= 1) {
-          stopAll();
-          setSleepOption('off');
-          return null;
-        }
-        return prev - 1;
-      });
+      setSleepRemainingSec((prev) => (prev === null ? null : Math.max(0, prev - 1)));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isPlaying, sleepRemainingSec, stopAll]);
+  }, [isPlaying, isMusicActive, sleepRemainingSec, stopAll]);
 
   // Track real listening time
   useEffect(() => {
@@ -2002,7 +2098,7 @@ export function useAudioEngine({
           0.5,
           Math.min(2.2, playbackRateRef.current / Math.max(0.5, activeClipApiSpeedRef.current))
         );
-        el.volume = Math.max(0, Math.min(1, audioVolumeRef.current));
+        applyBookVolume(el, audioVolumeRef.current, true);
         if (Math.abs(el.playbackRate - targetRate) > 0.01) {
           el.playbackRate = targetRate;
         }

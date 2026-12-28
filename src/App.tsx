@@ -1519,6 +1519,10 @@ function AuthenticatedFolio({
               engine.jumpToSentence(chIdx, sentIdx, true)
             }
             onChangeRate={(rate) => handleUpdatePrefs({ playbackRate: rate })}
+            audioVolume={state.preferences.audioVolume}
+            onChangeAudioVolume={(vol) =>
+              handleUpdatePrefs({ audioVolume: Math.max(0, Math.min(2.5, vol)) })
+            }
             onChangeSleepOption={(opt: SleepTimerOption) =>
               engine.setSleepOption(opt)
             }

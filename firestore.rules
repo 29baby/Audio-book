@@ -594,7 +594,7 @@ service cloud.firestore {
       data.ambientSound is string &&
       data.ambientSound.size() <= 60 &&
       isValidNumber(data.ambientVolume, 0, 1) &&
-      isValidNumber(data.audioVolume, 0, 1) &&
+      isValidNumber(data.audioVolume, 0, 2.5) &&
       isValidNumber(data.bassGain, -15, 15) &&
       isValidNumber(data.midGain, -15, 15) &&
       isValidNumber(data.trebleGain, -15, 15) &&

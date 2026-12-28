@@ -18,6 +18,7 @@ import {
   saveTrackCoverForOffline,
 } from './musicCoverStore';
 import type { CloudMusicState } from './accountSyncService';
+import { youtubePlayer } from './youtubePlayer';
 
 export type RepeatMode = 'all' | 'one' | 'off';
 export type MusicFilter = 'All' | 'Favorites' | 'Saved Genres' | 'Offline' | MusicGenre;
@@ -52,6 +53,8 @@ export interface MusicPlayerState {
   previewFullBytes: number | null;
   previewFromOffline: boolean;
   previewError: string | null;
+  isYouTubeTrack: boolean;
+  isBackgroundDucked: boolean;
 }
 
 interface CachedPreviewEntry {
@@ -406,6 +409,7 @@ class MusicPlayerEngine {
   private mediaElementRouted = false;
   private usingWebAudioOffline = false;
   private usingOfflineFallbackEl = false;
+  private usingYouTube = false;
   private activeOfflineBuffer: AudioBuffer | null = null;
   private activeOfflineSource: AudioBufferSourceNode | null = null;
   private offlineStartCtxTime = 0;
@@ -471,6 +475,8 @@ class MusicPlayerEngine {
   private lastRecordedTrackEventKey = '';
   private cloudEmitSuppressed = false;
   private pendingCloudPosition = 0;
+  private isBookPlaying = false;
+  private volumeRampRafs = new WeakMap<HTMLAudioElement, number>();
 
   constructor() {
     const saved = loadSavedMusicPrefs(null);
@@ -513,6 +519,51 @@ class MusicPlayerEngine {
     }
     this.rebuildQueue(undefined, false);
     if (typeof window !== 'undefined') {
+      youtubePlayer.setCallbacks({
+        onStatusChange: (status, errMsg) => {
+          if (!this.usingYouTube) return;
+          if (status === 'loading') {
+            this.isLoading = true;
+            this.error = null;
+            this.emit();
+          } else if (status === 'playing') {
+            this.isLoading = false;
+            this.isPlaying = true;
+            this.error = null;
+            this.updateMediaSession();
+            this.notifyCloudChange();
+            this.emit();
+          } else if (status === 'paused') {
+            this.isLoading = false;
+            this.isPlaying = false;
+            this.updateMediaSession();
+            this.notifyCloudChange();
+            this.emit();
+          } else if (status === 'ended') {
+            this.isLoading = false;
+            this.isPlaying = false;
+            if (this.repeat === 'one' && this.currentTrack?.youtubeId) {
+              this.currentTime = 0;
+              youtubePlayer.seekTo(0);
+              youtubePlayer.play();
+              this.emit();
+              return;
+            }
+            this.advance(1, true, { isAutoAdvance: true });
+          } else if (status === 'error') {
+            this.isLoading = false;
+            this.isPlaying = false;
+            this.error = errMsg ?? 'Unable to play this YouTube track.';
+            this.emit();
+          }
+        },
+        onTimeUpdate: (ct, dur) => {
+          if (!this.usingYouTube) return;
+          this.currentTime = ct;
+          if (dur > 0) this.duration = dur;
+          this.emit();
+        },
+      });
       void this.hydrateOfflineIndex();
       document.addEventListener('visibilitychange', () => {
         if (
@@ -540,7 +591,7 @@ class MusicPlayerEngine {
       configureAudioSessionPlayback();
       const ctx = new Ctor();
       const gain = ctx.createGain();
-      gain.gain.value = perceptualVolume(this.volume);
+      gain.gain.value = perceptualVolume(this.getEffectiveVolume(this.volume));
       gain.connect(ctx.destination);
       try {
         const analyser = ctx.createAnalyser();
@@ -576,15 +627,22 @@ class MusicPlayerEngine {
     }
   }
 
+  private getEffectiveVolume(rawVol = this.volume): number {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(rawVol) ? rawVol : 0));
+    if (!this.isBookPlaying) return clamped;
+    if (clamped <= 0) return 0;
+    // Keep music as a calm background bed under book narration even when slider is raised
+    return Math.min(0.26, clamped * 0.28);
+  }
+
   private applyMasterGain(vol: number, smooth = true): void {
-    const clamped = Math.max(0, Math.min(1, vol));
-    const target = perceptualVolume(clamped);
+    const target = perceptualVolume(this.getEffectiveVolume(vol));
     if (!this.masterGain || !this.audioCtx) return;
     const now = this.audioCtx.currentTime;
     try {
       this.masterGain.gain.cancelScheduledValues(now);
       if (smooth && this.audioCtx.state === 'running') {
-        this.masterGain.gain.setTargetAtTime(target, now, 0.015);
+        this.masterGain.gain.setTargetAtTime(target, now, 0.08);
       } else {
         this.masterGain.gain.setValueAtTime(target, now);
       }
@@ -1021,12 +1079,7 @@ class MusicPlayerEngine {
         ? source.recentHistory.filter((id) => typeof id === 'string' && validIds.has(id)).slice(0, 50)
         : [];
 
-      if (this.isVolumeLocked()) {
-        this.applyMasterGain(this.volume, false);
-      }
-      if (this.audio) this.applyElementVolume(this.audio, this.volume);
-      if (this.offlineFallbackAudio) this.applyElementVolume(this.offlineFallbackAudio, this.volume);
-      if (this.previewAudio) this.applyElementVolume(this.previewAudio, this.volume);
+      this.syncActiveOutputVolumes(false);
 
       if (snap?.currentTrackId && !this.isPlaying) {
         const found = this.findTrackById(snap.currentTrackId);
@@ -1186,26 +1239,96 @@ class MusicPlayerEngine {
     }
   }
 
-  private applyElementVolume(el: HTMLAudioElement, vol: number): void {
-    const clamped = Math.max(0, Math.min(1, vol));
-    if (clamped <= 0) {
-      el.muted = true;
-      if (!this.isVolumeLocked()) {
-        el.volume = 0;
-      }
-      return;
+  private cancelElementVolumeRamp(el: HTMLAudioElement): void {
+    const rafId = this.volumeRampRafs.get(el);
+    if (typeof rafId === 'number' && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(rafId);
+      this.volumeRampRafs.delete(el);
     }
-    el.muted = false;
+  }
+
+  private applyElementVolume(el: HTMLAudioElement, vol: number, smooth = false): void {
+    this.cancelElementVolumeRamp(el);
+    const effective = this.getEffectiveVolume(vol);
+
     if (this.mediaElementRouted && el === this.audio) {
       // Routed through masterGain — keep element at unity to avoid double attenuation
-      if (!this.isVolumeLocked()) {
-        el.volume = 1;
+      if (effective <= 0) {
+        el.muted = true;
+        if (!this.isVolumeLocked()) {
+          el.volume = 0;
+        }
+      } else {
+        el.muted = false;
+        if (!this.isVolumeLocked()) {
+          el.volume = 1;
+        }
       }
       return;
     }
-    if (!this.isVolumeLocked()) {
-      el.volume = Math.max(0.01, perceptualVolume(clamped));
+
+    if (this.isVolumeLocked()) {
+      el.muted = effective <= 0;
+      return;
     }
+
+    const targetVol = effective <= 0 ? 0 : Math.max(0.01, perceptualVolume(effective));
+    const startVol = el.muted ? 0 : el.volume;
+
+    if (
+      !smooth ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function' ||
+      Math.abs(targetVol - startVol) < 0.002
+    ) {
+      el.muted = effective <= 0;
+      el.volume = targetVol;
+      return;
+    }
+
+    if (effective > 0) {
+      el.muted = false;
+    }
+
+    const durationMs = 320;
+    const startTs = performance.now();
+
+    const step = (now: number) => {
+      const progress = Math.min(1, (now - startTs) / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const nextVal = startVol + (targetVol - startVol) * eased;
+      el.volume = Math.max(0, Math.min(1, nextVal));
+      if (progress < 1) {
+        const nextId = window.requestAnimationFrame(step);
+        this.volumeRampRafs.set(el, nextId);
+      } else {
+        this.volumeRampRafs.delete(el);
+        el.volume = targetVol;
+        if (effective <= 0) {
+          el.muted = true;
+        }
+      }
+    };
+
+    const initialId = window.requestAnimationFrame(step);
+    this.volumeRampRafs.set(el, initialId);
+  }
+
+  private syncActiveOutputVolumes(smooth = true): void {
+    if (this.isVolumeLocked()) {
+      this.resumeAudioContext();
+    }
+    this.applyMasterGain(this.volume, smooth);
+    if (this.audio) {
+      this.applyElementVolume(this.audio, this.volume, smooth);
+    }
+    if (this.offlineFallbackAudio) {
+      this.applyElementVolume(this.offlineFallbackAudio, this.volume, smooth);
+    }
+    if (this.previewAudio) {
+      this.applyElementVolume(this.previewAudio, this.volume, smooth);
+    }
+    youtubePlayer.setVolume(this.getEffectiveVolume(this.volume));
   }
 
   private buildTrackSrc(track: MusicTrack, cacheBust = false): string {
@@ -1519,6 +1642,8 @@ class MusicPlayerEngine {
       previewFullBytes: this.previewFullBytes,
       previewFromOffline: this.previewFromOffline,
       previewError: this.previewError,
+      isYouTubeTrack: Boolean(this.currentTrack?.youtubeId),
+      isBackgroundDucked: this.isBookPlaying,
     };
   }
 
@@ -1724,11 +1849,31 @@ class MusicPlayerEngine {
     this.currentTrack = track;
     this.recordHistory(track.id);
     this.currentTime = 0;
-    this.duration = 0;
+    this.duration = track.youtubeId && track.duration ? track.duration : 0;
     this.error = null;
     this.isPlayingOffline = false;
     this.isPlaying = false;
     this.isLoading = true;
+
+    // Route YouTube tracks through the keyless YouTube IFrame Player API
+    if (track.youtubeId) {
+      this.usingYouTube = true;
+      this.usingWebAudioOffline = false;
+      this.usingOfflineFallbackEl = false;
+      this.emit();
+      this.updateMediaSession();
+      void youtubePlayer.loadAndPlay(track.youtubeId, {
+        title: track.title,
+        artist: track.artist,
+        volume: this.getEffectiveVolume(this.volume),
+      });
+      return;
+    }
+
+    if (this.usingYouTube) {
+      this.usingYouTube = false;
+      youtubePlayer.stop();
+    }
     this.emit();
 
     const playOfflineViaElement = (blob: Blob) => {
@@ -1933,6 +2078,11 @@ class MusicPlayerEngine {
   }
 
   public async downloadTrack(track: MusicTrack): Promise<boolean> {
+    if (track.youtubeId) {
+      this.error = 'YouTube tracks stream directly and cannot be saved offline.';
+      this.emit();
+      return false;
+    }
     if (this.downloadedIds.has(track.id)) {
       if (!getCachedTrackCoverUrl(track.id)) {
         void saveTrackCoverForOffline(track.id);
@@ -2170,6 +2320,10 @@ class MusicPlayerEngine {
   }
 
   public async startPreview(track: MusicTrack): Promise<void> {
+    if (track.youtubeId) {
+      this.playTrack(track);
+      return;
+    }
     const el = this.ensurePreviewAudio();
     if (!el) return;
 
@@ -2435,6 +2589,15 @@ class MusicPlayerEngine {
     if (!this.currentTrack) return;
     this.resumeAudioContext();
     this.stopPreview(true);
+    if (this.currentTrack.youtubeId) {
+      this.usingYouTube = true;
+      this.error = null;
+      this.isLoading = true;
+      this.emit();
+      youtubePlayer.setVolume(this.getEffectiveVolume(this.volume));
+      youtubePlayer.play();
+      return;
+    }
     if (this.usingWebAudioOffline && this.activeOfflineBuffer) {
       this.startOfflineBufferPlayback(
         this.activeOfflineBuffer,
@@ -2469,6 +2632,15 @@ class MusicPlayerEngine {
 
   public pause(): void {
     this.clearAsyncTimers();
+    if (this.usingYouTube) {
+      youtubePlayer.pause();
+      this.isPlaying = false;
+      this.isLoading = false;
+      this.updateMediaSession();
+      this.notifyCloudChange();
+      this.emit();
+      return;
+    }
     if (this.usingWebAudioOffline) {
       if (this.isPlaying && this.audioCtx && this.activeOfflineBuffer) {
         this.offlinePauseOffset = Math.max(
@@ -2497,6 +2669,10 @@ class MusicPlayerEngine {
   public stop(): void {
     this.playGeneration += 1;
     this.clearAsyncTimers();
+    if (this.usingYouTube) {
+      this.usingYouTube = false;
+      youtubePlayer.stop();
+    }
     this.stopOfflineBufferSource(true);
     this.pauseAllHtmlAudio(true);
     if (this.audio) {
@@ -2571,6 +2747,12 @@ class MusicPlayerEngine {
     if (!Number.isFinite(seconds)) return;
     const maxDur = this.duration > 0 ? this.duration : 0;
     const clamped = Math.max(0, maxDur > 0 ? Math.min(maxDur, seconds) : seconds);
+    if (this.usingYouTube) {
+      this.currentTime = clamped;
+      youtubePlayer.seekTo(clamped);
+      this.emit();
+      return;
+    }
     if (this.usingWebAudioOffline && this.activeOfflineBuffer) {
       this.offlinePauseOffset = clamped;
       this.currentTime = clamped;
@@ -2602,23 +2784,19 @@ class MusicPlayerEngine {
     this.emit();
   }
 
+  public setBookPlaying(playing: boolean): void {
+    const next = Boolean(playing);
+    if (this.isBookPlaying === next) return;
+    this.isBookPlaying = next;
+    this.syncActiveOutputVolumes(true);
+    this.emit();
+  }
+
   public setVolume(vol: number): void {
     const next = Math.max(0, Math.min(1, vol));
     this.volume = next;
     this.persist();
-    if (this.isVolumeLocked()) {
-      this.resumeAudioContext();
-      this.applyMasterGain(next, true);
-    }
-    if (this.audio) {
-      this.applyElementVolume(this.audio, next);
-    }
-    if (this.offlineFallbackAudio) {
-      this.applyElementVolume(this.offlineFallbackAudio, next);
-    }
-    if (this.previewAudio) {
-      this.applyElementVolume(this.previewAudio, next);
-    }
+    this.syncActiveOutputVolumes(false);
     this.emit();
   }
 }

@@ -14,7 +14,7 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { GoogleGenAI } from '@google/genai';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { MUSIC_CATALOG, MUSIC_STREAM_URLS } from './src/data/musicCatalog.ts';
+import { MUSIC_ARTWORK_URLS, MUSIC_CATALOG, MUSIC_STREAM_URLS } from './src/data/musicCatalog.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2227,30 +2227,35 @@ function getDeepgramKey(): string {
 }
 
 const FREE_NEURAL_VOICES = [
+  // American & British Female (top)
   { profileId: 'clara-us', voiceId: 'en-US-AvaNeural', name: 'Clara', gender: 'female', accent: 'American' },
   { profileId: 'emma-us', voiceId: 'en-US-EmmaMultilingualNeural', name: 'Emma', gender: 'female', accent: 'American' },
+  { profileId: 'ava-multi-us', voiceId: 'en-US-AvaMultilingualNeural', name: 'Ava', gender: 'female', accent: 'American' },
+  { profileId: 'jenny-us', voiceId: 'en-US-JennyNeural', name: 'Jenny', gender: 'female', accent: 'American' },
   { profileId: 'aria-us', voiceId: 'en-US-AriaNeural', name: 'Aria', gender: 'female', accent: 'American' },
   { profileId: 'michelle-us', voiceId: 'en-US-MichelleNeural', name: 'Michelle', gender: 'female', accent: 'American' },
   { profileId: 'eleanor-gb', voiceId: 'en-GB-SoniaNeural', name: 'Eleanor', gender: 'female', accent: 'British' },
   { profileId: 'libby-gb', voiceId: 'en-GB-LibbyNeural', name: 'Libby', gender: 'female', accent: 'British' },
-  { profileId: 'meera-in', voiceId: 'en-IN-NeerjaExpressiveNeural', name: 'Meera', gender: 'female', accent: 'Indian' },
+  { profileId: 'hollie-gb', voiceId: 'en-GB-HollieNeural', name: 'Hollie', gender: 'female', accent: 'British' },
+  // American & British Male (top)
+  { profileId: 'andrew-us', voiceId: 'en-US-AndrewMultilingualNeural', name: 'Andrew', gender: 'male', accent: 'American' },
+  { profileId: 'brian-us', voiceId: 'en-US-BrianMultilingualNeural', name: 'Brian', gender: 'male', accent: 'American' },
+  { profileId: 'marcus-us', voiceId: 'en-US-ChristopherNeural', name: 'Marcus', gender: 'male', accent: 'American' },
+  { profileId: 'guy-us', voiceId: 'en-US-GuyNeural', name: 'Guy', gender: 'male', accent: 'American' },
+  { profileId: 'eric-us', voiceId: 'en-US-EricNeural', name: 'Eric', gender: 'male', accent: 'American' },
+  { profileId: 'steffan-us', voiceId: 'en-US-SteffanNeural', name: 'Steffan', gender: 'male', accent: 'American' },
+  { profileId: 'roger-us', voiceId: 'en-US-RogerNeural', name: 'Roger', gender: 'male', accent: 'American' },
+  { profileId: 'thomas-gb', voiceId: 'en-GB-ThomasNeural', name: 'Thomas', gender: 'male', accent: 'British' },
+  { profileId: 'arthur-gb', voiceId: 'en-GB-RyanNeural', name: 'Arthur', gender: 'male', accent: 'British' },
+  { profileId: 'oliver-gb', voiceId: 'en-GB-OliverNeural', name: 'Oliver', gender: 'male', accent: 'British' },
+  // Other accents
   { profileId: 'sienna-au', voiceId: 'en-AU-NatashaNeural', name: 'Sienna', gender: 'female', accent: 'Australian' },
   { profileId: 'aoife-ie', voiceId: 'en-GB-HollieNeural', name: 'Aoife', gender: 'female', accent: 'Irish' },
   { profileId: 'emily-ie', voiceId: 'en-IE-EmilyNeural', name: 'Emily', gender: 'female', accent: 'Irish' },
   { profileId: 'chloe-ca', voiceId: 'en-CA-ClaraNeural', name: 'Chloe', gender: 'female', accent: 'Canadian' },
-  { profileId: 'leah-za', voiceId: 'en-ZA-LeahNeural', name: 'Leah', gender: 'female', accent: 'South African' },
-  { profileId: 'marcus-us', voiceId: 'en-US-ChristopherNeural', name: 'Marcus', gender: 'male', accent: 'American' },
-  { profileId: 'andrew-us', voiceId: 'en-US-AndrewMultilingualNeural', name: 'Andrew', gender: 'male', accent: 'American' },
-  { profileId: 'brian-us', voiceId: 'en-US-BrianMultilingualNeural', name: 'Brian', gender: 'male', accent: 'American' },
-  { profileId: 'guy-us', voiceId: 'en-US-GuyNeural', name: 'Guy', gender: 'male', accent: 'American' },
-  { profileId: 'arthur-gb', voiceId: 'en-GB-RyanNeural', name: 'Arthur', gender: 'male', accent: 'British' },
-  { profileId: 'oliver-gb', voiceId: 'en-GB-OliverNeural', name: 'Oliver', gender: 'male', accent: 'British' },
-  { profileId: 'rohan-in', voiceId: 'en-IN-PrabhatNeural', name: 'Rohan', gender: 'male', accent: 'Indian' },
-  { profileId: 'callum-sc', voiceId: 'en-IE-ConnorNeural', name: 'Callum', gender: 'male', accent: 'Scottish' },
   { profileId: 'liam-au', voiceId: 'en-NZ-MitchellNeural', name: 'Liam', gender: 'male', accent: 'Australian' },
   { profileId: 'william-au', voiceId: 'en-AU-WilliamMultilingualNeural', name: 'William', gender: 'male', accent: 'Australian' },
   { profileId: 'noah-ca', voiceId: 'en-CA-LiamNeural', name: 'Noah', gender: 'male', accent: 'Canadian' },
-  { profileId: 'luke-za', voiceId: 'en-ZA-LukeNeural', name: 'Luke', gender: 'male', accent: 'South African' },
 ] as const;
 
 const FREE_PROFILE_TO_EDGE = new Map<string, string>(
@@ -2261,10 +2266,14 @@ const FREE_VOICE_FALLBACK_MAP: Record<string, string> = {
   'en-US-AndrewMultilingualNeural': 'en-US-GuyNeural',
   'en-US-BrianMultilingualNeural': 'en-US-ChristopherNeural',
   'en-US-EmmaMultilingualNeural': 'en-US-JennyNeural',
+  'en-US-AvaMultilingualNeural': 'en-US-AvaNeural',
   'en-US-AvaNeural': 'en-US-AriaNeural',
+  'en-US-EricNeural': 'en-US-GuyNeural',
+  'en-US-SteffanNeural': 'en-US-ChristopherNeural',
+  'en-US-RogerNeural': 'en-US-ChristopherNeural',
   'en-AU-WilliamMultilingualNeural': 'en-NZ-MitchellNeural',
-  'en-IN-NeerjaExpressiveNeural': 'en-IN-NeerjaNeural',
   'en-GB-HollieNeural': 'en-GB-LibbyNeural',
+  'en-GB-ThomasNeural': 'en-GB-RyanNeural',
 };
 const MAX_FREE_AUDIO_BYTES = 5 * 1024 * 1024;
 const FREE_TTS_FIRST_CHUNK_TIMEOUT_MS = 12_000;
@@ -4967,8 +4976,41 @@ async function startServer() {
 
     let found: { buffer: Buffer; mime: string } | null = null;
 
+    // 0. Pinned exact artwork URL from the curated Popular Songs catalog
+    const pinnedCoverUrl = Object.prototype.hasOwnProperty.call(MUSIC_ARTWORK_URLS, key)
+      ? MUSIC_ARTWORK_URLS[key]
+      : null;
+    if (pinnedCoverUrl) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const resp = await fetch(pinnedCoverUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'FolioAudioStudio/1.0',
+            Accept: 'image/webp,image/jpeg,image/png,image/*;q=0.8',
+          },
+          redirect: 'manual',
+        });
+        if (resp.ok) {
+          const rawMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          const lenHeader = Number(resp.headers.get('content-length') || 0);
+          if (rawMime.startsWith('image/') && lenHeader <= MAX_COVER_IMAGE_BYTES) {
+            const arrayBuf = await resp.arrayBuffer();
+            if (arrayBuf.byteLength >= 2500 && arrayBuf.byteLength <= MAX_COVER_IMAGE_BYTES) {
+              found = { buffer: Buffer.from(arrayBuf), mime: rawMime };
+            }
+          }
+        }
+      } catch {
+        // fall through to iTunes fallback
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     // 1. Internet Archive real album/release artwork
-    const iaMatch = sourceUrl.match(/https?:\/\/archive\.org\/download\/([^/]+)\//i);
+    const iaMatch = !found ? sourceUrl.match(/https?:\/\/archive\.org\/download\/([^/]+)\//i) : null;
     if (iaMatch && iaMatch[1]) {
       const identifier = decodeURIComponent(iaMatch[1]);
       const metaCoverUrl = await resolveArchiveCoverUrl(identifier);

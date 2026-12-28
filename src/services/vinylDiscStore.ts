@@ -558,6 +558,8 @@ const VINYL_GENRE_BASE_DEG_PER_SEC: Record<MusicGenre, number> = {
   Indie: 38,
   'Alt Hip-Hop, Neo-Soul & Alt R&B': 39,
   'Soultronica & Psychedelic R&B': 40,
+  'Popular Songs': 42,
+  Trending: 44,
   Pop: 41,
   'Hip-Hop': 43,
   Funk: 44,

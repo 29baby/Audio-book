@@ -18,6 +18,9 @@ import {
   SkipForward,
   Sliders,
   Trash2,
+  Volume1,
+  Volume2,
+  VolumeX,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -94,6 +97,8 @@ interface NowPlayingViewProps {
   onAddBookmark: (input: CreateBookmarkInput) => void;
   onJumpToBookmark: (bm: Bookmark) => void;
   onDeleteBookmark: (id: string) => void;
+  audioVolume?: number;
+  onChangeAudioVolume?: (volume: number) => void;
   onNotice?: (message: string) => void;
 }
 
@@ -152,6 +157,8 @@ export function NowPlayingView({
   onAddBookmark,
   onJumpToBookmark,
   onDeleteBookmark,
+  audioVolume = 0.92,
+  onChangeAudioVolume,
   onNotice,
 }: NowPlayingViewProps) {
   const [activeTab, setActiveTab] = useState<StudioTab>(
@@ -841,8 +848,60 @@ export function NowPlayingView({
             </button>
           </div>
 
+          {/* Book Reading Volume Control (0%–250% with clean limiter boost) */}
+          {onChangeAudioVolume && (
+            <div className="mt-5 flex items-center gap-2.5 px-1">
+              <button
+                type="button"
+                onClick={() => onChangeAudioVolume(audioVolume > 0 ? 0 : 1)}
+                aria-label={audioVolume > 0 ? 'Mute book volume' : 'Unmute book volume'}
+                title={audioVolume > 0 ? 'Mute' : 'Unmute'}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#49524b] hover:bg-[#efece4] hover:text-[#121614] dark:text-[#a4aba5] dark:hover:bg-[#242926] dark:hover:text-[#eae7e0] cursor-pointer transition-colors"
+              >
+                {audioVolume <= 0.01 ? (
+                  <VolumeX className="h-4 w-4" strokeWidth={2.2} />
+                ) : audioVolume < 0.8 ? (
+                  <Volume1 className="h-4 w-4" strokeWidth={2.2} />
+                ) : (
+                  <Volume2 className="h-4 w-4" strokeWidth={2.2} />
+                )}
+              </button>
+              <div className="relative flex h-6 flex-1 items-center">
+                <div className="pointer-events-none h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-75 ${
+                      audioVolume > 1
+                        ? 'bg-[#2a6b49] dark:bg-[#93c9aa]'
+                        : 'bg-[#1a3b2b] dark:bg-[#b8cfc0]'
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(0, (audioVolume / 2.5) * 100))}%` }}
+                  />
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2.5}
+                  step={0.05}
+                  value={Math.max(0, Math.min(2.5, audioVolume))}
+                  onChange={(e) => onChangeAudioVolume(Number(e.target.value))}
+                  aria-label="Book reading volume"
+                  className="folio-range absolute inset-0 w-full"
+                />
+              </div>
+              <span
+                className={`w-11 shrink-0 text-right text-xs font-semibold tabular-nums ${
+                  audioVolume > 1
+                    ? 'text-[#1a5235] dark:text-[#93c9aa]'
+                    : 'text-[#5a635c] dark:text-[#98a19a]'
+                }`}
+              >
+                {Math.round(audioVolume * 100)}%
+              </span>
+            </div>
+          )}
+
           {/* Slim Compact Utility Row: Speed · Sleep · Bookmark */}
-          <div className="mt-6 grid grid-cols-3 gap-2 border-t border-[#e0dad0] pt-4 dark:border-[#2a302c]">
+          <div className="mt-4 grid grid-cols-3 gap-2 border-t border-[#e0dad0] pt-4 dark:border-[#2a302c]">
             <label className="flex flex-col items-center justify-center rounded-xl px-2 py-2 hover:bg-[#f2eee5] dark:hover:bg-[#222723] cursor-pointer transition-colors">
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5a635c] dark:text-[#98a19a]">
                 <Gauge className="h-3.5 w-3.5" strokeWidth={2.3} />

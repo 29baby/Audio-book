@@ -2058,7 +2058,7 @@ export function VoiceAudioStudioView({
                 label="Narration Volume"
                 valueLabel={`${Math.round(preferences.audioVolume * 100)}%`}
                 min={0}
-                max={1}
+                max={2.5}
                 step={0.05}
                 value={preferences.audioVolume}
                 onChange={(v) => onUpdatePrefs({ audioVolume: v })}

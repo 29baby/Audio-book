@@ -575,7 +575,7 @@
         "paragraphPauseMs": { "type": "integer" },
         "ambientSound": { "type": "string", "maxLength": 60 },
         "ambientVolume": { "type": "number" },
-        "audioVolume": { "type": "number" },
+        "audioVolume": { "type": "number", "description": "Narration volume gain (0 to 2.5)." },
         "bassGain": { "type": "number" },
         "midGain": { "type": "number" },
         "trebleGain": { "type": "number" },

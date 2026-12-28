@@ -1,3 +1,5 @@
+import { MUSIC_ARTWORK_URLS } from '../data/musicCatalog';
+
 const DB_NAME = 'folio-music-covers-db';
 const DB_VERSION = 1;
 const STORE_NAME = 'covers';
@@ -180,7 +182,13 @@ export async function hydrateTrackCoversFromIdb(): Promise<void> {
 
 export function getCachedTrackCoverUrl(trackId: string | undefined | null): string | null {
   if (!trackId) return null;
-  return objectUrlByTrackId.get(trackId) ?? null;
+  const mem = objectUrlByTrackId.get(trackId);
+  if (mem) return mem;
+  const direct = MUSIC_ARTWORK_URLS[trackId];
+  if (direct && direct.startsWith('https://img.youtube.com/')) {
+    return direct;
+  }
+  return null;
 }
 
 export async function ensureTrackCover(
@@ -191,6 +199,11 @@ export async function ensureTrackCover(
 
   const mem = objectUrlByTrackId.get(trackId);
   if (mem) return mem;
+
+  const direct = MUSIC_ARTWORK_URLS[trackId];
+  if (direct && direct.startsWith('https://img.youtube.com/')) {
+    return direct;
+  }
 
   const existingPromise = inFlightByTrackId.get(trackId);
   if (existingPromise) return existingPromise;

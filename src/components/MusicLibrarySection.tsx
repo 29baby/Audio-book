@@ -728,57 +728,61 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
 
               {deckDisplayTrack && (
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void musicEngine.togglePreview(deckDisplayTrack)}
-                    aria-label={
-                      isDeckPreview && deckIsPlaying
-                        ? `Pause preview for ${deckDisplayTrack.title}`
-                        : `Preview ${deckDisplayTrack.title}`
-                    }
-                    aria-pressed={Boolean(isDeckPreview && deckIsPlaying)}
-                    title={isDeckPreview && deckIsPlaying ? 'Pause preview' : 'Preview 22s clip'}
-                    className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-colors ${
-                      isDeckPreview && (deckIsPlaying || deckIsLoading)
-                        ? 'text-[#1a3b2b] bg-[#e3ece5] dark:text-[#b8cfc0] dark:bg-[#243229]'
-                        : 'text-[#5f6861] hover:bg-[#efebe2] hover:text-[#1a3b2b] dark:text-[#98a29b] dark:hover:bg-[#262d28] dark:hover:text-[#b8cfc0]'
-                    }`}
-                  >
-                    <Headphones className="h-4 w-4" strokeWidth={2.1} />
-                  </button>
+                  {!deckDisplayTrack.youtubeId && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void musicEngine.togglePreview(deckDisplayTrack)}
+                        aria-label={
+                          isDeckPreview && deckIsPlaying
+                            ? `Pause preview for ${deckDisplayTrack.title}`
+                            : `Preview ${deckDisplayTrack.title}`
+                        }
+                        aria-pressed={Boolean(isDeckPreview && deckIsPlaying)}
+                        title={isDeckPreview && deckIsPlaying ? 'Pause preview' : 'Preview 22s clip'}
+                        className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-colors ${
+                          isDeckPreview && (deckIsPlaying || deckIsLoading)
+                            ? 'text-[#1a3b2b] bg-[#e3ece5] dark:text-[#b8cfc0] dark:bg-[#243229]'
+                            : 'text-[#5f6861] hover:bg-[#efebe2] hover:text-[#1a3b2b] dark:text-[#98a29b] dark:hover:bg-[#262d28] dark:hover:text-[#b8cfc0]'
+                        }`}
+                      >
+                        <Headphones className="h-4 w-4" strokeWidth={2.1} />
+                      </button>
 
-                  <button
-                    type="button"
-                    disabled={isCurrentDownloading}
-                    onClick={() => {
-                      if (isCurrentOffline) {
-                        void musicEngine.removeDownload(deckDisplayTrack.id);
-                      } else {
-                        void musicEngine.downloadTrack(deckDisplayTrack);
-                      }
-                    }}
-                    aria-label={
-                      isCurrentOffline
-                        ? `Remove offline download for ${deckDisplayTrack.title}`
-                        : `Download ${deckDisplayTrack.title}`
-                    }
-                    className={`flex h-8 min-w-[32px] items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums cursor-pointer transition-colors disabled:opacity-60 ${
-                      isCurrentOffline
-                        ? 'text-[#1a3b2b] hover:bg-[#efe0e0] hover:text-[#7c2828] dark:text-[#b8cfc0] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8]'
-                        : 'text-[#5f6861] hover:bg-[#efebe2] hover:text-[#1a3b2b] dark:text-[#98a29b] dark:hover:bg-[#262d28] dark:hover:text-[#b8cfc0]'
-                    }`}
-                  >
-                    {isCurrentDownloading ? (
-                      <span className="inline-flex items-center gap-1">
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        {currentDlPct >= 0 ? `${currentDlPct}%` : ''}
-                      </span>
-                    ) : isCurrentOffline ? (
-                      <Check className="h-4 w-4" strokeWidth={2.4} />
-                    ) : (
-                      <Download className="h-4 w-4" strokeWidth={2.1} />
-                    )}
-                  </button>
+                      <button
+                        type="button"
+                        disabled={isCurrentDownloading}
+                        onClick={() => {
+                          if (isCurrentOffline) {
+                            void musicEngine.removeDownload(deckDisplayTrack.id);
+                          } else {
+                            void musicEngine.downloadTrack(deckDisplayTrack);
+                          }
+                        }}
+                        aria-label={
+                          isCurrentOffline
+                            ? `Remove offline download for ${deckDisplayTrack.title}`
+                            : `Download ${deckDisplayTrack.title}`
+                        }
+                        className={`flex h-8 min-w-[32px] items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums cursor-pointer transition-colors disabled:opacity-60 ${
+                          isCurrentOffline
+                            ? 'text-[#1a3b2b] hover:bg-[#efe0e0] hover:text-[#7c2828] dark:text-[#b8cfc0] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8]'
+                            : 'text-[#5f6861] hover:bg-[#efebe2] hover:text-[#1a3b2b] dark:text-[#98a29b] dark:hover:bg-[#262d28] dark:hover:text-[#b8cfc0]'
+                        }`}
+                      >
+                        {isCurrentDownloading ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            {currentDlPct >= 0 ? `${currentDlPct}%` : ''}
+                          </span>
+                        ) : isCurrentOffline ? (
+                          <Check className="h-4 w-4" strokeWidth={2.4} />
+                        ) : (
+                          <Download className="h-4 w-4" strokeWidth={2.1} />
+                        )}
+                      </button>
+                    </>
+                  )}
 
                   <button
                     type="button"
@@ -1095,6 +1099,15 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                         )}
                       </span>
 
+                      {track.youtubeId && track.artworkUrl && (
+                        <img
+                          src={track.artworkUrl}
+                          alt=""
+                          loading="lazy"
+                          className="h-9 w-12 shrink-0 rounded-md object-cover bg-[#e5dfd3] dark:bg-[#262d28]"
+                        />
+                      )}
+
                       <div className="min-w-0 flex-1">
                         <p
                           className={`truncate text-sm ${
@@ -1114,69 +1127,73 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
 
                     {/* Clean quiet row actions */}
                     <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void musicEngine.togglePreview(track)}
-                        aria-label={
-                          isRowPreviewPlaying
-                            ? `Pause preview for ${track.title}`
-                            : `Preview ${track.title}`
-                        }
-                        aria-pressed={isRowPreviewPlaying}
-                        title={
-                          isRowPreviewPlaying
-                            ? 'Pause 22s preview'
-                            : 'Preview 22s clip'
-                        }
-                        className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-all ${
-                          isRowPreviewPlaying || isRowPreviewLoading
-                            ? 'bg-[#dde8e0] text-[#1a3b2b] opacity-100 dark:bg-[#27382d] dark:text-[#b8cfc0]'
-                            : 'text-[#7c857e] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0]'
-                        }`}
-                      >
-                        {isRowPreviewLoading ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : isRowPreviewPlaying ? (
-                          <Pause className="h-3.5 w-3.5 fill-current" />
-                        ) : (
-                          <Headphones className="h-3.5 w-3.5" strokeWidth={2.1} />
-                        )}
-                      </button>
+                      {!track.youtubeId && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void musicEngine.togglePreview(track)}
+                            aria-label={
+                              isRowPreviewPlaying
+                                ? `Pause preview for ${track.title}`
+                                : `Preview ${track.title}`
+                            }
+                            aria-pressed={isRowPreviewPlaying}
+                            title={
+                              isRowPreviewPlaying
+                                ? 'Pause 22s preview'
+                                : 'Preview 22s clip'
+                            }
+                            className={`flex h-8 w-8 items-center justify-center rounded-full cursor-pointer transition-all ${
+                              isRowPreviewPlaying || isRowPreviewLoading
+                                ? 'bg-[#dde8e0] text-[#1a3b2b] opacity-100 dark:bg-[#27382d] dark:text-[#b8cfc0]'
+                                : 'text-[#7c857e] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0]'
+                            }`}
+                          >
+                            {isRowPreviewLoading ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : isRowPreviewPlaying ? (
+                              <Pause className="h-3.5 w-3.5 fill-current" />
+                            ) : (
+                              <Headphones className="h-3.5 w-3.5" strokeWidth={2.1} />
+                            )}
+                          </button>
 
-                      <button
-                        type="button"
-                        disabled={isDl}
-                        onClick={() => {
-                          if (isOffline) {
-                            void musicEngine.removeDownload(track.id);
-                          } else {
-                            void musicEngine.downloadTrack(track);
-                          }
-                        }}
-                        aria-label={
-                          isOffline
-                            ? `Remove offline download for ${track.title}`
-                            : `Download ${track.title}`
-                        }
-                        className={`flex h-8 min-w-[32px] items-center justify-center rounded-full px-1 text-[11px] font-medium tabular-nums cursor-pointer transition-all ${
-                          isOffline
-                            ? 'text-[#1a3b2b] dark:text-[#b8cfc0] hover:bg-[#efe0e0] hover:text-[#7c2828] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8]'
-                            : isDl
-                            ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
-                            : 'text-[#838c85] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0]'
-                        }`}
-                      >
-                        {isDl ? (
-                          <span className="inline-flex items-center gap-0.5">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            {dlPct >= 0 ? `${dlPct}%` : ''}
-                          </span>
-                        ) : isOffline ? (
-                          <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" strokeWidth={2.1} />
-                        )}
-                      </button>
+                          <button
+                            type="button"
+                            disabled={isDl}
+                            onClick={() => {
+                              if (isOffline) {
+                                void musicEngine.removeDownload(track.id);
+                              } else {
+                                void musicEngine.downloadTrack(track);
+                              }
+                            }}
+                            aria-label={
+                              isOffline
+                                ? `Remove offline download for ${track.title}`
+                                : `Download ${track.title}`
+                            }
+                            className={`flex h-8 min-w-[32px] items-center justify-center rounded-full px-1 text-[11px] font-medium tabular-nums cursor-pointer transition-all ${
+                              isOffline
+                                ? 'text-[#1a3b2b] dark:text-[#b8cfc0] hover:bg-[#efe0e0] hover:text-[#7c2828] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8]'
+                                : isDl
+                                ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
+                                : 'text-[#838c85] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0]'
+                            }`}
+                          >
+                            {isDl ? (
+                              <span className="inline-flex items-center gap-0.5">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                {dlPct >= 0 ? `${dlPct}%` : ''}
+                              </span>
+                            ) : isOffline ? (
+                              <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" strokeWidth={2.1} />
+                            )}
+                          </button>
+                        </>
+                      )}
 
                       <button
                         type="button"

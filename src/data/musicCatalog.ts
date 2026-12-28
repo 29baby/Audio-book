@@ -1,4 +1,9 @@
+import { POPULAR_SONGS_DATA } from './popularSongs.ts';
+import { TRENDING_SONGS_DATA } from './trendingSongs.ts';
+
 export type MusicGenre =
+  | "Popular Songs"
+  | "Trending"
   | "Classical"
   | "Opera & Vocals"
   | "Orchestral Pop & Choral Soul"
@@ -30,10 +35,15 @@ export interface MusicTrack {
   artist: string;
   genre: MusicGenre;
   streamUrl: string;
+  youtubeId?: string;
+  artworkUrl?: string;
+  duration?: number;
 }
 
 export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
   "All",
+  "Popular Songs",
+  "Trending",
   "Classical",
   "Opera & Vocals",
   "Orchestral Pop & Choral Soul",
@@ -535,6 +545,25 @@ export const MUSIC_CATALOG: MusicTrack[] = [
   { id: "pdub-asaguare-zarah", title: "Zarah", artist: "Asaguare · Soaring Choir Harmonies & Sub-Bass", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-asaguare-zarah" },
   { id: "pdub-asaguare-reise", title: "Reise Ins Nichts XIX", artist: "Asaguare · Choral Swells & Minimalist Synth", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-asaguare-reise" },
   { id: "pdub-asaguare-spirality", title: "Spirality", artist: "Asaguare · Atmospheric Vocal & Dynamic Swell", genre: "Post-Dubstep & Emotive R&B", streamUrl: "/api/music/stream/pdub-asaguare-spirality" },
+  ...POPULAR_SONGS_DATA.map(({ id, title, artist, genre, streamUrl, youtubeId, artworkUrl, duration }) => ({
+    id,
+    title,
+    artist,
+    genre,
+    streamUrl,
+    ...(youtubeId ? { youtubeId } : {}),
+    ...(artworkUrl ? { artworkUrl } : {}),
+    ...(duration ? { duration } : {}),
+  })),
+  ...TRENDING_SONGS_DATA.map(({ id, title, artist, genre, streamUrl, artworkUrl, duration }) => ({
+    id,
+    title,
+    artist,
+    genre,
+    streamUrl,
+    ...(artworkUrl ? { artworkUrl } : {}),
+    ...(duration ? { duration } : {}),
+  })),
 ];
 
 /**
@@ -1160,4 +1189,19 @@ export const MUSIC_STREAM_URLS: Record<string, { url: string; label: string }> =
   "vtec-elf-alone": { url: "https://archive.org/download/WM017/WM017-01HappyElf-Alone.mp3", label: "Alone" },
   "vtec-loops-wantyou": { url: "https://archive.org/download/jamendo-181941/01-1610093-Producer%20Loops-I%20Just%20Want%20You.mp3", label: "I Just Want You" },
   "vtec-gosprom-mehanica": { url: "https://archive.org/download/ca464_g/01-Mehanica.mp3", label: "Mehanica" },
+  ...Object.fromEntries(
+    POPULAR_SONGS_DATA.filter((t) => Boolean(t.sourceUrl)).map((t) => [
+      t.id,
+      { url: t.sourceUrl as string, label: t.title },
+    ])
+  ),
+  ...Object.fromEntries(
+    TRENDING_SONGS_DATA.map((t) => [t.id, { url: t.sourceUrl, label: t.title }])
+  ),
 };
+
+export const MUSIC_ARTWORK_URLS: Record<string, string> = Object.fromEntries(
+  [...POPULAR_SONGS_DATA, ...TRENDING_SONGS_DATA]
+    .filter((t) => Boolean(t.artworkUrl))
+    .map((t) => [t.id, t.artworkUrl as string])
+);

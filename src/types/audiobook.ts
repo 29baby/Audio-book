@@ -81,11 +81,8 @@ export type VoiceGender = 'female' | 'male';
 export type VoiceAccent =
   | 'American'
   | 'British'
-  | 'Indian'
   | 'Australian'
   | 'Irish'
-  | 'Scottish'
-  | 'South African'
   | 'Canadian';
 
 export interface VoiceProfile {
