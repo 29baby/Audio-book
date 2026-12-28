@@ -106,11 +106,27 @@ function clearMissing(trackId: string): void {
   }
 }
 
+let coverDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openCoverDb(): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || !('indexedDB' in window)) {
     return Promise.resolve(null);
   }
-  return new Promise((resolve) => {
+  if (coverDbPromise) return coverDbPromise;
+
+  coverDbPromise = new Promise((resolve) => {
+    let settled = false;
+    const finish = (database: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(database);
+    };
+    const timer = window.setTimeout(() => {
+      coverDbPromise = null;
+      finish(null);
+    }, 3500);
+
     try {
       const req = window.indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -119,12 +135,33 @@ function openCoverDb(): Promise<IDBDatabase | null> {
           database.createObjectStore(STORE_NAME, { keyPath: 'trackId' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const database = req.result;
+        database.onversionchange = () => {
+          try {
+            database.close();
+          } catch {
+            // ignore
+          }
+          coverDbPromise = null;
+        };
+        finish(database);
+      };
+      req.onerror = () => {
+        coverDbPromise = null;
+        finish(null);
+      };
+      req.onblocked = () => {
+        coverDbPromise = null;
+        finish(null);
+      };
     } catch {
-      resolve(null);
+      coverDbPromise = null;
+      finish(null);
     }
   });
+
+  return coverDbPromise;
 }
 
 async function readCoverBlobFromIdb(trackId: string): Promise<Blob | null> {
@@ -182,26 +219,29 @@ export async function hydrateTrackCoversFromIdb(): Promise<void> {
     await new Promise<void>((resolve) => {
       try {
         const tx = database.transaction(STORE_NAME, 'readonly');
-        const req = tx.objectStore(STORE_NAME).getAll();
+        const req = tx.objectStore(STORE_NAME).openCursor();
+        let added = false;
         req.onsuccess = () => {
-          const rows = Array.isArray(req.result) ? req.result : [];
-          let added = false;
-          for (const row of rows as StoredCoverRecord[]) {
-            if (
-              row &&
-              typeof row.trackId === 'string' &&
-              row.blob instanceof Blob &&
-              row.blob.size > 0 &&
-              !objectUrlByTrackId.has(row.trackId)
-            ) {
-              registerObjectUrl(row.trackId, row.blob);
-              added = true;
-            }
+          const cursor = req.result;
+          if (!cursor) return;
+          const row = cursor.value as StoredCoverRecord | undefined;
+          if (
+            row &&
+            typeof row.trackId === 'string' &&
+            row.blob instanceof Blob &&
+            row.blob.size > 0 &&
+            !objectUrlByTrackId.has(row.trackId)
+          ) {
+            registerObjectUrl(row.trackId, row.blob);
+            added = true;
           }
+          cursor.continue();
+        };
+        tx.oncomplete = () => {
           if (added) emit();
           resolve();
         };
-        req.onerror = () => resolve();
+        tx.onerror = () => resolve();
       } catch {
         resolve();
       }

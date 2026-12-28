@@ -5,6 +5,7 @@ import App from './App.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined') {
+  (window as unknown as { __folioAppBooted?: boolean }).__folioAppBooted = true;
   const CHUNK_RELOAD_KEY = 'folio.chunkReloadAt.v1';
 
   const recoverFromStaleBundle = async () => {

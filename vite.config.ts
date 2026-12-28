@@ -61,8 +61,7 @@ export default defineConfig(() => {
                 !url.pathname.startsWith('/__/'),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'folio-html-nav-v1',
-                networkTimeoutSeconds: 3,
+                cacheName: 'folio-html-nav-v2',
                 cacheableResponse: {
                   statuses: [200],
                 },

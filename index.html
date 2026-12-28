@@ -29,6 +29,66 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,400&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        if (typeof window === 'undefined') return;
+        window.__folioAppBooted = false;
+        var KEY = 'folio.chunkReloadAt.v1';
+        var recovering = false;
+        function recover() {
+          if (recovering || window.__folioAppBooted) return;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          try {
+            var lastAt = Number(window.sessionStorage.getItem(KEY) || 0);
+            if (Date.now() - lastAt < 15000) return;
+            window.sessionStorage.setItem(KEY, String(Date.now()));
+          } catch (e) {}
+          recovering = true;
+          var tasks = [];
+          if ('serviceWorker' in navigator) {
+            try {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister().catch(function () {}); }));
+                }).catch(function () {})
+              );
+            } catch (e) {}
+          }
+          if ('caches' in window) {
+            try {
+              tasks.push(
+                window.caches.keys().then(function (keys) {
+                  return Promise.all(
+                    keys
+                      .filter(function (k) {
+                        return k.indexOf('html') !== -1 || k.indexOf('workbox-precache') !== -1;
+                      })
+                      .map(function (k) { return window.caches.delete(k); })
+                  );
+                }).catch(function () {})
+              );
+            } catch (e) {}
+          }
+          Promise.all(tasks).finally(function () {
+            window.location.reload();
+          });
+        }
+        window.__folioBootRecover = recover;
+        window.addEventListener(
+          'error',
+          function (ev) {
+            var t = ev && ev.target;
+            if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+              recover();
+            }
+          },
+          true
+        );
+        window.setTimeout(function () {
+          if (!window.__folioAppBooted) recover();
+        }, 7000);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -300,6 +300,18 @@ function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = window.setTimeout(() => {
+      dbPromise = null;
+      finish(null);
+    }, 3500);
+
     try {
       const req = window.indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -315,15 +327,29 @@ function openDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(CHAPTERS_STORE, { keyPath: 'id' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          dbPromise = null;
+        };
+        finish(db);
+      };
       req.onerror = () => {
         dbPromise = null;
-        resolve(null);
+        finish(null);
       };
-      req.onblocked = () => resolve(null);
+      req.onblocked = () => {
+        dbPromise = null;
+        finish(null);
+      };
     } catch {
       dbPromise = null;
-      resolve(null);
+      finish(null);
     }
   });
 
@@ -453,79 +479,90 @@ export async function deleteOfflineVoiceClip(key: string): Promise<void> {
   notifyOfflineVoiceChange();
 }
 
+let summaryInFlight: Promise<OfflineVoiceSummary> | null = null;
+
 export async function getOfflineVoiceSummary(): Promise<OfflineVoiceSummary> {
-  const empty: OfflineVoiceSummary = {
-    totalClips: 0,
-    totalBytes: 0,
-    sampleCount: 0,
-    sampleKeys: new Set(),
-    sampleBytesByKey: new Map(),
-    chapterCount: 0,
-    chapters: [],
-    chaptersById: new Map(),
-    offlineOnly: isFreeVoiceOfflineOnly(),
-  };
+  if (summaryInFlight) return summaryInFlight;
 
-  const db = await openDb();
-  if (!db) return empty;
+  summaryInFlight = (async (): Promise<OfflineVoiceSummary> => {
+    const empty: OfflineVoiceSummary = {
+      totalClips: 0,
+      totalBytes: 0,
+      sampleCount: 0,
+      sampleKeys: new Set(),
+      sampleBytesByKey: new Map(),
+      chapterCount: 0,
+      chapters: [],
+      chaptersById: new Map(),
+      offlineOnly: isFreeVoiceOfflineOnly(),
+    };
 
-  return new Promise<OfflineVoiceSummary>((resolve) => {
-    try {
-      const tx = db.transaction([CLIPS_STORE, CHAPTERS_STORE], 'readonly');
-      const clipsReq = tx.objectStore(CLIPS_STORE).getAll();
-      const chReq = tx.objectStore(CHAPTERS_STORE).getAll();
+    const db = await openDb();
+    if (!db) return empty;
 
-      let clips: StoredVoiceClip[] = [];
-      let chapters: OfflineChapterMeta[] = [];
-
-      clipsReq.onsuccess = () => {
-        clips = Array.isArray(clipsReq.result)
-          ? (clipsReq.result as StoredVoiceClip[])
-          : [];
-      };
-      chReq.onsuccess = () => {
-        chapters = Array.isArray(chReq.result)
-          ? (chReq.result as OfflineChapterMeta[])
-          : [];
-      };
-
-      tx.oncomplete = () => {
+    return new Promise<OfflineVoiceSummary>((resolve) => {
+      try {
+        const tx = db.transaction([CLIPS_STORE, CHAPTERS_STORE], 'readonly');
         const sampleKeys = new Set<string>();
         const sampleBytesByKey = new Map<string, number>();
+        let totalClips = 0;
         let totalBytes = 0;
-        for (const clip of clips) {
-          if (!clip || typeof clip.key !== 'string') continue;
-          const sz = typeof clip.sizeBytes === 'number' ? clip.sizeBytes : 0;
-          totalBytes += sz;
-          if (clip.kind === 'sample') {
-            sampleKeys.add(clip.key);
-            sampleBytesByKey.set(clip.key, sz);
+        let chapters: OfflineChapterMeta[] = [];
+
+        const clipsCursorReq = tx.objectStore(CLIPS_STORE).openCursor();
+        clipsCursorReq.onsuccess = () => {
+          const cursor = clipsCursorReq.result;
+          if (!cursor) return;
+          const clip = cursor.value as StoredVoiceClip | undefined;
+          if (clip && typeof clip.key === 'string') {
+            totalClips += 1;
+            const sz = typeof clip.sizeBytes === 'number' ? clip.sizeBytes : 0;
+            totalBytes += sz;
+            if (clip.kind === 'sample') {
+              sampleKeys.add(clip.key);
+              sampleBytesByKey.set(clip.key, sz);
+            }
           }
-        }
-        const sortedChapters = chapters
-          .filter((c) => c && typeof c.id === 'string')
-          .sort((a, b) => b.savedAt - a.savedAt);
-        const chaptersById = new Map<string, OfflineChapterMeta>();
-        for (const c of sortedChapters) {
-          chaptersById.set(c.id, c);
-        }
-        resolve({
-          totalClips: clips.length,
-          totalBytes,
-          sampleCount: sampleKeys.size,
-          sampleKeys,
-          sampleBytesByKey,
-          chapterCount: sortedChapters.length,
-          chapters: sortedChapters,
-          chaptersById,
-          offlineOnly: isFreeVoiceOfflineOnly(),
-        });
-      };
-      tx.onerror = () => resolve(empty);
-    } catch {
-      resolve(empty);
-    }
+          cursor.continue();
+        };
+
+        const chReq = tx.objectStore(CHAPTERS_STORE).getAll();
+        chReq.onsuccess = () => {
+          chapters = Array.isArray(chReq.result)
+            ? (chReq.result as OfflineChapterMeta[])
+            : [];
+        };
+
+        tx.oncomplete = () => {
+          const sortedChapters = chapters
+            .filter((c) => c && typeof c.id === 'string')
+            .sort((a, b) => b.savedAt - a.savedAt);
+          const chaptersById = new Map<string, OfflineChapterMeta>();
+          for (const c of sortedChapters) {
+            chaptersById.set(c.id, c);
+          }
+          resolve({
+            totalClips,
+            totalBytes,
+            sampleCount: sampleKeys.size,
+            sampleKeys,
+            sampleBytesByKey,
+            chapterCount: sortedChapters.length,
+            chapters: sortedChapters,
+            chaptersById,
+            offlineOnly: isFreeVoiceOfflineOnly(),
+          });
+        };
+        tx.onerror = () => resolve(empty);
+      } catch {
+        resolve(empty);
+      }
+    });
+  })().finally(() => {
+    summaryInFlight = null;
   });
+
+  return summaryInFlight;
 }
 
 export async function deleteOfflineChapter(

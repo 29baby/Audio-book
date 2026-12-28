@@ -583,7 +583,9 @@ class MusicPlayerEngine {
           this.emit();
         },
       });
-      void this.hydrateOfflineIndex();
+      window.setTimeout(() => {
+        void this.hydrateOfflineIndex();
+      }, 150);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
           if (this.currentTrack) {
@@ -1071,15 +1073,26 @@ class MusicPlayerEngine {
     if (this.genreFilter === 'Offline') {
       this.rebuildQueue(this.currentTrack?.id, true);
     }
-    // Pre-warm the 2 most recently saved offline tracks so tapping Play works synchronously on mobile
-    for (const item of metaList.slice(0, 6)) {
-      this.warmOfflineTrack(item.id);
+    // Pre-warm at most the current track (if offline) and the most recent saved track
+    const warmIds: string[] = [];
+    if (this.currentTrack?.id && this.downloadedIds.has(this.currentTrack.id)) {
+      warmIds.push(this.currentTrack.id);
     }
-    // Hydrate cached album covers from IndexedDB and gently backfill any missing covers for offline songs
+    for (const item of metaList) {
+      if (warmIds.length >= 2) break;
+      if (!warmIds.includes(item.id)) warmIds.push(item.id);
+    }
+    for (const id of warmIds) {
+      this.warmOfflineTrack(id);
+    }
+    // Hydrate cached album covers from IndexedDB and gently backfill missing covers (capped per session)
     void hydrateTrackCoversFromIdb().then(async () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      let fetched = 0;
       for (const item of metaList) {
+        if (fetched >= 10) break;
         if (getCachedTrackCoverUrl(item.id)) continue;
+        fetched += 1;
         await ensureTrackCover(item.id);
       }
     });

@@ -1,8 +1,9 @@
 import type { MusicGenre, MusicTrack } from '../data/musicCatalog';
 
 const DB_NAME = 'folio_music_offline_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'tracks';
+const META_STORE_NAME = 'track_meta';
 
 export interface OfflineTrackMeta {
   id: string;
@@ -29,6 +30,18 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = window.setTimeout(() => {
+      dbPromise = null;
+      finish(null);
+    }, 3500);
+
     try {
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
@@ -36,52 +49,113 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         }
+        if (!db.objectStoreNames.contains(META_STORE_NAME)) {
+          db.createObjectStore(META_STORE_NAME, { keyPath: 'id' });
+        }
       };
       request.onsuccess = () => {
-        resolve(request.result);
+        const db = request.result;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          dbPromise = null;
+        };
+        finish(db);
       };
       request.onerror = () => {
         dbPromise = null;
-        resolve(null);
+        finish(null);
       };
       request.onblocked = () => {
-        resolve(null);
+        dbPromise = null;
+        finish(null);
       };
     } catch {
       dbPromise = null;
-      resolve(null);
+      finish(null);
     }
   });
 
   return dbPromise;
 }
 
+function extractMeta(row: Partial<StoredOfflineTrack> | undefined): OfflineTrackMeta | null {
+  if (!row || typeof row.id !== 'string') return null;
+  return {
+    id: row.id,
+    title: typeof row.title === 'string' ? row.title : 'Untitled Track',
+    artist: typeof row.artist === 'string' ? row.artist : 'Unknown Artist',
+    genre: row.genre as MusicGenre,
+    sizeBytes: typeof row.sizeBytes === 'number' ? row.sizeBytes : 0,
+    savedAt: typeof row.savedAt === 'number' ? row.savedAt : 0,
+    mimeType: typeof row.mimeType === 'string' ? row.mimeType : 'audio/mpeg',
+  };
+}
+
 export async function listOfflineTrackMeta(): Promise<OfflineTrackMeta[]> {
   const db = await openOfflineDb();
   if (!db) return [];
 
+  // Fast path: read lightweight metadata-only store without loading audio Blobs
+  if (db.objectStoreNames.contains(META_STORE_NAME)) {
+    const fastMeta = await new Promise<OfflineTrackMeta[] | null>((resolve) => {
+      try {
+        const tx = db.transaction(META_STORE_NAME, 'readonly');
+        const req = tx.objectStore(META_STORE_NAME).getAll();
+        req.onsuccess = () => {
+          const rows = Array.isArray(req.result) ? req.result : [];
+          const parsed = rows
+            .map((r) => extractMeta(r as Partial<StoredOfflineTrack>))
+            .filter((m): m is OfflineTrackMeta => Boolean(m))
+            .sort((a, b) => b.savedAt - a.savedAt);
+          resolve(parsed);
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (fastMeta && fastMeta.length > 0) {
+      return fastMeta;
+    }
+  }
+
+  // First-time upgrade or empty meta store: stream tracks via cursor without retaining Blobs in an array
   return new Promise<OfflineTrackMeta[]>((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
+      const hasMetaStore = db.objectStoreNames.contains(META_STORE_NAME);
+      const stores = hasMetaStore ? [STORE_NAME, META_STORE_NAME] : [STORE_NAME];
+      const tx = db.transaction(stores, hasMetaStore ? 'readwrite' : 'readonly');
+      const tracksStore = tx.objectStore(STORE_NAME);
+      const metaStore = hasMetaStore ? tx.objectStore(META_STORE_NAME) : null;
+      const metaList: OfflineTrackMeta[] = [];
+
+      const req = tracksStore.openCursor();
       req.onsuccess = () => {
-        const rows = Array.isArray(req.result) ? (req.result as StoredOfflineTrack[]) : [];
-        const meta: OfflineTrackMeta[] = rows
-          .filter((r) => r && typeof r.id === 'string' && r.blob instanceof Blob)
-          .map(({ id, title, artist, genre, sizeBytes, savedAt, mimeType }) => ({
-            id,
-            title,
-            artist,
-            genre,
-            sizeBytes: typeof sizeBytes === 'number' ? sizeBytes : 0,
-            savedAt: typeof savedAt === 'number' ? savedAt : 0,
-            mimeType: typeof mimeType === 'string' ? mimeType : 'audio/mpeg',
-          }))
-          .sort((a, b) => b.savedAt - a.savedAt);
-        resolve(meta);
+        const cursor = req.result;
+        if (!cursor) return;
+        const row = cursor.value as StoredOfflineTrack | undefined;
+        if (row && typeof row.id === 'string' && row.blob instanceof Blob) {
+          const meta = extractMeta(row);
+          if (meta) {
+            metaList.push(meta);
+            try {
+              metaStore?.put(meta);
+            } catch {
+              // ignore backfill write errors
+            }
+          }
+        }
+        cursor.continue();
       };
-      req.onerror = () => resolve([]);
+      tx.oncomplete = () => {
+        metaList.sort((a, b) => b.savedAt - a.savedAt);
+        resolve(metaList);
+      };
+      tx.onerror = () => resolve([]);
     } catch {
       resolve([]);
     }
@@ -123,35 +197,32 @@ export async function saveOfflineTrack(
   }
 
   const mimeType = blob.type && blob.type.startsWith('audio/') ? blob.type : 'audio/mpeg';
-  const record: StoredOfflineTrack = {
+  const meta: OfflineTrackMeta = {
     id: track.id,
     title: track.title,
     artist: track.artist,
     genre: track.genre,
-    blob,
     sizeBytes: blob.size,
     savedAt: Date.now(),
     mimeType,
   };
+  const record: StoredOfflineTrack = {
+    ...meta,
+    blob,
+  };
 
   return new Promise<OfflineTrackMeta>((resolve, reject) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.put(record);
-      req.onsuccess = () => {
-        resolve({
-          id: record.id,
-          title: record.title,
-          artist: record.artist,
-          genre: record.genre,
-          sizeBytes: record.sizeBytes,
-          savedAt: record.savedAt,
-          mimeType: record.mimeType,
-        });
-      };
-      req.onerror = () => {
-        reject(req.error ?? new Error('Could not save song for offline playback.'));
+      const hasMetaStore = db.objectStoreNames.contains(META_STORE_NAME);
+      const stores = hasMetaStore ? [STORE_NAME, META_STORE_NAME] : [STORE_NAME];
+      const tx = db.transaction(stores, 'readwrite');
+      tx.objectStore(STORE_NAME).put(record);
+      if (hasMetaStore) {
+        tx.objectStore(META_STORE_NAME).put(meta);
+      }
+      tx.oncomplete = () => resolve(meta);
+      tx.onerror = () => {
+        reject(tx.error ?? new Error('Could not save song for offline playback.'));
       };
     } catch (err) {
       reject(err instanceof Error ? err : new Error('Could not save song offline.'));
@@ -166,11 +237,15 @@ export async function deleteOfflineTrack(id: string): Promise<void> {
 
   return new Promise<void>((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.delete(id);
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
+      const hasMetaStore = db.objectStoreNames.contains(META_STORE_NAME);
+      const stores = hasMetaStore ? [STORE_NAME, META_STORE_NAME] : [STORE_NAME];
+      const tx = db.transaction(stores, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(id);
+      if (hasMetaStore) {
+        tx.objectStore(META_STORE_NAME).delete(id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     } catch {
       resolve();
     }
@@ -183,11 +258,15 @@ export async function clearAllOfflineTracks(): Promise<void> {
 
   return new Promise<void>((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.clear();
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
+      const hasMetaStore = db.objectStoreNames.contains(META_STORE_NAME);
+      const stores = hasMetaStore ? [STORE_NAME, META_STORE_NAME] : [STORE_NAME];
+      const tx = db.transaction(stores, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      if (hasMetaStore) {
+        tx.objectStore(META_STORE_NAME).clear();
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     } catch {
       resolve();
     }

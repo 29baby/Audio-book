@@ -320,21 +320,62 @@ export function saveStoredState(state: StoredState): void {
 
 function openAudioDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = window.indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(AUDIO_STORE)) {
-        db.createObjectStore(AUDIO_STORE);
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('IndexedDB open timed out.'));
+    }, 3500);
+    try {
+      const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(AUDIO_STORE)) {
+          db.createObjectStore(AUDIO_STORE);
+        }
+        if (!db.objectStoreNames.contains(CHAPTER_STORE)) {
+          db.createObjectStore(CHAPTER_STORE);
+        }
+        if (!db.objectStoreNames.contains(DIGEST_STORE)) {
+          db.createObjectStore(DIGEST_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        if (settled) {
+          req.result.close();
+          return;
+        }
+        settled = true;
+        window.clearTimeout(timer);
+        const db = req.result;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        reject(req.error);
+      };
+      req.onblocked = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        reject(new Error('IndexedDB open blocked by another tab.'));
+      };
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timer);
+        reject(err);
       }
-      if (!db.objectStoreNames.contains(CHAPTER_STORE)) {
-        db.createObjectStore(CHAPTER_STORE);
-      }
-      if (!db.objectStoreNames.contains(DIGEST_STORE)) {
-        db.createObjectStore(DIGEST_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    }
   });
 }
 
