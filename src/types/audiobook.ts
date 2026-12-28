@@ -1,4 +1,4 @@
-export type AppView = 'library' | 'player' | 'voices' | 'bookmarks' | 'profile';
+export type AppView = 'library' | 'reader' | 'player' | 'voices' | 'bookmarks' | 'profile';
 
 export type Genre =
   | 'All'
@@ -174,6 +174,7 @@ export interface Bookmark {
 }
 
 export interface CreateBookmarkInput {
+  bookId?: string;
   note: string;
   excerpt?: string;
   chapterIndex?: number;

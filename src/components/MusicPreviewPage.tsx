@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Search,
+  Share,
   Trash2,
   WifiOff,
 } from 'lucide-react';
@@ -20,7 +21,10 @@ import {
   type MusicTrack,
 } from '../data/musicCatalog';
 import { musicEngine, type MusicPlayerState } from '../services/musicEngine';
-import { formatBytes } from '../services/musicOfflineStore';
+import {
+  formatBytes,
+  shareOfflineTrackToFiles,
+} from '../services/musicOfflineStore';
 
 type PreviewTab = 'All' | 'Favorites' | 'Offline' | MusicGenre;
 
@@ -56,6 +60,8 @@ export function MusicPreviewPage({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [confirmBatch, setConfirmBatch] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [sharingTrackId, setSharingTrackId] = useState<string | null>(null);
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
 
   useEffect(() => {
     return musicEngine.subscribe(setState);
@@ -180,6 +186,22 @@ export function MusicPreviewPage({
       await musicEngine.downloadTracks(batch);
     } finally {
       setBatchRunning(false);
+    }
+  };
+
+  const handleShareTrack = async (track: MusicTrack) => {
+    if (sharingTrackId) return;
+    setSharingTrackId(track.id);
+    setShareNotice(null);
+    try {
+      const result = await shareOfflineTrackToFiles(track);
+      if (result === 'downloaded') {
+        setShareNotice(`Saved "${track.title}" as an audio file.`);
+      } else if (result === 'missing') {
+        setShareNotice(`Could not find offline audio for "${track.title}". Try downloading it again.`);
+      }
+    } finally {
+      setSharingTrackId(null);
     }
   };
 
@@ -342,6 +364,21 @@ export function MusicPreviewPage({
               </button>
               <button
                 type="button"
+                disabled={sharingTrackId === selectedTrack.id}
+                onClick={() => void handleShareTrack(selectedTrack)}
+                aria-label={`Share ${selectedTrack.title} to save in Files`}
+                title="Share or save audio file to Files"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c4bdb0] bg-[#fcfbf8] px-4 py-2.5 text-sm font-semibold text-[#1a3b2b] hover:bg-[#e5eee8] disabled:opacity-60 dark:border-[#353c37] dark:bg-[#1e2420] dark:text-[#b8cfc0] dark:hover:bg-[#253129] cursor-pointer whitespace-nowrap"
+              >
+                {sharingTrackId === selectedTrack.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.35} />
+                ) : (
+                  <Share className="h-4 w-4" strokeWidth={2.35} />
+                )}
+                Share to Files
+              </button>
+              <button
+                type="button"
                 onClick={() => void musicEngine.removeDownload(selectedTrack.id)}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c4bdb0] bg-[#fcfbf8] px-4 py-2.5 text-sm font-semibold text-[#5c3030] hover:bg-[#f4e7e7] dark:border-[#3d3434] dark:bg-[#1e2420] dark:text-[#e2b4b4] dark:hover:bg-[#2e2020] cursor-pointer whitespace-nowrap"
               >
@@ -378,6 +415,15 @@ export function MusicPreviewPage({
               style={{ width: `${Math.max(4, selectedDownloadPct)}%` }}
             />
           </div>
+        )}
+
+        {shareNotice && (
+          <p
+            role="status"
+            className="text-xs sm:text-sm font-medium text-[#1a3b2b] dark:text-[#b8cfc0]"
+          >
+            {shareNotice}
+          </p>
         )}
 
         {isSelectedPreviewActive && state.previewError && (
@@ -556,16 +602,33 @@ export function MusicPreviewPage({
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   {isSaved ? (
-                    <button
-                      type="button"
-                      onClick={() => void musicEngine.removeDownload(track.id)}
-                      aria-label={`Remove offline download for ${track.title}`}
-                      title="Saved offline — click to remove"
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#b4cab9] bg-[#dce8df] px-3 py-1.5 text-xs font-semibold text-[#163626] hover:bg-[#f1e1e1] hover:border-[#d1adad] hover:text-[#6d2828] dark:border-[#3c5443] dark:bg-[#223429] dark:text-[#c7dfd0] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8] cursor-pointer whitespace-nowrap"
-                    >
-                      <Check className="h-4 w-4" strokeWidth={2.5} />
-                      <span className="hidden sm:inline">Offline</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={sharingTrackId === track.id}
+                        onClick={() => void handleShareTrack(track)}
+                        aria-label={`Share ${track.title} to save in Files`}
+                        title="Share or save audio file to Files"
+                        className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#c4bdb0] bg-[#fcfbf8] px-2.5 py-1.5 text-xs font-semibold text-[#1a3b2b] hover:bg-[#e5eee8] disabled:opacity-60 dark:border-[#353c37] dark:bg-[#1c221e] dark:text-[#b8cfc0] dark:hover:bg-[#243129] cursor-pointer whitespace-nowrap"
+                      >
+                        {sharingTrackId === track.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Share className="h-4 w-4" strokeWidth={2.35} />
+                        )}
+                        <span className="hidden sm:inline">Share</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void musicEngine.removeDownload(track.id)}
+                        aria-label={`Remove offline download for ${track.title}`}
+                        title="Saved offline — click to remove"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#b4cab9] bg-[#dce8df] px-3 py-1.5 text-xs font-semibold text-[#163626] hover:bg-[#f1e1e1] hover:border-[#d1adad] hover:text-[#6d2828] dark:border-[#3c5443] dark:bg-[#223429] dark:text-[#c7dfd0] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8] cursor-pointer whitespace-nowrap"
+                      >
+                        <Check className="h-4 w-4" strokeWidth={2.5} />
+                        <span className="hidden sm:inline">Offline</span>
+                      </button>
+                    </>
                   ) : (
                     <button
                       type="button"

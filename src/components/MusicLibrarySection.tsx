@@ -11,6 +11,7 @@ import {
   Repeat,
   Repeat1,
   Search,
+  Share,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -30,7 +31,10 @@ import {
   type MusicFilter,
   type MusicPlayerState,
 } from '../services/musicEngine';
-import { formatBytes } from '../services/musicOfflineStore';
+import {
+  formatBytes,
+  shareOfflineTrackToFiles,
+} from '../services/musicOfflineStore';
 import {
   BUILT_IN_VINYL_DISCS,
   getVinylSongSpeedDegPerSec,
@@ -277,6 +281,17 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
   const [query, setQuery] = useState('');
   const [showPreviewPage, setShowPreviewPage] = useState(false);
   const [previewInitialTrack, setPreviewInitialTrack] = useState<MusicTrack | null>(null);
+  const [sharingTrackId, setSharingTrackId] = useState<string | null>(null);
+
+  const handleShareOfflineTrack = async (track: MusicTrack) => {
+    if (sharingTrackId) return;
+    setSharingTrackId(track.id);
+    try {
+      await shareOfflineTrackToFiles(track);
+    } finally {
+      setSharingTrackId(null);
+    }
+  };
 
   useEffect(() => {
     return musicEngine.subscribe(setState);
@@ -781,6 +796,22 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                           <Download className="h-4 w-4" strokeWidth={2.1} />
                         )}
                       </button>
+                      {isCurrentOffline && (
+                        <button
+                          type="button"
+                          disabled={sharingTrackId === deckDisplayTrack.id}
+                          onClick={() => void handleShareOfflineTrack(deckDisplayTrack)}
+                          aria-label={`Share ${deckDisplayTrack.title} to save in Files`}
+                          title="Share or save audio file to Files"
+                          className="flex h-8 w-8 items-center justify-center rounded-full text-[#1a3b2b] hover:bg-[#efebe2] disabled:opacity-60 dark:text-[#b8cfc0] dark:hover:bg-[#262d28] cursor-pointer transition-colors"
+                        >
+                          {sharingTrackId === deckDisplayTrack.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Share className="h-4 w-4" strokeWidth={2.1} />
+                          )}
+                        </button>
+                      )}
                     </>
                   )}
 
@@ -1192,6 +1223,22 @@ export function MusicLibrarySection({ id }: MusicLibrarySectionProps) {
                               <Download className="h-3.5 w-3.5" strokeWidth={2.1} />
                             )}
                           </button>
+                          {isOffline && (
+                            <button
+                              type="button"
+                              disabled={sharingTrackId === track.id}
+                              onClick={() => void handleShareOfflineTrack(track)}
+                              aria-label={`Share ${track.title} to save in Files`}
+                              title="Share or save audio file to Files"
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-[#1a3b2b] hover:bg-[#e5dfd3] disabled:opacity-60 dark:text-[#b8cfc0] dark:hover:bg-[#2a322d] cursor-pointer transition-all"
+                            >
+                              {sharingTrackId === track.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Share className="h-3.5 w-3.5" strokeWidth={2.1} />
+                              )}
+                            </button>
+                          )}
                         </>
                       )}
 

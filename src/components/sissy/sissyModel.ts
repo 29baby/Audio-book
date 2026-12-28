@@ -1,7 +1,17 @@
 import * as THREE from 'three';
 import { buildCoverProxyUrl } from '../../utils/coverArt';
+import { createBabyBlueSissyTextures } from './sissyTextures';
 
 export type SissyEyeState = 'open' | 'relaxed' | 'down' | 'happy' | 'sleepy';
+
+export interface SissyRigUpdateState {
+  isReading: boolean;
+  isMusicPlaying: boolean;
+  isMoving: boolean;
+  eyeState: SissyEyeState;
+  bodyRoll: number;
+  headPitch: number;
+}
 
 export interface SissyRig {
   root: THREE.Group;
@@ -31,10 +41,81 @@ export interface SissyRig {
   stylusGroup: THREE.Group;
   mugGroup: THREE.Group;
   contactShadow: THREE.Mesh;
+  isPhotoAvatar?: boolean;
+  update?: (dt: number, elapsed: number, state: SissyRigUpdateState) => void;
   dispose: () => void;
 }
 
-const AVATAR_IMG_URL = '/assets/aistudio/IMG_6405_93db4412.png';
+const PHOTO_AVATAR_URL = '/assets/aistudio/IMG_6405_93db4412.png';
+
+// Exact pixel measurements verified directly from IMG_6405_93db4412.png (1024 x 683)
+const IMG_W = 1024;
+const IMG_H = 683;
+const IMG_CX = 493;
+const CROP_TOP = 78;
+const CROP_BOTTOM = 617;
+const CROP_H = CROP_BOTTOM - CROP_TOP; // 539 px
+
+const AVATAR_WORLD_H = 1.84;
+const PX_TO_WORLD = AVATAR_WORLD_H / CROP_H; // ~0.003414 world units per pixel
+
+const imgX = (px: number): number => (px - IMG_CX) * PX_TO_WORLD;
+const imgY = (py: number): number => (CROP_BOTTOM - py) * PX_TO_WORLD;
+const imgU = (px: number): number => px / IMG_W;
+const imgV = (py: number): number => (IMG_H - py) / IMG_H;
+
+// Measured inner torso/head silhouette half-width in pixels (arms & legs carved separate)
+// [imageY, halfWidthPx, depthRatio]
+const TORSO_PROFILE: Array<[number, number, number]> = [
+  [78, 8, 0.72],
+  [88, 56, 0.74],
+  [100, 86, 0.75],
+  [120, 108, 0.76],
+  [145, 123, 0.76],
+  [175, 134, 0.76],
+  [210, 140, 0.76],
+  [245, 143, 0.76],
+  [280, 145, 0.76],
+  [308, 147, 0.75],
+  [340, 144, 0.74],
+  [380, 147, 0.74],
+  [420, 152, 0.74],
+  [460, 156, 0.74],
+  [495, 152, 0.73],
+  [525, 141, 0.71],
+  [548, 126, 0.68],
+  [564, 96, 0.64],
+  [575, 42, 0.56],
+  [580, 4, 0.50],
+];
+
+// Measured left-arm outer/inner silhouette [imageY, outerPx, innerPx]
+// (right arm is exact mirror around IMG_CX = 493, clamped to measured crease)
+const LEFT_ARM_PROFILE: Array<[number, number, number]> = [
+  [306, 336, 366],
+  [325, 322, 366],
+  [355, 305, 362],
+  [385, 290, 355],
+  [415, 278, 349],
+  [445, 270, 344],
+  [475, 267, 337],
+  [498, 269, 331],
+  [518, 278, 319],
+  [532, 292, 308],
+  [538, 298, 302],
+];
+
+// Measured left-leg outer/inner silhouette [imageY, outerPx, innerPx]
+const LEFT_LEG_PROFILE: Array<[number, number, number]> = [
+  [524, 372, 474],
+  [545, 368, 476],
+  [566, 371, 476],
+  [584, 375, 475],
+  [599, 377, 473],
+  [610, 381, 467],
+  [617, 404, 444],
+];
+
 const sharedCoverLoader = new THREE.TextureLoader();
 sharedCoverLoader.setCrossOrigin('anonymous');
 
@@ -42,13 +123,13 @@ const coverLoadTokenMap = new WeakMap<THREE.Mesh, number>();
 const coverLoadedTexMap = new WeakMap<THREE.Mesh, THREE.Texture>();
 
 /**
- * Dynamically loads a book cover image onto a 3D hardcover mesh with SRGB
- * color management and CORS-safe proxy fallback, cleanly disposing prior maps.
+ * Dynamically loads a book cover image onto the 3D hardcover meshes with SRGB
+ * color management and CORS-safe proxy fallback.
  */
 export function updateBookCover(
   bookCoverMesh: THREE.Mesh | null | undefined,
   coverUrl?: string | null,
-  fallbackHex = '#1a3b2b'
+  fallbackHex = '#6ba6d0'
 ): void {
   if (!bookCoverMesh) return;
 
@@ -71,9 +152,9 @@ export function updateBookCover(
       try {
         mat.color.set(fallbackHex);
       } catch {
-        mat.color.set('#1a3b2b');
+        mat.color.set('#6ba6d0');
       }
-      mat.roughness = 0.75;
+      mat.roughness = 0.68;
       mat.needsUpdate = true;
     }
   };
@@ -84,7 +165,6 @@ export function updateBookCover(
     return;
   }
 
-  // Start immediately with clean solid palette color while cover image streams in
   applySolidFallback();
 
   const tryLoad = (urlToTry: string, allowProxyFallback: boolean) => {
@@ -102,12 +182,12 @@ export function updateBookCover(
         if (mat instanceof THREE.MeshStandardMaterial) {
           mat.map = tex;
           mat.color.set('#ffffff');
-          mat.roughness = 0.75;
+          mat.roughness = 0.66;
           mat.needsUpdate = true;
         } else {
           bookCoverMesh.material = new THREE.MeshStandardMaterial({
             map: tex,
-            roughness: 0.75,
+            roughness: 0.66,
           });
         }
       },
@@ -125,342 +205,359 @@ export function updateBookCover(
   tryLoad(isRemote ? buildCoverProxyUrl(rawUrl) : rawUrl, false);
 }
 
-function seededRand(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
 /**
- * Generates baseline fallback textures matching IMG_6405's exact palette &
- * proportions, then seamlessly upgrades both the cream plush fur texture and
- * the recessed face oval directly from the loaded IMG_6405_93db4412.png pixels.
+ * Samples real fuzzy oat-cream fur texture directly from Sissy's belly inside
+ * `IMG_6405_93db4412.png`, producing:
+ * 1. `frontTex`: the exact untouched photo with outer edges softly padded by
+ *    real fur pixels (zero transparent/dark halos around the 3D carved edges
+ *    and no ghost arms painted on the belly when she lifts her arms!).
+ * 2. `backTex`: a seamless fuzzy plush wool texture cloned straight from the
+ *    photo itself (matching the real studio left->right warm cream shading) so
+ *    the carved 3D sides, back, arms, and legs match the exact image from 360°!
  */
-function createSissyTextures(onUpgrade?: () => void): {
-  albedo: THREE.CanvasTexture;
-  bump: THREE.CanvasTexture;
-  faceMap: THREE.CanvasTexture;
-  shadowMap: THREE.CanvasTexture;
-} {
-  const rand = seededRand(640512);
+function buildSculptedPhotoTextures(
+  onReady: (frontTex: THREE.CanvasTexture, backTex: THREE.CanvasTexture) => void
+): () => void {
+  let cancelled = false;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    if (cancelled) return;
 
-  // 1. Seamless plush cream fleece canvas (upgraded cleanly once IMG_6405 loads)
-  const size = 512;
-  const colCanvas = document.createElement('canvas');
-  colCanvas.width = size;
-  colCanvas.height = size;
-  const cCtx = colCanvas.getContext('2d')!;
+    // 1. Read original photo pixels
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = IMG_W;
+    srcCanvas.height = IMG_H;
+    const srcCtx = srcCanvas.getContext('2d')!;
+    srcCtx.drawImage(img, 0, 0);
 
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d')!;
+    // 2. Build seamless real-fur patch tile (512 x 512) cloned from clean belly fur
+    const tileCanvas = document.createElement('canvas');
+    tileCanvas.width = 512;
+    tileCanvas.height = 512;
+    const tileCtx = tileCanvas.getContext('2d')!;
 
-  cCtx.fillStyle = '#ebe1cf';
-  cCtx.fillRect(0, 0, size, size);
-
-  bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, size, size);
-
-  for (let i = 0; i < 24000; i += 1) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const len = 4 + rand() * 8;
-    const drift = (rand() - 0.5) * 0.35;
-    const ang = Math.PI * 0.5 + drift;
-    const x2 = x + Math.cos(ang) * len;
-    const y2 = y + Math.sin(ang) * len;
-    const r = rand();
-
-    cCtx.strokeStyle =
-      r > 0.55
-        ? 'rgba(255, 250, 240, 0.16)'
-        : r > 0.22
-        ? 'rgba(229, 217, 197, 0.14)'
-        : 'rgba(196, 180, 156, 0.12)';
-    cCtx.lineWidth = 0.75;
-    cCtx.lineCap = 'round';
-    cCtx.beginPath();
-    cCtx.moveTo(x, y);
-    cCtx.lineTo(x2, y2);
-    cCtx.stroke();
-
-    bCtx.strokeStyle =
-      r > 0.5 ? 'rgba(162, 162, 162, 0.18)' : 'rgba(98, 98, 98, 0.16)';
-    bCtx.lineWidth = 0.75;
-    bCtx.beginPath();
-    bCtx.moveTo(x, y);
-    bCtx.lineTo(x2, y2);
-    bCtx.stroke();
-  }
-
-  const albedo = new THREE.CanvasTexture(colCanvas);
-  albedo.colorSpace = THREE.SRGBColorSpace;
-  albedo.wrapS = THREE.MirroredRepeatWrapping;
-  albedo.wrapT = THREE.MirroredRepeatWrapping;
-  albedo.repeat.set(2.4, 2.2);
-  albedo.anisotropy = 4;
-
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  bump.wrapS = THREE.MirroredRepeatWrapping;
-  bump.wrapT = THREE.MirroredRepeatWrapping;
-  bump.repeat.set(2.4, 2.2);
-  bump.anisotropy = 4;
-
-  // 2. Recessed smooth oval face texture (upgraded directly from IMG_6405 face region)
-  const fw = 512;
-  const fh = 384;
-  const fCanvas = document.createElement('canvas');
-  fCanvas.width = fw;
-  fCanvas.height = fh;
-  const fCtx = fCanvas.getContext('2d')!;
-
-  const grad = fCtx.createRadialGradient(
-    fw * 0.5,
-    fh * 0.46,
-    24,
-    fw * 0.5,
-    fh * 0.5,
-    fw * 0.5
-  );
-  grad.addColorStop(0, '#fcf1df');
-  grad.addColorStop(0.56, '#f6e7cf');
-  grad.addColorStop(0.84, '#ead7bc');
-  grad.addColorStop(1, '#d8c2a4');
-  fCtx.fillStyle = grad;
-  fCtx.fillRect(0, 0, fw, fh);
-
-  const drawBlush = (cx: number, cy: number) => {
-    const bg = fCtx.createRadialGradient(cx, cy, 6, cx, cy, 66);
-    bg.addColorStop(0, 'rgba(232, 154, 156, 0.50)');
-    bg.addColorStop(0.5, 'rgba(234, 166, 168, 0.22)');
-    bg.addColorStop(1, 'rgba(234, 166, 168, 0)');
-    fCtx.fillStyle = bg;
-    fCtx.beginPath();
-    fCtx.ellipse(cx, cy, 68, 44, 0, 0, Math.PI * 2);
-    fCtx.fill();
-  };
-  drawBlush(fw * 0.27, fh * 0.62);
-  drawBlush(fw * 0.73, fh * 0.62);
-
-  fCtx.strokeStyle = '#1f1914';
-  fCtx.lineWidth = 7.5;
-  fCtx.lineCap = 'round';
-  fCtx.beginPath();
-  fCtx.moveTo(fw * 0.456, fh * 0.585);
-  fCtx.quadraticCurveTo(fw * 0.5, fh * 0.635, fw * 0.544, fh * 0.585);
-  fCtx.stroke();
-
-  const faceMap = new THREE.CanvasTexture(fCanvas);
-  faceMap.colorSpace = THREE.SRGBColorSpace;
-  faceMap.anisotropy = 4;
-
-  // Upgrade BOTH textures directly from IMG_6405_93db4412.png pixels
-  if (typeof Image !== 'undefined') {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      try {
-        const half = size / 2;
-        cCtx.clearRect(0, 0, size, size);
-        cCtx.drawImage(img, 412, 368, 164, 136, 0, 0, half, half);
-        cCtx.save();
-        cCtx.translate(size, 0);
-        cCtx.scale(-1, 1);
-        cCtx.drawImage(img, 412, 368, 164, 136, 0, 0, half, half);
-        cCtx.restore();
-        cCtx.save();
-        cCtx.translate(0, size);
-        cCtx.scale(1, -1);
-        cCtx.drawImage(img, 412, 368, 164, 136, 0, 0, half, half);
-        cCtx.restore();
-        cCtx.save();
-        cCtx.translate(size, size);
-        cCtx.scale(-1, -1);
-        cCtx.drawImage(img, 412, 368, 164, 136, 0, 0, half, half);
-        cCtx.restore();
-        albedo.needsUpdate = true;
-
-        const imgData = cCtx.getImageData(0, 0, size, size);
-        const bData = bCtx.createImageData(size, size);
-        const d = imgData.data;
-        const out = bData.data;
-        for (let i = 0; i < d.length; i += 4) {
-          const lum = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
-          const v = Math.max(0, Math.min(255, Math.round(128 + (lum - 224) * 2.2)));
-          out[i] = v;
-          out[i + 1] = v;
-          out[i + 2] = v;
-          out[i + 3] = 255;
-        }
-        bCtx.putImageData(bData, 0, 0);
-        bump.needsUpdate = true;
-
-        fCtx.drawImage(img, 380, 126, 226, 166, 0, 0, fw, fh);
-
-        const paintOutFlatEye = (cxNorm: number, cyNorm: number) => {
-          const ex = cxNorm * fw;
-          const ey = cyNorm * fh;
-          const r = fw * 0.068;
-          const px = Math.round(ex);
-          const py = Math.round(ey - r * 1.15);
-          const samp = fCtx.getImageData(px, py, 1, 1).data;
-          const g = fCtx.createRadialGradient(ex, ey, r * 0.25, ex, ey, r);
-          g.addColorStop(0, `rgba(${samp[0]}, ${samp[1]}, ${samp[2]}, 1)`);
-          g.addColorStop(0.75, `rgba(${samp[0]}, ${samp[1]}, ${samp[2]}, 0.96)`);
-          g.addColorStop(1, `rgba(${samp[0]}, ${samp[1]}, ${samp[2]}, 0)`);
-          fCtx.fillStyle = g;
-          fCtx.beginPath();
-          fCtx.arc(ex, ey, r, 0, Math.PI * 2);
-          fCtx.fill();
-        };
-        paintOutFlatEye((440.5 - 380) / 226, (201 - 126) / 166);
-        paintOutFlatEye((545.5 - 380) / 226, (201 - 126) / 166);
-        faceMap.needsUpdate = true;
-
-        onUpgrade?.();
-      } catch {
-        // Keep clean procedural baseline if image canvas access fails
+    // Real clean fur swatch inside the photo belly: x=410..576, y=335..495
+    const sx = 410;
+    const sy = 335;
+    const sw = 166;
+    const sh = 160;
+    // Mirror-tile so there are zero hard repeat seams
+    for (let ty = 0; ty < 4; ty += 1) {
+      for (let tx = 0; tx < 4; tx += 1) {
+        tileCtx.save();
+        tileCtx.translate(tx * 128 + (tx % 2 === 1 ? 128 : 0), ty * 128 + (ty % 2 === 1 ? 128 : 0));
+        tileCtx.scale(tx % 2 === 1 ? -1 : 1, ty % 2 === 1 ? -1 : 1);
+        tileCtx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, 128, 128);
+        tileCtx.restore();
       }
-    };
-    img.src = AVATAR_IMG_URL;
-  }
+    }
 
-  // 3. Soft grounded contact shadow decal tinted to directive rgba(9, 27, 20, 0.62)
-  const sCanvas = document.createElement('canvas');
-  sCanvas.width = 512;
-  sCanvas.height = 512;
-  const sCtx = sCanvas.getContext('2d')!;
-  const sg = sCtx.createRadialGradient(244, 264, 28, 256, 256, 236);
-  sg.addColorStop(0, 'rgba(9, 27, 20, 0.62)');
-  sg.addColorStop(0.42, 'rgba(9, 27, 20, 0.34)');
-  sg.addColorStop(0.76, 'rgba(9, 27, 20, 0.10)');
-  sg.addColorStop(1, 'rgba(9, 27, 20, 0)');
-  sCtx.fillStyle = sg;
-  sCtx.fillRect(0, 0, 512, 512);
+    // Apply matching gentle studio warm-cream gradient measured from the photo edges
+    // (slightly brighter warm cream on upper-right, soft shaded oat on lower-left)
+    const grad = tileCtx.createLinearGradient(0, 64, 512, 420);
+    grad.addColorStop(0.0, 'rgba(182, 168, 148, 0.22)');
+    grad.addColorStop(0.5, 'rgba(216, 202, 180, 0.08)');
+    grad.addColorStop(1.0, 'rgba(244, 234, 214, 0.24)');
+    tileCtx.globalCompositeOperation = 'source-atop';
+    tileCtx.fillStyle = grad;
+    tileCtx.fillRect(0, 0, 512, 512);
+    tileCtx.globalCompositeOperation = 'source-over';
 
-  const shadowMap = new THREE.CanvasTexture(sCanvas);
-
-  return { albedo, bump, faceMap, shadowMap };
-}
-
-/**
- * Sculpts the pear-hood silhouette positioned seamlessly above elongated
- * articulated legs (`y = 0.32 .. 1.79`) with a recessed squircle face window.
- */
-function buildSissyBodyGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 88, 72);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-
-  for (let i = 0; i < pos.count; i += 1) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-
-    const t = (y + 1) * 0.5;
-
-    let rx: number;
-    if (t < 0.32) {
-      rx = 0.545 - Math.pow((0.32 - t) / 0.32, 1.85) * 0.155;
-    } else if (t < 0.66) {
-      const u = (t - 0.32) / 0.34;
-      rx = 0.545 - Math.pow(u, 1.2) * 0.115;
+    // 3. Build edge-padded front photo texture (keeps 100% exact untouched pixels inside silhouette!)
+    const frontCanvas = document.createElement('canvas');
+    frontCanvas.width = IMG_W;
+    frontCanvas.height = IMG_H;
+    const frontCtx = frontCanvas.getContext('2d')!;
+    // First paint real fuzzy cream fur backdrop behind transparent area -> eliminates all dark UV fringes
+    const pat = frontCtx.createPattern(tileCanvas, 'repeat');
+    if (pat) {
+      frontCtx.fillStyle = pat;
+      frontCtx.fillRect(0, 0, IMG_W, IMG_H);
     } else {
-      const u = (t - 0.66) / 0.34;
-      rx = 0.43 - Math.pow(u, 2.15) * 0.055;
+      frontCtx.fillStyle = '#ddd0ba';
+      frontCtx.fillRect(0, 0, IMG_W, IMG_H);
     }
+    // Paint exact untouched photo cleanly on top!
+    frontCtx.drawImage(srcCanvas, 0, 0);
 
-    const rz = rx * 0.90;
+    const frontTex = new THREE.CanvasTexture(frontCanvas);
+    frontTex.colorSpace = THREE.SRGBColorSpace;
+    frontTex.anisotropy = 8;
+    frontTex.needsUpdate = true;
 
-    const horiz = Math.hypot(x, z);
-    if (horiz > 0.0001) {
-      const cap = Math.sqrt(Math.max(0, 1 - y * y));
-      const shapeFactor = cap > 0.0001 ? Math.pow(cap, 0.22) : 1;
-      x *= (rx * shapeFactor) / Math.max(0.001, cap);
-      z *= (rz * shapeFactor) / Math.max(0.001, cap);
-    }
+    const backTex = new THREE.CanvasTexture(tileCanvas);
+    backTex.colorSpace = THREE.SRGBColorSpace;
+    backTex.wrapS = THREE.RepeatWrapping;
+    backTex.wrapT = THREE.RepeatWrapping;
+    backTex.anisotropy = 8;
+    backTex.needsUpdate = true;
 
-    // Elevated torso (y = 0.32 .. 1.79) for longer articulated legs underneath
-    y = 0.32 + t * 1.47;
+    onReady(frontTex, backTex);
+  };
+  img.src = PHOTO_AVATAR_URL;
+  return () => {
+    cancelled = true;
+  };
+}
 
-    // Gentle recessed squircle-oval face window aligned to y = 1.37
-    if (z > 0.06) {
-      const nx = x / 0.325;
-      const ny = (y - 1.37) / 0.24;
-      const d = Math.pow(Math.pow(Math.abs(nx), 2.6) + Math.pow(Math.abs(ny), 2.6), 1 / 2.6);
-      if (d < 1.15) {
-        const smooth = Math.cos(Math.min(1, d / 1.15) * (Math.PI * 0.5));
-        z -= Math.pow(smooth, 1.5) * 0.115;
+/**
+ * Creates a custom velvety plush ShaderMaterial that displays the EXACT untouched
+ * photo pixels on the front hemisphere, smoothly blends into the real cloned
+ * fuzzy fur on the rounded 3D sides/back (zero reversed face!), and applies
+ * gentle sculptural plush curvature shading so Sissy looks thick, soft, and
+ * three-dimensional — never flat paper.
+ */
+function createPhotoPlushMaterial(
+  frontTex: THREE.Texture,
+  backTex: THREE.Texture,
+  useLocalFrontUv: boolean
+): {
+  material: THREE.ShaderMaterial;
+  setTextures: (f: THREE.Texture, b: THREE.Texture) => void;
+  setTint: (c: THREE.Color) => void;
+} {
+  const uniforms = {
+    uFrontTex: { value: frontTex },
+    uBackTex: { value: backTex },
+    uTint: { value: new THREE.Color(1, 1, 1) },
+    uUseLocalUv: { value: useLocalFrontUv ? 1.0 : 0.0 },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute vec2 aFrontUv;
+      varying vec2 vFrontUv;
+      varying vec2 vBackUv;
+      varying vec3 vLocalNorm;
+      varying vec3 vWorldNorm;
+
+      void main() {
+        vFrontUv = aFrontUv;
+        vBackUv = uv;
+        vLocalNorm = normalize(normal);
+        vWorldNorm = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
-      if (d >= 0.86 && d <= 1.32) {
-        const rimT = Math.sin(((d - 0.86) / 0.46) * Math.PI);
-        z += rimT * 0.024;
-      }
-    }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uFrontTex;
+      uniform sampler2D uBackTex;
+      uniform vec3 uTint;
 
-    pos.setXYZ(i, x, y, z);
+      varying vec2 vFrontUv;
+      varying vec2 vBackUv;
+      varying vec3 vLocalNorm;
+      varying vec3 vWorldNorm;
+
+      void main() {
+        // Front hemisphere shows the EXACT unmodified photo pixels.
+        // Smooth blend across side equator into real cloned fuzzy fur (no mirrored face on back!)
+        float frontMask = smoothstep(-0.12, 0.16, vLocalNorm.z);
+        vec3 frontCol = texture2D(uFrontTex, vFrontUv).rgb;
+        vec3 backCol  = texture2D(uBackTex, vBackUv).rgb;
+        vec3 baseCol  = mix(backCol, frontCol, frontMask);
+
+        // Soft upper-right studio plush wrap shading carves true 3D volume on sides & back
+        // while leaving the front face crisp, bright, and identical to the photo!
+        vec3 n = normalize(vWorldNorm);
+        float lightWrap = dot(n, normalize(vec3(0.55, 0.62, 0.72))) * 0.5 + 0.5;
+        float rimSoft = pow(1.0 - max(0.0, n.z), 2.0) * 0.06;
+        float plushShade = mix(0.83, 1.05, lightWrap) + rimSoft;
+
+        // Keep front face colors virtually 1:1 with the photo
+        float shadeStrength = mix(1.0, 0.18, smoothstep(0.20, 0.80, vLocalNorm.z));
+        vec3 lit = baseCol * mix(1.0, plushShade, shadeStrength) * uTint;
+
+        gl_FragColor = vec4(lit, 1.0);
+      }
+    `,
+  });
+
+  return {
+    material,
+    setTextures: (f, b) => {
+      uniforms.uFrontTex.value = f;
+      uniforms.uBackTex.value = b;
+    },
+    setTint: (c) => {
+      uniforms.uTint.value.copy(c);
+    },
+  };
+}
+
+/**
+ * Builds the closed, plump 3D carved torso + head mesh directly from the exact
+ * measured pixel silhouette of `IMG_6405_93db4412.png`.
+ * Every vertex stores its orthographic front-photo UV in `aFrontUv` so the
+ * front view matches the exact image pixel-for-pixel while curving cleanly into
+ * a full, round plush body in 3D!
+ */
+function buildCarvedTorsoGeometry(radialSegs = 48): THREE.BufferGeometry {
+  const rings = TORSO_PROFILE.length;
+  const cols = radialSegs + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const frontUvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r < rings; r += 1) {
+    const [py, rxPx, depthRatio] = TORSO_PROFILE[r];
+    const wy = imgY(py);
+    const rx = rxPx * PX_TO_WORLD;
+    const rz = rx * depthRatio;
+    const vWrap = r / (rings - 1);
+
+    for (let c = 0; c < cols; c += 1) {
+      const t = c / radialSegs;
+      const theta = t * Math.PI * 2; // 0 = right (+X), PI/2 = front (+Z)
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+
+      // Soft squircle plumpness (exponent 0.90) matches the photo's pillowy plush silhouette
+      const sx = Math.sign(cosT) * Math.pow(Math.abs(cosT), 0.90);
+      const sz = Math.sign(sinT) * Math.pow(Math.abs(sinT), 0.90);
+
+      const x = sx * rx;
+      const z = sz * rz;
+
+      positions.push(x, wy, z);
+      uvs.push(t * 2.0, vWrap * 2.0);
+
+      // Exact orthographic photo UV directly matching Sissy's front pixels!
+      const px = IMG_CX + x / PX_TO_WORLD;
+      frontUvs.push(imgU(px), imgV(py));
+    }
   }
 
+  for (let r = 0; r < rings - 1; r += 1) {
+    for (let c = 0; c < radialSegs; c += 1) {
+      const a = r * cols + c;
+      const b = a + 1;
+      const cIdx = (r + 1) * cols + c;
+      const d = cIdx + 1;
+      indices.push(a, b, cIdx);
+      indices.push(b, d, cIdx);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aFrontUv', new THREE.Float32BufferAttribute(frontUvs, 2));
+  geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
 }
 
 /**
- * Silky backlit microfiber velvet Fresnel halo shader for soft fuzzy 360° edges.
+ * Builds a plump, rounded 3D limb (arm or leg) directly from its measured pixel
+ * silhouette `[imageY, outerPx, innerPx]`, positioned relative to a true anatomical
+ * joint pivot `(pivotPxX, pivotPxY)` so arms swing & hold books naturally and
+ * legs bend cleanly forward into a cozy sitting pose!
  */
-function createVelvetSheenRimMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.NormalBlending,
-    uniforms: {
-      uRimColor: { value: new THREE.Color('#fffaf0') },
-      uOpacity: { value: 0.38 },
-    },
-    vertexShader: `
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewPos = -mvPos.xyz;
-        vNormalView = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uRimColor;
-      uniform float uOpacity;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vec3 n = normalize(vNormalView);
-        vec3 v = normalize(vViewPos);
-        float rim = 1.0 - max(0.0, dot(n, v));
-        float soft = smoothstep(0.45, 0.96, rim);
-        gl_FragColor = vec4(uRimColor, soft * uOpacity);
-      }
-    `,
-  });
+function buildCarvedLimbGeometry(
+  profile: Array<[number, number, number]>,
+  mirrorSide: -1 | 1, // -1 = left side of photo, +1 = right side of photo
+  pivotPxX: number,
+  pivotPxY: number,
+  depthScale: number,
+  footToeForward = 0,
+  radialSegs = 28
+): THREE.BufferGeometry {
+  const rings = profile.length;
+  const cols = radialSegs + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const frontUvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r < rings; r += 1) {
+    const [py, outerLeftPx, innerLeftPx] = profile[r];
+    const pA = mirrorSide === -1 ? outerLeftPx : 2 * IMG_CX - innerLeftPx;
+    const pB = mirrorSide === -1 ? innerLeftPx : 2 * IMG_CX - outerLeftPx;
+    const leftEdge = Math.min(pA, pB);
+    const rightEdge = Math.max(pA, pB);
+    const midPx = (leftEdge + rightEdge) * 0.5;
+    const rxPx = (rightEdge - leftEdge) * 0.5;
+
+    const wy = imgY(py) - imgY(pivotPxY);
+    const wxCenter = imgX(midPx) - imgX(pivotPxX);
+    const rx = Math.max(0.012, rxPx * PX_TO_WORLD);
+    const rz = rx * depthScale;
+
+    // Gentle forward rounded plush toe near sole of feet (makes sitting pose look super cozy!)
+    const footT = r / (rings - 1);
+    const toeBoost = footToeForward > 0 ? Math.sin(Math.pow(footT, 1.8) * Math.PI * 0.85) * footToeForward : 0;
+
+    for (let c = 0; c < cols; c += 1) {
+      const t = c / radialSegs;
+      const theta = t * Math.PI * 2;
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+
+      const x = wxCenter + cosT * rx;
+      // Push front side slightly more forward at the toes
+      const z = sinT * rz + (sinT > 0 ? sinT * toeBoost : 0);
+
+      positions.push(x, wy, z);
+      uvs.push(t * 1.4, (r / (rings - 1)) * 1.2);
+
+      // Exact photo UV of this limb strip!
+      const px = midPx + cosT * rxPx;
+      frontUvs.push(imgU(px), imgV(py));
+    }
+  }
+
+  for (let r = 0; r < rings - 1; r += 1) {
+    for (let c = 0; c < radialSegs; c += 1) {
+      const a = r * cols + c;
+      const b = a + 1;
+      const cIdx = (r + 1) * cols + c;
+      const d = cIdx + 1;
+      indices.push(a, b, cIdx);
+      indices.push(b, d, cIdx);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aFrontUv', new THREE.Float32BufferAttribute(frontUvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /**
- * Builds the articulated 3D living-room avatar rig featuring:
- * - Extended-reach arms with elbow pivots & slender expressive stylus-grip hands
- * - Elongated calves with knee pivots that bend cleanly over the cushion edge
- * - Emerald (#1B4332) & brushed gold (#C9A24D) studio headphones
- * - Rich brown (#7C4D30) & cream (#FAF6EE) writing notebook + stylus (replaces any yellow pad)
- * - Dynamic hardcover reading book + 4 expressive eye states (open, relaxed, down, happy)
+ * Adds a rounded spherical plush shoulder/hip cap tucked slightly inside the
+ * joint so swinging arms forward or bending legs to sit NEVER reveals a hollow gap.
+ */
+function buildJointCapGeometry(radius: number): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(radius, 20, 14);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const frontUvs: number[] = [];
+  for (let i = 0; i < pos.count; i += 1) {
+    frontUvs.push(0.50, 0.42);
+  }
+  geo.setAttribute('aFrontUv', new THREE.Float32BufferAttribute(frontUvs, 2));
+  return geo;
+}
+
+/**
+ * Builds Sissy as a TRUE carved, round, volumetric 3D plush toy that preserves
+ * the user's EXACT mascot photo (`IMG_6405_93db4412.png`):
+ * - Carved closed 3D torso + head mapped pixel-for-pixel to the exact photo on front
+ *   and seamless cloned real wool fur around the sides & back (zero paper edges!).
+ * - Independently articulated 3D left/right arms that swing naturally when walking,
+ *   reach forward to hold books/tea, wave, celebrate, and climb the sofa.
+ * - Independently articulated 3D left/right legs with cozy forward-rounded feet
+ *   that swing into a real 3D SITTING pose on the emerald sofa and tap to music!
  */
 export function buildSissyRig(): SissyRig {
-  const textures = createSissyTextures();
-  const disposables: Array<{ dispose: () => void }> = [
-    textures.albedo,
-    textures.bump,
-    textures.faceMap,
-    textures.shadowMap,
-  ];
+  const tex = createBabyBlueSissyTextures();
+  const disposables: Array<{ dispose: () => void }> = [tex];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposables.push(g);
@@ -471,601 +568,427 @@ export function buildSissyRig(): SissyRig {
     return m;
   };
 
-  const plushMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xf7efe4,
-      map: textures.albedo,
-      bumpMap: textures.bump,
-      bumpScale: 0.016,
-      roughness: 0.88,
-      metalness: 0.0,
-      sheen: 0.65,
-      sheenColor: new THREE.Color('#ffbe98'),
-      sheenRoughness: 0.7,
-    })
-  );
-
-  const rimMat = trackMat(createVelvetSheenRimMaterial());
-
-  const faceMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      map: textures.faceMap,
-      roughness: 0.88,
-      metalness: 0.0,
-      sheen: 0.20,
-      sheenColor: new THREE.Color('#fff6e8'),
-      sheenRoughness: 0.82,
-    })
-  );
-
-  const eyeMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x0a0807,
-      roughness: 0.03,
-      metalness: 0.0,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-    })
-  );
-  const catchMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
-  const happyEyeMat = trackMat(
-    new THREE.MeshBasicMaterial({ color: 0x16110d })
-  );
-
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
-  // 1. Grounded contact shadow decal (tinted rgba(9, 27, 20, 0.62))
-  const shadowGeo = trackGeo(new THREE.PlaneGeometry(1.64, 1.16));
+  // -------------------------------------------------------------------------
+  // 1. Soft Grounded Contact Shadow
+  // -------------------------------------------------------------------------
+  const shadowGeo = trackGeo(new THREE.PlaneGeometry(1.42, 0.96));
   const shadowMat = trackMat(
     new THREE.MeshBasicMaterial({
-      map: textures.shadowMap,
+      map: tex.shadowMap,
       transparent: true,
       depthWrite: false,
-      opacity: 0.88,
+      opacity: 0.62,
     })
   );
   const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
   contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.set(-0.04, 0.005, 0.04);
+  contactShadow.position.set(0, 0.005, 0.04);
   root.add(contactShadow);
 
-  // 2. Seamless sculpted pear-hood body
-  const bodyGeo = trackGeo(buildSissyBodyGeometry());
-  const bodyMesh = new THREE.Mesh(bodyGeo, plushMat);
-  bodyMesh.castShadow = true;
-  bodyMesh.receiveShadow = true;
-  bodyGroup.add(bodyMesh);
+  // -------------------------------------------------------------------------
+  // 2. Photo & Cloned-Fur Textures + Velvety 3D Plush Shader Material
+  // -------------------------------------------------------------------------
+  const fallbackPhotoTex = new THREE.TextureLoader().load(PHOTO_AVATAR_URL);
+  fallbackPhotoTex.colorSpace = THREE.SRGBColorSpace;
+  fallbackPhotoTex.anisotropy = 8;
+  disposables.push(fallbackPhotoTex);
 
-  const bodyRimGeo = trackGeo(bodyGeo.clone());
-  bodyRimGeo.scale(1.012, 1.008, 1.012);
-  bodyGroup.add(new THREE.Mesh(bodyRimGeo, rimMat));
+  const plushShader = createPhotoPlushMaterial(fallbackPhotoTex, tex.creamAlbedo, true);
+  trackMat(plushShader.material);
 
-  // 3. Recessed squircle-oval face mapped cleanly from IMG_6405
-  const faceGeo = trackGeo(new THREE.SphereGeometry(0.325, 56, 40));
-  faceGeo.scale(1.0, 0.74, 0.24);
-  const fPos = faceGeo.attributes.position as THREE.BufferAttribute;
-  const fUv = faceGeo.attributes.uv as THREE.BufferAttribute;
-  for (let i = 0; i < fPos.count; i += 1) {
-    const px = fPos.getX(i);
-    const py = fPos.getY(i);
-    const u = Math.max(0.01, Math.min(0.99, px / 0.65 + 0.5));
-    const v = Math.max(0.01, Math.min(0.99, py / (0.65 * 0.74) + 0.5));
-    fUv.setXY(i, u, v);
-  }
-  fUv.needsUpdate = true;
+  let loadedFrontTex: THREE.CanvasTexture | null = null;
+  let loadedBackTex: THREE.CanvasTexture | null = null;
+  const cancelTexLoad = buildSculptedPhotoTextures((frontTex, backTex) => {
+    loadedFrontTex = frontTex;
+    loadedBackTex = backTex;
+    disposables.push(frontTex, backTex);
+    plushShader.setTextures(frontTex, backTex);
+  });
 
+  // -------------------------------------------------------------------------
+  // 3. Carved Volumetric 3D Torso & Head Core (Exact Photo on Front!)
+  // -------------------------------------------------------------------------
+  const torsoGeo = trackGeo(buildCarvedTorsoGeometry(48));
+  const torsoMesh = new THREE.Mesh(torsoGeo, plushShader.material);
+  bodyGroup.add(torsoMesh);
+
+  // -------------------------------------------------------------------------
+  // 4. Articulated 3D Left & Right Arms (Exact Photo Limbs!)
+  // -------------------------------------------------------------------------
+  const L_SH_PX_X = 351;
+  const R_SH_PX_X = 2 * IMG_CX - L_SH_PX_X; // 635
+  const SH_PX_Y = 316;
+
+  const leftArmPivot = new THREE.Group();
+  leftArmPivot.position.set(imgX(L_SH_PX_X), imgY(SH_PX_Y), 0.02);
+  bodyGroup.add(leftArmPivot);
+
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(imgX(R_SH_PX_X), imgY(SH_PX_Y), 0.02);
+  bodyGroup.add(rightArmPivot);
+
+  const leftShoulderCap = new THREE.Mesh(trackGeo(buildJointCapGeometry(0.115)), plushShader.material);
+  leftArmPivot.add(leftShoulderCap);
+  const rightShoulderCap = new THREE.Mesh(trackGeo(buildJointCapGeometry(0.115)), plushShader.material);
+  rightArmPivot.add(rightShoulderCap);
+
+  const leftArmGeo = trackGeo(
+    buildCarvedLimbGeometry(LEFT_ARM_PROFILE, -1, L_SH_PX_X, SH_PX_Y, 0.96, 0, 28)
+  );
+  const rightArmGeo = trackGeo(
+    buildCarvedLimbGeometry(LEFT_ARM_PROFILE, 1, R_SH_PX_X, SH_PX_Y, 0.96, 0, 28)
+  );
+
+  const leftArmMesh = new THREE.Mesh(leftArmGeo, plushShader.material);
+  leftArmPivot.add(leftArmMesh);
+  const rightArmMesh = new THREE.Mesh(rightArmGeo, plushShader.material);
+  rightArmPivot.add(rightArmMesh);
+
+  // Elbow/hand anchors for props (mug, stylus)
+  const leftElbowPivot = new THREE.Group();
+  leftElbowPivot.position.set(-0.14, -0.36, 0.04);
+  leftArmPivot.add(leftElbowPivot);
+
+  const rightElbowPivot = new THREE.Group();
+  rightElbowPivot.position.set(0.14, -0.36, 0.04);
+  rightArmPivot.add(rightElbowPivot);
+
+  // -------------------------------------------------------------------------
+  // 5. Articulated 3D Left & Right Legs + Plump Feet (Real Sitting Pose!)
+  // -------------------------------------------------------------------------
+  const L_HIP_PX_X = 423;
+  const R_HIP_PX_X = 2 * IMG_CX - L_HIP_PX_X; // 563
+  const HIP_PX_Y = 536;
+  const BASE_HIP_Y = imgY(HIP_PX_Y); // ~0.276
+  const BASE_HIP_Z = 0.03;
+
+  const leftLegPivot = new THREE.Group();
+  leftLegPivot.position.set(imgX(L_HIP_PX_X), BASE_HIP_Y, BASE_HIP_Z);
+  bodyGroup.add(leftLegPivot);
+
+  const rightLegPivot = new THREE.Group();
+  rightLegPivot.position.set(imgX(R_HIP_PX_X), BASE_HIP_Y, BASE_HIP_Z);
+  bodyGroup.add(rightLegPivot);
+
+  const hipCapGeo = trackGeo(buildJointCapGeometry(0.165));
+  const leftHipCap = new THREE.Mesh(hipCapGeo, plushShader.material);
+  leftHipCap.position.y = 0.02;
+  leftLegPivot.add(leftHipCap);
+  const rightHipCap = new THREE.Mesh(hipCapGeo, plushShader.material);
+  rightHipCap.position.y = 0.02;
+  rightLegPivot.add(rightHipCap);
+
+  const leftLegGeo = trackGeo(
+    buildCarvedLimbGeometry(LEFT_LEG_PROFILE, -1, L_HIP_PX_X, HIP_PX_Y, 0.98, 0.14, 28)
+  );
+  const rightLegGeo = trackGeo(
+    buildCarvedLimbGeometry(LEFT_LEG_PROFILE, 1, R_HIP_PX_X, HIP_PX_Y, 0.98, 0.14, 28)
+  );
+
+  const leftLegMesh = new THREE.Mesh(leftLegGeo, plushShader.material);
+  leftLegPivot.add(leftLegMesh);
+  const rightLegMesh = new THREE.Mesh(rightLegGeo, plushShader.material);
+  rightLegPivot.add(rightLegMesh);
+
+  // Flat-rounded plush sole caps so bottoms of feet look completely solid when sitting!
+  const soleGeo = trackGeo(buildJointCapGeometry(0.13));
+  const leftSole = new THREE.Mesh(soleGeo, plushShader.material);
+  leftSole.scale.set(1.06, 0.42, 1.15);
+  leftSole.position.set(0, -BASE_HIP_Y + 0.04, 0.05);
+  leftLegPivot.add(leftSole);
+
+  const rightSole = new THREE.Mesh(soleGeo, plushShader.material);
+  rightSole.scale.set(1.06, 0.42, 1.15);
+  rightSole.position.set(0, -BASE_HIP_Y + 0.04, 0.05);
+  rightLegPivot.add(rightSole);
+
+  const leftKneePivot = new THREE.Group();
+  const rightKneePivot = new THREE.Group();
+  leftLegPivot.add(leftKneePivot);
+  rightLegPivot.add(rightKneePivot);
+
+  // -------------------------------------------------------------------------
+  // 6. Face Group Anchor & Hidden Dummy Eye Nodes (preserves photo face 100%)
+  // -------------------------------------------------------------------------
   const faceGroup = new THREE.Group();
-  faceGroup.position.set(0, 1.37, 0);
+  faceGroup.position.set(0, imgY(188), 0.18);
   bodyGroup.add(faceGroup);
 
-  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
-  faceMesh.position.set(0, 0, 0.246);
-  faceMesh.receiveShadow = true;
-  faceGroup.add(faceMesh);
+  const dummyGeo = trackGeo(new THREE.BoxGeometry(0.01, 0.01, 0.01));
+  const dummyMat = trackMat(new THREE.MeshBasicMaterial({ visible: false }));
+  const leftEye = new THREE.Mesh(dummyGeo, dummyMat);
+  const rightEye = new THREE.Mesh(dummyGeo, dummyMat);
+  const leftHappyEye = new THREE.Mesh(dummyGeo, dummyMat);
+  const rightHappyEye = new THREE.Mesh(dummyGeo, dummyMat);
+  leftEye.visible = false;
+  rightEye.visible = false;
+  leftHappyEye.visible = false;
+  rightHappyEye.visible = false;
+  faceGroup.add(leftEye, rightEye, leftHappyEye, rightHappyEye);
 
-  // 4. Glossy 3D eyes + joyful curved happy-eye arcs (`open`, `relaxed`, `down`, `happy`)
-  const eyeGeo = trackGeo(new THREE.SphereGeometry(0.032, 28, 20));
-  eyeGeo.scale(1.0, 1.04, 0.72);
-  const catchGeo = trackGeo(new THREE.SphereGeometry(0.0095, 14, 10));
-  const happyArcGeo = trackGeo(
-    new THREE.TorusGeometry(0.034, 0.0095, 10, 24, Math.PI * 0.88)
-  );
-
-  const makeEye = (x: number): THREE.Mesh => {
-    const eye = new THREE.Mesh(eyeGeo, eyeMat);
-    eye.position.set(x, 0.038, 0.304);
-    const catchDot = new THREE.Mesh(catchGeo, catchMat);
-    catchDot.position.set(0.011, 0.0115, 0.018);
-    eye.add(catchDot);
-    return eye;
-  };
-  const makeHappyEye = (x: number): THREE.Mesh => {
-    const arc = new THREE.Mesh(happyArcGeo, happyEyeMat);
-    arc.position.set(x, 0.028, 0.312);
-    arc.rotation.z = Math.PI * 0.06;
-    arc.visible = false;
-    return arc;
-  };
-
-  const leftEye = makeEye(-0.160);
-  const rightEye = makeEye(0.160);
-  const leftHappyEye = makeHappyEye(-0.160);
-  const rightHappyEye = makeHappyEye(0.160);
-  faceGroup.add(leftEye);
-  faceGroup.add(rightEye);
-  faceGroup.add(leftHappyEye);
-  faceGroup.add(rightHappyEye);
-
-  // 4b. Over-ear studio headphones (palette fill: #1B4332, accent: #C9A24D)
+  // -------------------------------------------------------------------------
+  // 7. Pastel Headphones fitted cleanly onto Sissy's curved 3D plush head
+  // -------------------------------------------------------------------------
   const headphones = new THREE.Group();
   headphones.visible = false;
-  headphones.position.set(0, 0.02, 0.01);
+  headphones.position.set(0, 0.06, -0.15);
 
-  const hpFillMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x1b4332,
-      roughness: 0.42,
-      metalness: 0.16,
-    })
+  const hpBandMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7cb4dc, roughness: 0.55 }));
+  const hpPadMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf4f7fa, roughness: 0.82 }));
+  const silverMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xdce4ed, roughness: 0.25, metalness: 0.78 })
   );
-  const hpPadMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x132f23,
-      roughness: 0.86,
-      sheen: 0.45,
-      sheenColor: new THREE.Color('#2c664d'),
-    })
-  );
-  const hpAccentMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xc9a24d,
-      roughness: 0.26,
-      metalness: 0.82,
-    })
-  );
+  const pearlMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xfbf8f4, roughness: 0.22 }));
 
-  const bandGeo = trackGeo(new THREE.TorusGeometry(0.455, 0.026, 16, 44, Math.PI));
-  const bandMesh = new THREE.Mesh(bandGeo, hpFillMat);
-  bandMesh.castShadow = true;
-  headphones.add(bandMesh);
-
-  const padArchGeo = trackGeo(
-    new THREE.TorusGeometry(0.435, 0.02, 12, 36, Math.PI * 0.72)
+  headphones.add(
+    new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.495, 0.024, 14, 42, Math.PI)), hpBandMat)
   );
-  const padArch = new THREE.Mesh(padArchGeo, hpPadMat);
-  padArch.rotation.z = Math.PI * 0.14;
-  headphones.add(padArch);
+  const cupPadGeo = trackGeo(new THREE.TorusGeometry(0.105, 0.028, 12, 24));
+  const cupShellGeo = trackGeo(new THREE.CylinderGeometry(0.114, 0.125, 0.052, 24));
+  const cupCapGeo = trackGeo(new THREE.CylinderGeometry(0.078, 0.088, 0.020, 20));
+  const yokeGeo = trackGeo(new THREE.CylinderGeometry(0.013, 0.013, 0.11, 8));
 
-  const cupPadGeo = trackGeo(new THREE.TorusGeometry(0.105, 0.032, 14, 28));
-  const cupShellGeo = trackGeo(
-    new THREE.CylinderGeometry(0.118, 0.128, 0.056, 26)
-  );
-  const cupRingGeo = trackGeo(new THREE.TorusGeometry(0.102, 0.011, 10, 28));
-  const cupCapGeo = trackGeo(new THREE.CylinderGeometry(0.084, 0.09, 0.022, 24));
-  const yokeGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.12, 12));
-
-  const buildEarcup = (side: -1 | 1): THREE.Group => {
+  const buildCup = (side: -1 | 1): THREE.Group => {
     const ear = new THREE.Group();
-    ear.position.set(side * 0.452, -0.015, 0);
-
-    const yoke = new THREE.Mesh(yokeGeo, hpAccentMat);
-    yoke.position.set(side * 0.008, 0.04, 0);
-    yoke.rotation.z = -side * 0.12;
+    ear.position.set(side * 0.492, -0.02, 0);
+    const yoke = new THREE.Mesh(yokeGeo, silverMat);
+    yoke.position.set(side * 0.005, 0.04, 0);
+    yoke.rotation.z = -side * 0.1;
     ear.add(yoke);
-
     const pad = new THREE.Mesh(cupPadGeo, hpPadMat);
     pad.rotation.y = Math.PI / 2;
     pad.position.set(-side * 0.012, 0, 0);
-    pad.castShadow = true;
     ear.add(pad);
-
-    const shell = new THREE.Mesh(cupShellGeo, hpFillMat);
+    const shell = new THREE.Mesh(cupShellGeo, pearlMat);
     shell.rotation.z = Math.PI / 2;
-    shell.position.set(side * 0.022, 0, 0);
-    shell.castShadow = true;
+    shell.position.set(side * 0.020, 0, 0);
     ear.add(shell);
-
-    const goldRing = new THREE.Mesh(cupRingGeo, hpAccentMat);
-    goldRing.rotation.y = Math.PI / 2;
-    goldRing.position.set(side * 0.044, 0, 0);
-    ear.add(goldRing);
-
-    const cap = new THREE.Mesh(cupCapGeo, hpFillMat);
+    const cap = new THREE.Mesh(cupCapGeo, hpBandMat);
     cap.rotation.z = Math.PI / 2;
-    cap.position.set(side * 0.052, 0, 0);
+    cap.position.set(side * 0.050, 0, 0);
     ear.add(cap);
-
     return ear;
   };
-
-  headphones.add(buildEarcup(-1));
-  headphones.add(buildEarcup(1));
+  headphones.add(buildCup(-1), buildCup(1));
   faceGroup.add(headphones);
 
-  // 5. Longer extended-reach arms with articulated elbows & slender expressive stylus-grip hands
-  const upperArmProfile: THREE.Vector2[] = [
-    new THREE.Vector2(0.0, -0.32),
-    new THREE.Vector2(0.088, -0.305),
-    new THREE.Vector2(0.114, -0.22),
-    new THREE.Vector2(0.124, -0.06),
-    new THREE.Vector2(0.112, 0.04),
-    new THREE.Vector2(0.08, 0.10),
-    new THREE.Vector2(0.0, 0.12),
-  ];
-  const upperArmGeo = trackGeo(new THREE.LatheGeometry(upperArmProfile, 36));
-  const upperArmRimGeo = trackGeo(upperArmGeo.clone());
-  upperArmRimGeo.scale(1.018, 1.01, 1.018);
-
-  const forearmProfile: THREE.Vector2[] = [
-    new THREE.Vector2(0.0, -0.42),
-    new THREE.Vector2(0.042, -0.408), // slender tapered palm/fingertip
-    new THREE.Vector2(0.062, -0.365), // slender expressive hand
-    new THREE.Vector2(0.066, -0.315),
-    new THREE.Vector2(0.058, -0.27), // graceful wrist
-    new THREE.Vector2(0.082, -0.14),
-    new THREE.Vector2(0.095, -0.02),
-    new THREE.Vector2(0.086, 0.04),
-    new THREE.Vector2(0.0, 0.06),
-  ];
-  const forearmGeo = trackGeo(new THREE.LatheGeometry(forearmProfile, 36));
-  const forearmRimGeo = trackGeo(forearmGeo.clone());
-  forearmRimGeo.scale(1.018, 1.01, 1.018);
-
-  const slenderThumbGeo = trackGeo(new THREE.SphereGeometry(0.026, 18, 14));
-  slenderThumbGeo.scale(0.75, 1.55, 0.78);
-
-  const buildArticulatedArm = (
-    side: -1 | 1
-  ): { shoulder: THREE.Group; elbow: THREE.Group } => {
-    const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.37, 1.10, 0.015);
-
-    const upperMesh = new THREE.Mesh(upperArmGeo, plushMat);
-    upperMesh.castShadow = true;
-    upperMesh.receiveShadow = true;
-    shoulder.add(upperMesh);
-    shoulder.add(new THREE.Mesh(upperArmRimGeo, rimMat));
-
-    const elbow = new THREE.Group();
-    elbow.position.set(0, -0.29, 0.005);
-    shoulder.add(elbow);
-
-    const forearmMesh = new THREE.Mesh(forearmGeo, plushMat);
-    forearmMesh.castShadow = true;
-    forearmMesh.receiveShadow = true;
-    elbow.add(forearmMesh);
-    elbow.add(new THREE.Mesh(forearmRimGeo, rimMat));
-
-    const thumb = new THREE.Mesh(slenderThumbGeo, plushMat);
-    thumb.position.set(-side * 0.05, -0.345, 0.042);
-    thumb.rotation.z = side * 0.42;
-    thumb.rotation.x = -0.32;
-    thumb.castShadow = true;
-    elbow.add(thumb);
-
-    shoulder.rotation.z = side * 0.24;
-    return { shoulder, elbow };
-  };
-
-  const leftArm = buildArticulatedArm(-1);
-  const rightArm = buildArticulatedArm(1);
-  const leftArmPivot = leftArm.shoulder;
-  const rightArmPivot = rightArm.shoulder;
-  const leftElbowPivot = leftArm.elbow;
-  const rightElbowPivot = rightArm.elbow;
-  bodyGroup.add(leftArmPivot);
-  bodyGroup.add(rightArmPivot);
-
-  // Expressive slim writing stylus tucked cleanly into right hand during 'note' state
+  // -------------------------------------------------------------------------
+  // 8. Sleek Stylus & Baby-Blue Dipped Chamomile Tea Mug
+  // -------------------------------------------------------------------------
   const stylusGroup = new THREE.Group();
   stylusGroup.visible = false;
-  stylusGroup.position.set(-0.025, -0.375, 0.05);
+  stylusGroup.position.set(-0.04, -0.26, 0.12);
   stylusGroup.rotation.set(0.95, 0.0, 0.42);
-
-  const stylusWoodMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x3f2618, roughness: 0.45, metalness: 0.1 })
+  stylusGroup.add(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.012, 0.010, 0.24, 10)), pearlMat));
+  const penTip = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.009, 0.036, 10)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x3b4856, roughness: 0.4 }))
   );
-  const stylusGoldMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xc9a24d, roughness: 0.25, metalness: 0.85 })
-  );
-  const stylusTipMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x161412, roughness: 0.35 })
-  );
-
-  const barrel = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.014, 0.012, 0.26, 12)),
-    stylusWoodMat
-  );
-  stylusGroup.add(barrel);
-
-  const collar = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.0155, 0.0135, 0.028, 12)),
-    stylusGoldMat
-  );
-  collar.position.y = -0.115;
-  stylusGroup.add(collar);
-
-  const nib = new THREE.Mesh(
-    trackGeo(new THREE.ConeGeometry(0.011, 0.045, 12)),
-    stylusTipMat
-  );
-  nib.rotation.x = Math.PI;
-  nib.position.y = -0.148;
-  stylusGroup.add(nib);
-
+  penTip.rotation.x = Math.PI;
+  penTip.position.y = -0.135;
+  stylusGroup.add(penTip);
   rightElbowPivot.add(stylusGroup);
 
-  // Cozy stoneware tea mug (visible during sipTea / lift-mug)
   const mugGroup = new THREE.Group();
   mugGroup.visible = false;
-  mugGroup.position.set(-0.04, -0.37, 0.095);
-  mugGroup.rotation.set(0.32, 0.1, -0.15);
+  mugGroup.position.set(0.02, -0.26, 0.18);
+  mugGroup.rotation.set(0.26, 0.1, -0.12);
 
-  const mugCeramicMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xf4eee2,
-      roughness: 0.24,
-      metalness: 0.02,
-      clearcoat: 0.75,
-      clearcoatRoughness: 0.15,
-    })
+  const mugProfile: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.050, 0.0),
+    new THREE.Vector2(0.068, 0.068),
+    new THREE.Vector2(0.068, 0.130),
+    new THREE.Vector2(0.062, 0.134),
+    new THREE.Vector2(0.052, 0.024),
+    new THREE.Vector2(0.0, 0.024),
+  ];
+  const mugMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xffffff, map: tex.ceramicAlbedo, roughness: 0.26 })
   );
-  const mugTeaMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x5c361c,
-      roughness: 0.18,
-      metalness: 0.05,
-    })
-  );
+  const mugBody = new THREE.Mesh(trackGeo(new THREE.LatheGeometry(mugProfile, 24)), mugMat);
+  mugBody.position.y = -0.065;
+  mugGroup.add(mugBody);
 
-  const mugCup = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.068, 0.056, 0.14, 20)),
-    mugCeramicMat
+  const teaDisc = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(0.056, 20)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xc28a38, roughness: 0.16 }))
   );
-  mugCup.castShadow = true;
-  mugGroup.add(mugCup);
+  teaDisc.rotation.x = -Math.PI / 2;
+  teaDisc.position.y = 0.050;
+  mugGroup.add(teaDisc);
 
-  const mugTea = new THREE.Mesh(
-    trackGeo(new THREE.CircleGeometry(0.058, 18)),
-    mugTeaMat
-  );
-  mugTea.rotation.x = -Math.PI / 2;
-  mugTea.position.y = 0.058;
-  mugGroup.add(mugTea);
+  const handleCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.058, 0.036, 0),
+    new THREE.Vector3(0.102, 0.030, 0),
+    new THREE.Vector3(0.102, -0.020, 0),
+    new THREE.Vector3(0.054, -0.030, 0),
+  ]);
+  mugGroup.add(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(handleCurve, 14, 0.010, 8, false)), mugMat));
 
-  const mugHandle = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(0.036, 0.011, 10, 18, Math.PI)),
-    mugCeramicMat
-  );
-  mugHandle.rotation.z = -Math.PI / 2;
-  mugHandle.position.set(0.062, 0.0, 0);
-  mugGroup.add(mugHandle);
-
+  const steamGeo = trackGeo(new THREE.PlaneGeometry(0.085, 0.085));
+  const steamMats: THREE.MeshBasicMaterial[] = [];
+  const steamMeshes: THREE.Mesh[] = [];
+  for (let s = 0; s < 3; s += 1) {
+    const sMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        map: tex.steamMap,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+      })
+    );
+    const puff = new THREE.Mesh(steamGeo, sMat);
+    puff.position.set(0, 0.08 + s * 0.06, 0);
+    mugGroup.add(puff);
+    steamMats.push(sMat);
+    steamMeshes.push(puff);
+  }
   rightElbowPivot.add(mugGroup);
 
-  // 6. Elongated articulated legs (thigh + knee pivot + elongated calf + grounded flat feet)
-  const thighProfile: THREE.Vector2[] = [
-    new THREE.Vector2(0.0, -0.22),
-    new THREE.Vector2(0.116, -0.205),
-    new THREE.Vector2(0.148, -0.12),
-    new THREE.Vector2(0.156, -0.02),
-    new THREE.Vector2(0.11, 0.06),
-    new THREE.Vector2(0.0, 0.085),
-  ];
-  const thighGeo = trackGeo(new THREE.LatheGeometry(thighProfile, 36));
-  const thighRimGeo = trackGeo(thighGeo.clone());
-  thighRimGeo.scale(1.018, 1.0, 1.018);
-
-  const calfProfile: THREE.Vector2[] = [
-    new THREE.Vector2(0.0, -0.28), // grounded sole bottom
-    new THREE.Vector2(0.106, -0.28),
-    new THREE.Vector2(0.132, -0.262),
-    new THREE.Vector2(0.136, -0.215),
-    new THREE.Vector2(0.124, -0.13),
-    new THREE.Vector2(0.122, -0.04),
-    new THREE.Vector2(0.112, 0.03),
-    new THREE.Vector2(0.0, 0.055),
-  ];
-  const calfGeo = trackGeo(new THREE.LatheGeometry(calfProfile, 36));
-  const calfRimGeo = trackGeo(calfGeo.clone());
-  calfRimGeo.scale(1.018, 1.0, 1.018);
-
-  const footToeGeo = trackGeo(new THREE.SphereGeometry(0.102, 22, 16));
-  footToeGeo.scale(0.95, 0.56, 1.38);
-
-  const buildArticulatedLeg = (
-    side: -1 | 1
-  ): { hip: THREE.Group; knee: THREE.Group } => {
-    const hip = new THREE.Group();
-    // Hip at y = 0.46; knee is at -0.18 (y = 0.28); calf ends at -0.28 (foot sole y = 0.00!)
-    hip.position.set(side * 0.20, 0.46, 0.02);
-
-    const thighMesh = new THREE.Mesh(thighGeo, plushMat);
-    thighMesh.castShadow = true;
-    thighMesh.receiveShadow = true;
-    hip.add(thighMesh);
-    hip.add(new THREE.Mesh(thighRimGeo, rimMat));
-
-    const knee = new THREE.Group();
-    knee.position.set(0, -0.18, 0.0);
-    hip.add(knee);
-
-    const calfMesh = new THREE.Mesh(calfGeo, plushMat);
-    calfMesh.castShadow = true;
-    calfMesh.receiveShadow = true;
-    knee.add(calfMesh);
-    knee.add(new THREE.Mesh(calfRimGeo, rimMat));
-
-    const toe = new THREE.Mesh(footToeGeo, plushMat);
-    toe.position.set(0, -0.222, 0.068);
-    toe.castShadow = true;
-    toe.receiveShadow = true;
-    knee.add(toe);
-
-    return { hip, knee };
-  };
-
-  const leftLeg = buildArticulatedLeg(-1);
-  const rightLeg = buildArticulatedLeg(1);
-  const leftLegPivot = leftLeg.hip;
-  const rightLegPivot = rightLeg.hip;
-  const leftKneePivot = leftLeg.knee;
-  const rightKneePivot = rightLeg.knee;
-  bodyGroup.add(leftLegPivot);
-  bodyGroup.add(rightLegPivot);
-
-  // 7. Articulated 3D hardcover reading book cradled smartly in both hands
+  // -------------------------------------------------------------------------
+  // 9. Clean Hardcover Reading Book resting cleanly in front of the 3D belly
+  // -------------------------------------------------------------------------
   const bookGroup = new THREE.Group();
   bookGroup.visible = false;
-  bookGroup.position.set(0, 0.84, 0.56);
+  bookGroup.position.set(0, 0.78, 0.50);
 
-  const bookCoverMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x1a3b2b, roughness: 0.75 })
-  );
-  const frontCoverMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x1a3b2b, roughness: 0.75 })
-  );
-  const backCoverMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x1a3b2b, roughness: 0.75 })
-  );
-  const pageMat = trackMat(
+  const bookCoverMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x6ba6d0, roughness: 0.68 }));
+  const frontCoverMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x6ba6d0, roughness: 0.68 }));
+  const backCoverMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x6ba6d0, roughness: 0.68 }));
+  const pageBlockMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf7efe0, roughness: 0.9 }));
+  const pagePrintMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xfbf4e4,
-      emissive: 0xffe8be,
+      color: 0xffffff,
+      map: tex.bookPageAlbedo,
+      emissive: 0xfff0d4,
       emissiveIntensity: 0.14,
-      roughness: 0.92,
+      roughness: 0.9,
     })
-  );
-  const textLineMat = trackMat(
-    new THREE.MeshBasicMaterial({ color: 0x9c8e78, transparent: true, opacity: 0.45 })
   );
 
   const coverGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.35, 0.022));
-  const pageGeo = trackGeo(new THREE.BoxGeometry(0.25, 0.32, 0.032));
-  const lineGeo = trackGeo(new THREE.PlaneGeometry(0.18, 0.012));
+  const pageBlockGeo = trackGeo(new THREE.BoxGeometry(0.25, 0.32, 0.032));
+  const pageSheetGeo = trackGeo(new THREE.PlaneGeometry(0.242, 0.312));
 
   const leftBookWing = new THREE.Group();
   const lc = new THREE.Mesh(coverGeo, frontCoverMat);
   lc.position.set(-0.14, 0, -0.012);
-  lc.castShadow = true;
   leftBookWing.add(lc);
-  const lp = new THREE.Mesh(pageGeo, pageMat);
+  const lp = new THREE.Mesh(pageBlockGeo, pageBlockMat);
   lp.position.set(-0.13, 0, 0.012);
   leftBookWing.add(lp);
-  for (let row = 0; row < 4; row += 1) {
-    const ln = new THREE.Mesh(lineGeo, textLineMat);
-    ln.position.set(-0.13, 0.09 - row * 0.055, 0.029);
-    leftBookWing.add(ln);
-  }
+  const lSheet = new THREE.Mesh(pageSheetGeo, pagePrintMat);
+  lSheet.position.set(-0.13, 0, 0.029);
+  leftBookWing.add(lSheet);
 
   const rightBookWing = new THREE.Group();
   const rc = new THREE.Mesh(coverGeo, backCoverMat);
   rc.position.set(0.14, 0, -0.012);
-  rc.castShadow = true;
   rightBookWing.add(rc);
-  const rp = new THREE.Mesh(pageGeo, pageMat);
+  const rp = new THREE.Mesh(pageBlockGeo, pageBlockMat);
   rp.position.set(0.13, 0, 0.012);
   rightBookWing.add(rp);
-  for (let row = 0; row < 4; row += 1) {
-    const ln = new THREE.Mesh(lineGeo, textLineMat);
-    ln.position.set(0.13, 0.09 - row * 0.055, 0.029);
-    rightBookWing.add(ln);
-  }
+  const rSheet = new THREE.Mesh(pageSheetGeo, pagePrintMat);
+  rSheet.position.set(0.13, 0, 0.029);
+  rightBookWing.add(rSheet);
 
-  const spineGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.35, 14));
-  const spine = new THREE.Mesh(spineGeo, bookCoverMat);
+  const spine = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.35, 14)), bookCoverMat);
   spine.position.set(0, 0, -0.012);
 
-  // Dynamic animated sliding page wing (slides and curls across when pages slide)
+  const bookmarkPivot = new THREE.Group();
+  bookmarkPivot.position.set(0, -0.168, 0.014);
+  const ribbonMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.020, 0.088, 0.003)), hpBandMat);
+  ribbonMesh.position.y = -0.042;
+  bookmarkPivot.add(ribbonMesh);
+  bookGroup.add(bookmarkPivot);
+
   const slidingPageWing = new THREE.Group();
   slidingPageWing.position.set(0, 0, 0.015);
-  const slidingLeafGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.315, 0.003));
-  const slidingLeaf = new THREE.Mesh(slidingLeafGeo, pageMat);
+  const slidingLeaf = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.312, 0.003)), pagePrintMat);
   slidingLeaf.position.set(0.12, 0, 0);
-  slidingLeaf.castShadow = true;
   slidingPageWing.add(slidingLeaf);
-
-  for (let row = 0; row < 4; row += 1) {
-    const frontLn = new THREE.Mesh(lineGeo, textLineMat);
-    frontLn.position.set(0.12, 0.09 - row * 0.055, 0.002);
-    slidingPageWing.add(frontLn);
-
-    const backLn = new THREE.Mesh(lineGeo, textLineMat);
-    backLn.position.set(0.12, 0.09 - row * 0.055, -0.002);
-    slidingPageWing.add(backLn);
-  }
   slidingPageWing.rotation.y = -0.42;
 
-  bookGroup.add(leftBookWing);
-  bookGroup.add(rightBookWing);
-  bookGroup.add(slidingPageWing);
-  bookGroup.add(spine);
+  bookGroup.add(leftBookWing, rightBookWing, slidingPageWing, spine);
   bodyGroup.add(bookGroup);
 
-  // 8. Dedicated Field Notebook (palette cover: #7C4D30, pages: #FAF6EE — replaces yellow pad)
+  // -------------------------------------------------------------------------
+  // 10. Field Notebook
+  // -------------------------------------------------------------------------
   const notebookGroup = new THREE.Group();
   notebookGroup.visible = false;
-  notebookGroup.position.set(-0.08, 0.78, 0.56);
-  notebookGroup.rotation.set(-0.68, 0.14, 0.06);
+  notebookGroup.position.set(-0.04, 0.78, 0.46);
+  notebookGroup.rotation.set(-0.56, 0.12, 0.05);
 
-  const nbCoverMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x7c4d30,
-      roughness: 0.72,
-      metalness: 0.04,
-    })
+  notebookGroup.add(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.35, 0.42, 0.018)), hpBandMat));
+  const nbPaper = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.32, 0.39, 0.026)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xfcfaf6, roughness: 0.92 }))
   );
-  const nbPagesMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xfaf6ee,
-      roughness: 0.92,
-      metalness: 0.0,
-    })
+  nbPaper.position.set(0.005, 0, 0.016);
+  notebookGroup.add(nbPaper);
+  const nbFace = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(0.314, 0.384)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: tex.notebookPageAlbedo, roughness: 0.9 }))
   );
-  const nbRuleMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xc2b7a3,
-      transparent: true,
-      opacity: 0.55,
-    })
-  );
-  const nbRibbonMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x1b4332, roughness: 0.7 })
-  );
-
-  const nbBack = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.36, 0.44, 0.018)),
-    nbCoverMat
-  );
-  nbBack.castShadow = true;
-  notebookGroup.add(nbBack);
-
-  const nbPaperBlock = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.33, 0.41, 0.026)),
-    nbPagesMat
-  );
-  nbPaperBlock.position.set(0.006, 0, 0.016);
-  nbPaperBlock.receiveShadow = true;
-  notebookGroup.add(nbPaperBlock);
-
-  const nbRuleGeo = trackGeo(new THREE.PlaneGeometry(0.25, 0.008));
-  for (let row = 0; row < 6; row += 1) {
-    const rule = new THREE.Mesh(nbRuleGeo, nbRuleMat);
-    rule.position.set(0.008, 0.13 - row * 0.052, 0.030);
-    notebookGroup.add(rule);
-  }
-
-  const nbElasticBand = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.018, 0.444, 0.048)),
-    nbRibbonMat
-  );
-  nbElasticBand.position.set(-0.145, 0, 0.008);
-  notebookGroup.add(nbElasticBand);
-
+  nbFace.position.set(0.005, 0, 0.030);
+  notebookGroup.add(nbFace);
   bodyGroup.add(notebookGroup);
+
+  // -------------------------------------------------------------------------
+  // Live Plush Update: Sitting Extension, Ambient Night Tint, Steam & Ribbon
+  // -------------------------------------------------------------------------
+  const dayTint = new THREE.Color(1, 1, 1);
+  const nightTint = new THREE.Color('#d6c3ac');
+  const currentTint = new THREE.Color(1, 1, 1);
+  let darkLerp = 0;
+  let sitBlend = 0;
+
+  const update = (dt: number, elapsed: number, state: SissyRigUpdateState) => {
+    // When Sissy sits (legs swung forward toward -1.36 rad), gently slide her plump
+    // stubby legs forward & slightly longer so her cute rounded cream feet visibly
+    // poke out in front of her belly over the emerald velvet cushion!
+    const avgLegX = (leftLegPivot.rotation.x + rightLegPivot.rotation.x) * 0.5;
+    const isSittingTarget = THREE.MathUtils.clamp((-avgLegX - 0.35) / 0.85, 0, 1);
+    sitBlend += (isSittingTarget - sitBlend) * (1 - Math.exp(-7.0 * dt));
+
+    const hipZ = BASE_HIP_Z + sitBlend * 0.25;
+    const hipY = BASE_HIP_Y - sitBlend * 0.04;
+    const legStretchY = 1.0 + sitBlend * 0.38;
+
+    leftLegPivot.position.set(imgX(L_HIP_PX_X), hipY, hipZ);
+    rightLegPivot.position.set(imgX(R_HIP_PX_X), hipY, hipZ);
+    leftLegPivot.scale.set(1.0 + sitBlend * 0.06, legStretchY, 1.0 + sitBlend * 0.14);
+    rightLegPivot.scale.set(1.0 + sitBlend * 0.06, legStretchY, 1.0 + sitBlend * 0.14);
+
+    // Subtle dark-mode warm ambient match for nighttime fireplace mood
+    const isDark =
+      typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+    darkLerp += ((isDark ? 1 : 0) - darkLerp) * (1 - Math.exp(-4.5 * dt));
+    currentTint.copy(dayTint).lerp(nightTint, darkLerp);
+    plushShader.setTint(currentTint);
+
+    if (bookGroup.visible) {
+      bookmarkPivot.rotation.z = Math.sin(elapsed * 1.8) * 0.06 + state.bodyRoll * 0.55;
+    }
+
+    if (mugGroup.visible) {
+      for (let i = 0; i < steamMeshes.length; i += 1) {
+        const cyc = (elapsed * 0.46 + i / steamMeshes.length) % 1;
+        const puff = steamMeshes[i];
+        puff.position.y = 0.08 + cyc * 0.17;
+        puff.position.x = Math.sin(elapsed * 1.8 + i * 2.1) * 0.018 * cyc;
+        puff.scale.setScalar(0.65 + cyc * 0.85);
+        steamMats[i].opacity = Math.sin(cyc * Math.PI) * 0.40;
+      }
+    }
+  };
 
   return {
     root,
@@ -1095,7 +1018,12 @@ export function buildSissyRig(): SissyRig {
     stylusGroup,
     mugGroup,
     contactShadow,
+    isPhotoAvatar: true,
+    update,
     dispose: () => {
+      cancelTexLoad();
+      if (loadedFrontTex) loadedFrontTex.dispose();
+      if (loadedBackTex) loadedBackTex.dispose();
       coverLoadedTexMap.get(lc)?.dispose();
       coverLoadedTexMap.get(rc)?.dispose();
       for (const item of disposables) {

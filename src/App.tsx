@@ -8,6 +8,7 @@ import shelfEmptyBayArt from './assets/images/shelf_empty_oak_bay_1798114776681.
 import shelfTopArt from './assets/images/shelf_top_roman_flowers_1798109993602.jpg';
 import { AuthPanel } from './components/AuthPanel';
 import { BookmarksView } from './components/BookmarksView';
+import { BookReaderView } from './components/BookReaderView';
 import { Header } from './components/Header';
 import { ImportModal, type ImportTab } from './components/ImportModal';
 import { LibraryView } from './components/LibraryView';
@@ -57,6 +58,10 @@ import {
   saveStoredStateForUser,
 } from './services/storage';
 import { deleteAllOfflineBookData } from './services/freeVoiceOfflineStore';
+import {
+  loadLastReadBookId,
+  saveLastReadBookId,
+} from './services/readerStore';
 import {
   loadOrCreateUserProfile,
   type UserProfileRecord,
@@ -191,15 +196,10 @@ function AuthenticatedFolio({
   const uid = user.uid;
   const [state, setState] = useState<StoredState>(() => loadStoredStateForUser(uid));
   const [activeView, setActiveView] = useState<AppView>('library');
+  const [readerBookId, setReaderBookId] = useState<string | null>(() => loadLastReadBookId(uid));
+  const [readerChapterIndex, setReaderChapterIndex] = useState<number | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [importInitialTab, setImportInitialTab] = useState<ImportTab>('file');
-  const [roomCompanionEnabled, setRoomCompanionEnabled] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('folio.roomCompanion.visible.v2') === '1';
-    } catch {
-      return false;
-    }
-  });
 
   const [elevenLabsConfigured, setElevenLabsConfigured] = useState<boolean | null>(null);
   const [elevenLabsVoices, setElevenLabsVoices] = useState<ElevenLabsVoice[]>([]);
@@ -725,6 +725,20 @@ function AuthenticatedFolio({
     return books.find((b) => b.id === state.lastActiveBookId) ?? books[0];
   }, [books, state.lastActiveBookId]);
 
+  useEffect(() => {
+    setReaderBookId(loadLastReadBookId(uid));
+  }, [uid]);
+
+  const readerBook = useMemo<Audiobook | null>(() => {
+    if (books.length === 0) return null;
+    if (readerBookId) {
+      const found = books.find((b) => b.id === readerBookId);
+      if (found) return found;
+    }
+    const readable = books.filter((b) => b.sourceType === 'tts' && b.chapters.length > 0);
+    return readable[0] ?? activeBook ?? books[0];
+  }, [activeBook, books, readerBookId]);
+
   const activeProgress = activeBook
     ? state.progressByBookId[activeBook.id] ?? null
     : null;
@@ -798,6 +812,38 @@ function AuthenticatedFolio({
       });
     },
     [recordBookEventIfNeeded, scheduleProgressSync]
+  );
+
+  const handleMarkBookCompleted = useCallback(
+    (bookId: string) => {
+      setState((prev) => {
+        const existing = prev.progressByBookId[bookId] ?? {
+          bookId,
+          chapterIndex: 0,
+          sentenceIndex: 0,
+          currentTimeSeconds: 0,
+          completionRatio: 1,
+          lastPlayedAt: Date.now(),
+          finished: true,
+        };
+        if (existing.finished && existing.completionRatio >= 1) return prev;
+        const merged: BookProgress = {
+          ...existing,
+          completionRatio: Math.max(existing.completionRatio, 1),
+          finished: true,
+          lastPlayedAt: Date.now(),
+        };
+        scheduleProgressSync(merged, true);
+        return {
+          ...prev,
+          progressByBookId: {
+            ...prev.progressByBookId,
+            [bookId]: merged,
+          },
+        };
+      });
+    },
+    [scheduleProgressSync]
   );
 
   const handleLogListeningSeconds = useCallback(
@@ -922,6 +968,48 @@ function AuthenticatedFolio({
     setIsImportOpen(true);
   }, []);
 
+  const handleNavigate = useCallback((view: AppView) => {
+    if (view === 'reader') {
+      setReaderChapterIndex(null);
+    }
+    setActiveView(view);
+  }, []);
+
+  const handleOpenReader = useCallback(
+    (book: Audiobook, chapterIndex?: number) => {
+      setReaderBookId(book.id);
+      saveLastReadBookId(book.id, uid);
+      setReaderChapterIndex(typeof chapterIndex === 'number' ? chapterIndex : null);
+      setActiveView('reader');
+    },
+    [uid]
+  );
+
+  const handleOpenAudioFromReader = useCallback(
+    (book: Audiobook, chapterIndex?: number) => {
+      if (activeBook?.id === book.id) {
+        setActiveView('player');
+        if (typeof chapterIndex === 'number') {
+          engine.selectChapter(chapterIndex, true);
+        } else if (!engine.isPlaying) {
+          engine.play();
+        }
+        return;
+      }
+      engine.stopAll();
+      engine.unlockAudioElement();
+      pendingActionRef.current = {
+        bookId: book.id,
+        autoPlay: true,
+        chapterIndex,
+      };
+      setState((prev) => ({ ...prev, lastActiveBookId: book.id }));
+      schedulePrefsSync();
+      setActiveView('player');
+    },
+    [activeBook?.id, engine, schedulePrefsSync]
+  );
+
   const handlePlayBook = useCallback(
     (book: Audiobook) => {
       if (activeBook?.id === book.id) {
@@ -1012,6 +1100,10 @@ function AuthenticatedFolio({
     (bookId: string) => {
       markBookDeleted(uid, bookId);
       if (activeBook?.id === bookId) engine.stopAll();
+      if (readerBookId === bookId) {
+        setReaderBookId(null);
+        saveLastReadBookId(null, uid);
+      }
       pendingActionRef.current =
         pendingActionRef.current?.bookId === bookId ? null : pendingActionRef.current;
       pendingProgressRef.current.delete(bookId);
@@ -1065,24 +1157,30 @@ function AuthenticatedFolio({
 
   const handleAddBookmark = useCallback(
     (input: string | CreateBookmarkInput = '') => {
-      if (!activeBook) return;
       const payload: CreateBookmarkInput =
         typeof input === 'string' ? { note: input } : input;
+      const targetBook =
+        (payload.bookId ? books.find((b) => b.id === payload.bookId) : null) ?? activeBook;
+      if (!targetBook) return;
 
+      const isActiveAudioTarget = targetBook.id === activeBook?.id;
+      const chaptersList =
+        isActiveAudioTarget && engine.effectiveChapters.length > 0
+          ? engine.effectiveChapters
+          : targetBook.chapters;
       const targetChapterIdx =
         typeof payload.chapterIndex === 'number'
           ? payload.chapterIndex
-          : engine.chapterIndex;
-      const totalChapters =
-        engine.effectiveChapters.length > 0
-          ? engine.effectiveChapters.length
-          : activeBook.chapters.length;
+          : isActiveAudioTarget
+          ? engine.chapterIndex
+          : 0;
+      const totalChapters = chaptersList.length;
       const chapter =
-        engine.effectiveChapters[targetChapterIdx] ??
-        activeBook.chapters[targetChapterIdx] ??
-        activeBook.chapters[0];
+        chaptersList[targetChapterIdx] ??
+        targetBook.chapters[targetChapterIdx] ??
+        targetBook.chapters[0];
       const defaultExcerpt =
-        activeBook.sourceType === 'tts'
+        targetBook.sourceType === 'tts' && isActiveAudioTarget
           ? engine.chapterSentences[engine.sentenceIndex]?.text ?? ''
           : '';
       const excerpt =
@@ -1090,24 +1188,26 @@ function AuthenticatedFolio({
 
       const bm: Bookmark = {
         id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        bookId: activeBook.id,
-        bookTitle: activeBook.title,
-        bookAuthor: activeBook.author,
+        bookId: targetBook.id,
+        bookTitle: targetBook.title,
+        bookAuthor: targetBook.author,
         chapterIndex: targetChapterIdx,
         chapterNumber: chapter?.number ?? targetChapterIdx + 1,
         totalChapters,
-        chapterTitle: chapter?.title ?? activeBook.title,
+        chapterTitle: chapter?.title ?? targetBook.title,
         sentenceIndex:
           payload.sentenceIndex !== undefined
             ? payload.sentenceIndex
-            : activeBook.sourceType === 'tts'
+            : targetBook.sourceType === 'tts' && isActiveAudioTarget
             ? engine.sentenceIndex
             : undefined,
         endSentenceIndex: payload.endSentenceIndex,
         timeSeconds:
           payload.timeSeconds !== undefined
             ? payload.timeSeconds
-            : engine.currentTime,
+            : isActiveAudioTarget
+            ? engine.currentTime
+            : 0,
         endTimeSeconds: payload.endTimeSeconds,
         excerpt,
         note: payload.note.trim(),
@@ -1117,9 +1217,13 @@ function AuthenticatedFolio({
       if (cloudHydratedUidRef.current === uid) {
         void saveBookmarkToCloud(uid, bm).catch(reportSyncError);
       }
-      showToast(`Saved bookmark at ${formatDuration(bm.timeSeconds)}`);
+      showToast(
+        payload.bookId && !isActiveAudioTarget
+          ? `Saved bookmark in “${targetBook.title}”`
+          : `Saved bookmark at ${formatDuration(bm.timeSeconds)}`
+      );
     },
-    [activeBook, engine, reportSyncError, showToast, uid]
+    [activeBook, books, engine, reportSyncError, showToast, uid]
   );
 
   const handleJumpToBookmark = useCallback(
@@ -1280,18 +1384,6 @@ function AuthenticatedFolio({
     });
   }, [handleUpdatePrefs, state.preferences.theme]);
 
-  const handleToggleCompanion = useCallback(() => {
-    setRoomCompanionEnabled((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('folio.roomCompanion.visible.v2', next ? '1' : '0');
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }, []);
-
   const handleCycleSpeed = useCallback(() => {
     const idx = SPEED_CYCLE.indexOf(state.preferences.playbackRate);
     const next = SPEED_CYCLE[(idx + 1) % SPEED_CYCLE.length];
@@ -1305,6 +1397,7 @@ function AuthenticatedFolio({
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (
+        activeView === 'reader' ||
         tag === 'input' ||
         tag === 'textarea' ||
         tag === 'select' ||
@@ -1336,6 +1429,7 @@ function AuthenticatedFolio({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeBook,
+    activeView,
     engine,
     handleAddBookmark,
     handleUpdatePrefs,
@@ -1399,7 +1493,9 @@ function AuthenticatedFolio({
       .sort((a, b) => b.createdAt - a.createdAt);
   }, [activeBook, state.bookmarks]);
 
-  const showMiniPlayer = Boolean(activeBook) && activeView !== 'player';
+  const isReaderMode = activeView === 'reader';
+  const showMiniPlayer =
+    Boolean(activeBook) && activeView !== 'player' && !isReaderMode;
   const profileLabel = userProfile?.displayName
     ? userProfile.displayName.split(/\s+/)[0].slice(0, 14)
     : 'Profile';
@@ -1426,20 +1522,24 @@ function AuthenticatedFolio({
         className="sr-only"
       />
 
-      <Header
-        activeView={activeView}
-        profileLabel={profileLabel}
-        theme={state.preferences.theme}
-        onToggleTheme={handleToggleTheme}
-        companionVisible={roomCompanionEnabled}
-        onToggleCompanion={handleToggleCompanion}
-        onNavigate={setActiveView}
-        onOpenImport={() => openImport('file')}
-      />
+      {!isReaderMode && (
+        <Header
+          activeView={activeView}
+          profileLabel={profileLabel}
+          theme={state.preferences.theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigate={handleNavigate}
+          onOpenImport={() => openImport('file')}
+        />
+      )}
 
       <main
         className={`flex-1 ${
-          showMiniPlayer ? 'pb-44 md:pb-28' : 'pb-28 md:pb-14'
+          isReaderMode
+            ? ''
+            : showMiniPlayer
+            ? 'pb-44 md:pb-28'
+            : 'pb-28 md:pb-14'
         }`}
       >
         <div
@@ -1466,9 +1566,9 @@ function AuthenticatedFolio({
             celebrateGoals={state.preferences.celebrateGoals}
             lastCelebratedDailyDate={state.preferences.lastCelebratedDailyDate}
             lastCelebratedWeeklyKey={state.preferences.lastCelebratedWeeklyKey}
-            companionVisible={roomCompanionEnabled}
             onUpdateGoals={handleUpdatePrefs}
             onPlayBook={handlePlayBook}
+            onOpenReader={handleOpenReader}
             onTogglePlayInline={handleTogglePlayBookInline}
             onPlayChapterInline={handlePlayChapterInline}
             onSkipBy={engine.skipBy}
@@ -1483,6 +1583,34 @@ function AuthenticatedFolio({
             onNotice={showToast}
           />
         </div>
+
+        {activeView === 'reader' && (
+          <BookReaderView
+            uid={uid}
+            books={books}
+            book={readerBook}
+            progressByBookId={state.progressByBookId}
+            bookmarks={state.bookmarks}
+            appTheme={state.preferences.theme}
+            initialChapterIndex={readerChapterIndex}
+            isAudioPlaying={engine.isPlaying}
+            onSelectBook={(nextBook) => {
+              setReaderBookId(nextBook.id);
+              saveLastReadBookId(nextBook.id, uid);
+              setReaderChapterIndex(null);
+            }}
+            onBackToLibrary={() => {
+              setReaderChapterIndex(null);
+              setActiveView('library');
+            }}
+            onOpenAudioPlayer={handleOpenAudioFromReader}
+            onOpenImport={() => openImport('file')}
+            onMarkBookCompleted={handleMarkBookCompleted}
+            onAddBookmark={handleAddBookmark}
+            onDeleteBookmark={handleDeleteBookmark}
+            onNotice={showToast}
+          />
+        )}
 
         {activeView === 'player' && (
           <NowPlayingView
@@ -1509,6 +1637,9 @@ function AuthenticatedFolio({
             theme={state.preferences.theme}
             bookBookmarks={activeBookBookmarks}
             onBackToLibrary={() => setActiveView('library')}
+            onOpenReader={
+              activeBook ? () => handleOpenReader(activeBook) : undefined
+            }
             onOpenImport={() => openImport('file')}
             onOpenVoices={() => setActiveView('voices')}
             onTogglePlay={engine.togglePlay}
@@ -1608,27 +1739,29 @@ function AuthenticatedFolio({
         )}
       </main>
 
-      <footer
-        className={`hidden md:block border-t border-[#c7c0b2] py-6 text-sm font-medium text-[#49524b] dark:border-[#2c322e] dark:text-[#8f9790] ${
-          showMiniPlayer ? 'mb-[76px]' : ''
-        }`}
-      >
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-8">
-          <div className="flex items-center gap-2.5">
-            <div className="h-[38px] w-[38px] overflow-hidden rounded-full flex items-center justify-center">
-              <img
-                src="/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png"
-                alt="Folio logo"
-                className="h-full w-full object-cover scale-[2.4]"
-              />
+      {!isReaderMode && (
+        <footer
+          className={`hidden md:block border-t border-[#c7c0b2] py-6 text-sm font-medium text-[#49524b] dark:border-[#2c322e] dark:text-[#8f9790] ${
+            showMiniPlayer ? 'mb-[76px]' : ''
+          }`}
+        >
+          <div className="mx-auto flex max-w-6xl items-center justify-between px-8">
+            <div className="flex items-center gap-2.5">
+              <div className="h-[38px] w-[38px] overflow-hidden rounded-full flex items-center justify-center">
+                <img
+                  src="/assets/aistudio/C8DB4837-A590-41F2-BD30-307517352786_a648aa8c.png"
+                  alt="Folio logo"
+                  className="h-full w-full object-cover scale-[2.4]"
+                />
+              </div>
+              <span className="font-display text-base font-semibold text-[#121614] dark:text-[#eae7e0]">
+                Folio
+              </span>
             </div>
-            <span className="font-display text-base font-semibold text-[#121614] dark:text-[#eae7e0]">
-              Folio
-            </span>
+            <span>Your books, listening history, and music stay privately synced to your account.</span>
           </div>
-          <span>Your books, listening history, and music stay privately synced to your account.</span>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       {showMiniPlayer && activeBook && (
         <MiniPlayer
@@ -1650,7 +1783,9 @@ function AuthenticatedFolio({
         />
       )}
 
-      <MobileNav activeView={activeView} onNavigate={setActiveView} />
+      {!isReaderMode && (
+        <MobileNav activeView={activeView} onNavigate={handleNavigate} />
+      )}
 
       <ImportModal
         isOpen={isImportOpen}

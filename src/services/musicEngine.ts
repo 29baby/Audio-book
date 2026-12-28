@@ -65,7 +65,7 @@ interface CachedPreviewEntry {
 }
 
 const MAX_PREVIEW_CACHE_ITEMS = 15;
-const MAX_OFFLINE_BLOB_CACHE_ITEMS = 8;
+const MAX_OFFLINE_BLOB_CACHE_ITEMS = 16;
 const PREVIEW_CAP_SECONDS = 22;
 const DOWNLOAD_STALL_TIMEOUT_MS = 25_000;
 
@@ -364,6 +364,8 @@ interface SavedMusicPrefs {
   favoriteIds?: string[];
   savedGenres?: MusicGenre[];
   offlineOnly?: boolean;
+  currentTrackId?: string;
+  currentTime?: number;
 }
 
 function getMusicStorageKey(uid: string | null): string {
@@ -476,7 +478,10 @@ class MusicPlayerEngine {
   private cloudEmitSuppressed = false;
   private pendingCloudPosition = 0;
   private isBookPlaying = false;
-  private volumeRampRafs = new WeakMap<HTMLAudioElement, number>();
+  private volumeRampTimers = new WeakMap<HTMLAudioElement, number>();
+  private audioCtxRecoveryTimer: number | null = null;
+  private resumeGuardTimer: number | null = null;
+  private lastLocalPersistMs = 0;
 
   constructor() {
     const saved = loadSavedMusicPrefs(null);
@@ -517,7 +522,19 @@ class MusicPlayerEngine {
         validGenres.has(saved.genreFilter as MusicGenre);
       if (valid) this.genreFilter = saved.genreFilter;
     }
-    this.rebuildQueue(undefined, false);
+    if (typeof saved.currentTrackId === 'string' && saved.currentTrackId) {
+      const found = this.findTrackById(saved.currentTrackId);
+      if (found) {
+        this.currentTrack = found;
+        const pos =
+          typeof saved.currentTime === 'number' && Number.isFinite(saved.currentTime)
+            ? Math.max(0, saved.currentTime)
+            : 0;
+        this.pendingCloudPosition = pos;
+        this.currentTime = pos;
+      }
+    }
+    this.rebuildQueue(this.currentTrack?.id, false);
     if (typeof window !== 'undefined') {
       youtubePlayer.setCallbacks({
         onStatusChange: (status, errMsg) => {
@@ -536,8 +553,9 @@ class MusicPlayerEngine {
           } else if (status === 'paused') {
             this.isLoading = false;
             this.isPlaying = false;
+            this.pendingCloudPosition = this.currentTime;
             this.updateMediaSession();
-            this.notifyCloudChange();
+            this.persist();
             this.emit();
           } else if (status === 'ended') {
             this.isLoading = false;
@@ -561,11 +579,18 @@ class MusicPlayerEngine {
           if (!this.usingYouTube) return;
           this.currentTime = ct;
           if (dur > 0) this.duration = dur;
+          this.maybePersistPositionThrottled();
           this.emit();
         },
       });
       void this.hydrateOfflineIndex();
       document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          if (this.currentTrack) {
+            this.persist();
+          }
+          return;
+        }
         if (
           document.visibilityState === 'visible' &&
           this.audioCtx &&
@@ -575,6 +600,24 @@ class MusicPlayerEngine {
           void this.audioCtx.resume().catch(() => {});
         }
       });
+      window.addEventListener('pagehide', () => {
+        if (this.currentTrack) {
+          this.persist();
+        }
+      });
+      const wakeCtxOnGesture = () => {
+        if (
+          this.audioCtx &&
+          this.audioCtx.state !== 'running' &&
+          (this.isPlaying || this.previewPlaying)
+        ) {
+          configureAudioSessionPlayback();
+          void this.audioCtx.resume().catch(() => {});
+        }
+      };
+      document.addEventListener('pointerdown', wakeCtxOnGesture, { capture: true, passive: true });
+      document.addEventListener('touchstart', wakeCtxOnGesture, { capture: true, passive: true });
+      document.addEventListener('keydown', wakeCtxOnGesture, { capture: true, passive: true });
     }
   }
 
@@ -606,7 +649,96 @@ class MusicPlayerEngine {
       }
       ctx.addEventListener('statechange', () => {
         if (ctx.state === 'running') {
+          if (this.audioCtxRecoveryTimer !== null) {
+            window.clearTimeout(this.audioCtxRecoveryTimer);
+            this.audioCtxRecoveryTimer = null;
+          }
           this.applyMasterGain(this.volume, false);
+        } else if (ctx.state === 'interrupted') {
+          // Another app started playing audio (or iOS interrupted audio focus):
+          // yield cleanly and save exact resume offset instead of fighting it.
+          if (this.audioCtxRecoveryTimer !== null) {
+            window.clearTimeout(this.audioCtxRecoveryTimer);
+            this.audioCtxRecoveryTimer = null;
+          }
+          if (this.previewPlaying && this.usingWebAudioPreview) {
+            this.pausePreview();
+          }
+          if (this.isPlaying) {
+            if (this.usingWebAudioOffline && this.activeOfflineBuffer) {
+              this.offlinePauseOffset = Math.max(
+                0,
+                Math.min(
+                  this.activeOfflineBuffer.duration,
+                  ctx.currentTime - this.offlineStartCtxTime
+                )
+              );
+              this.currentTime = this.offlinePauseOffset;
+              this.stopOfflineBufferSource(false);
+            }
+            this.pendingCloudPosition = this.currentTime;
+            this.isPlaying = false;
+            this.isLoading = false;
+            this.persist();
+            this.updateMediaSession();
+            this.emit();
+          }
+        } else if (
+          ctx.state === 'suspended' &&
+          this.isPlaying &&
+          this.usingWebAudioOffline &&
+          this.currentTrack
+        ) {
+          // Screen lock / OS suspended Web Audio mid-song: try resuming, and if still silent after 450ms fall back to native <audio> blob playback.
+          void ctx.resume().catch(() => {});
+          if (this.audioCtxRecoveryTimer !== null) {
+            window.clearTimeout(this.audioCtxRecoveryTimer);
+          }
+          const trackSnap = this.currentTrack;
+          const offsetSnap = this.currentTime;
+          const genSnap = this.playGeneration;
+          this.audioCtxRecoveryTimer = window.setTimeout(() => {
+            this.audioCtxRecoveryTimer = null;
+            if (
+              this.audioCtx &&
+              this.audioCtx.state === 'suspended' &&
+              this.usingWebAudioOffline &&
+              this.isPlaying &&
+              this.playGeneration === genSnap &&
+              this.currentTrack?.id === trackSnap.id
+            ) {
+              const cachedBlob = this.offlineBlobCache.get(trackSnap.id);
+              if (cachedBlob) {
+                const targetEl = this.ensureOfflineFallbackAudio();
+                if (!targetEl) return;
+                this.stopOfflineBufferSource(true);
+                this.usingWebAudioOffline = false;
+                this.usingOfflineFallbackEl = true;
+                this.revokeActiveObjectUrl();
+                const url = URL.createObjectURL(cachedBlob);
+                this.activeObjectUrl = url;
+                this.applyElementVolume(targetEl, this.volume, false);
+                this.isSwappingSource = true;
+                try {
+                  targetEl.src = url;
+                } finally {
+                  this.isSwappingSource = false;
+                }
+                const restoreOffset = () => {
+                  if (offsetSnap > 0.25 && Number.isFinite(targetEl.duration) && offsetSnap < targetEl.duration - 0.5) {
+                    try {
+                      targetEl.currentTime = offsetSnap;
+                    } catch {
+                      // ignore
+                    }
+                  }
+                };
+                if (targetEl.readyState >= 1) restoreOffset();
+                else targetEl.addEventListener('loadedmetadata', restoreOffset, { once: true });
+                void targetEl.play().catch(() => {});
+              }
+            }
+          }, 450);
         }
       });
       this.audioCtx = ctx;
@@ -617,13 +749,15 @@ class MusicPlayerEngine {
     }
   }
 
-  private resumeAudioContext(): void {
-    if (!this.isVolumeLocked()) return;
-    const bundle = this.ensureAudioContext();
-    if (!bundle) return;
+  private resumeAudioContext(createIfMissing = true): void {
+    if (!this.audioCtx) {
+      if (!createIfMissing || !this.isVolumeLocked()) return;
+      const bundle = this.ensureAudioContext();
+      if (!bundle) return;
+    }
     configureAudioSessionPlayback();
-    if (bundle.ctx.state !== 'running') {
-      void bundle.ctx.resume().catch(() => {});
+    if (this.audioCtx && this.audioCtx.state !== 'running') {
+      void this.audioCtx.resume().catch(() => {});
     }
   }
 
@@ -653,9 +787,19 @@ class MusicPlayerEngine {
 
   private ensureMediaElementRouted(el: HTMLAudioElement): boolean {
     if (!this.isVolumeLocked()) return false;
-    if (this.mediaElementRouted) return true;
+    if (this.mediaElementRouted) {
+      if (this.audioCtx && this.audioCtx.state !== 'running') {
+        void this.audioCtx.resume().catch(() => {});
+      }
+      return true;
+    }
     const bundle = this.ensureAudioContext();
     if (!bundle) return false;
+    // Never permanently hijack <audio> with a suspended AudioContext (causes total silence until refresh!)
+    if (bundle.ctx.state !== 'running') {
+      void bundle.ctx.resume().catch(() => {});
+      return false;
+    }
     try {
       if (!this.mediaElementSource) {
         this.mediaElementSource = bundle.ctx.createMediaElementSource(el);
@@ -763,6 +907,7 @@ class MusicPlayerEngine {
       const clamped = Math.max(0, Math.min(this.activeOfflineBuffer.duration, elapsed));
       this.currentTime = clamped;
       this.offlinePauseOffset = clamped;
+      this.maybePersistPositionThrottled();
       this.emit();
     }, 200);
 
@@ -927,7 +1072,7 @@ class MusicPlayerEngine {
       this.rebuildQueue(this.currentTrack?.id, true);
     }
     // Pre-warm the 2 most recently saved offline tracks so tapping Play works synchronously on mobile
-    for (const item of metaList.slice(0, 2)) {
+    for (const item of metaList.slice(0, 6)) {
       this.warmOfflineTrack(item.id);
     }
     // Hydrate cached album covers from IndexedDB and gently backfill any missing covers for offline songs
@@ -941,7 +1086,8 @@ class MusicPlayerEngine {
     this.emit();
   }
 
-  private persist(): void {
+  private savePositionLocally(): void {
+    this.lastLocalPersistMs = Date.now();
     saveMusicPrefs(
       {
         volume: this.volume,
@@ -951,9 +1097,20 @@ class MusicPlayerEngine {
         favoriteIds: Array.from(this.favoriteIds),
         savedGenres: Array.from(this.savedGenres),
         offlineOnly: this.offlineOnly,
+        currentTrackId: this.currentTrack?.id ?? '',
+        currentTime: Number.isFinite(this.currentTime) ? this.currentTime : 0,
       },
       this.activeUserId
     );
+  }
+
+  private maybePersistPositionThrottled(): void {
+    if (Date.now() - this.lastLocalPersistMs < 4000) return;
+    this.savePositionLocally();
+  }
+
+  private persist(): void {
+    this.savePositionLocally();
     this.notifyCloudChange();
   }
 
@@ -1081,12 +1238,19 @@ class MusicPlayerEngine {
 
       this.syncActiveOutputVolumes(false);
 
-      if (snap?.currentTrackId && !this.isPlaying) {
-        const found = this.findTrackById(snap.currentTrackId);
+      const trackIdToRestore = snap?.currentTrackId ?? source.currentTrackId;
+      const trackTimeToRestore = snap?.currentTrackId
+        ? Number(snap.currentTime)
+        : Number(source.currentTime);
+      if (trackIdToRestore && !this.isPlaying) {
+        const found = this.findTrackById(trackIdToRestore);
         if (found) {
           this.currentTrack = found;
-          this.pendingCloudPosition = Math.max(0, Number(snap.currentTime) || 0);
-          this.currentTime = this.pendingCloudPosition;
+          const pos = Number.isFinite(trackTimeToRestore)
+            ? Math.max(0, trackTimeToRestore)
+            : 0;
+          this.pendingCloudPosition = pos;
+          this.currentTime = pos;
         }
       }
 
@@ -1100,6 +1264,8 @@ class MusicPlayerEngine {
           favoriteIds: Array.from(this.favoriteIds),
           savedGenres: Array.from(this.savedGenres),
           offlineOnly: this.offlineOnly,
+          currentTrackId: this.currentTrack?.id ?? '',
+          currentTime: Number.isFinite(this.currentTime) ? this.currentTime : 0,
         },
         uid
       );
@@ -1157,6 +1323,10 @@ class MusicPlayerEngine {
     if (this.prefetchTimer !== null) {
       window.clearTimeout(this.prefetchTimer);
       this.prefetchTimer = null;
+    }
+    if (this.resumeGuardTimer !== null) {
+      window.clearTimeout(this.resumeGuardTimer);
+      this.resumeGuardTimer = null;
     }
   }
 
@@ -1240,10 +1410,10 @@ class MusicPlayerEngine {
   }
 
   private cancelElementVolumeRamp(el: HTMLAudioElement): void {
-    const rafId = this.volumeRampRafs.get(el);
-    if (typeof rafId === 'number' && typeof window !== 'undefined') {
-      window.cancelAnimationFrame(rafId);
-      this.volumeRampRafs.delete(el);
+    const timerId = this.volumeRampTimers.get(el);
+    if (typeof timerId === 'number' && typeof window !== 'undefined') {
+      window.clearInterval(timerId);
+      this.volumeRampTimers.delete(el);
     }
   }
 
@@ -1278,8 +1448,9 @@ class MusicPlayerEngine {
     if (
       !smooth ||
       typeof window === 'undefined' ||
-      typeof window.requestAnimationFrame !== 'function' ||
-      Math.abs(targetVol - startVol) < 0.002
+      el.paused ||
+      (typeof document !== 'undefined' && document.visibilityState === 'hidden') ||
+      Math.abs(targetVol - startVol) < 0.005
     ) {
       el.muted = effective <= 0;
       el.volume = targetVol;
@@ -1290,33 +1461,31 @@ class MusicPlayerEngine {
       el.muted = false;
     }
 
-    const durationMs = 320;
-    const startTs = performance.now();
+    const durationMs = 240;
+    const stepMs = 30;
+    const totalSteps = Math.max(1, Math.round(durationMs / stepMs));
+    let currentStep = 0;
 
-    const step = (now: number) => {
-      const progress = Math.min(1, (now - startTs) / durationMs);
+    const timerId = window.setInterval(() => {
+      currentStep += 1;
+      const progress = Math.min(1, currentStep / totalSteps);
       const eased = 1 - Math.pow(1 - progress, 3);
       const nextVal = startVol + (targetVol - startVol) * eased;
       el.volume = Math.max(0, Math.min(1, nextVal));
-      if (progress < 1) {
-        const nextId = window.requestAnimationFrame(step);
-        this.volumeRampRafs.set(el, nextId);
-      } else {
-        this.volumeRampRafs.delete(el);
+      if (progress >= 1) {
+        this.cancelElementVolumeRamp(el);
         el.volume = targetVol;
-        if (effective <= 0) {
-          el.muted = true;
-        }
+        el.muted = effective <= 0;
       }
-    };
+    }, stepMs);
 
-    const initialId = window.requestAnimationFrame(step);
-    this.volumeRampRafs.set(el, initialId);
+    this.volumeRampTimers.set(el, timerId);
   }
 
   private syncActiveOutputVolumes(smooth = true): void {
-    if (this.isVolumeLocked()) {
-      this.resumeAudioContext();
+    // Only resume an already-created AudioContext here — never create a new suspended one outside a user gesture
+    if (this.audioCtx && this.audioCtx.state !== 'running' && (this.isPlaying || this.previewPlaying)) {
+      this.resumeAudioContext(false);
     }
     this.applyMasterGain(this.volume, smooth);
     if (this.audio) {
@@ -1366,9 +1535,9 @@ class MusicPlayerEngine {
   }
 
   private updateMediaSession(): void {
-    // Intentionally do NOT override navigator.mediaSession metadata or handlers here:
-    // the OS lock-screen / outside audio player should always display the user's
-    // reading content and book cover, never background music.
+    // Notify the centralized Media Session coordinator in useAudioEngine:
+    // the book owns the phone's lock-screen / outside controls while playing,
+    // and the active song takes over when the book is paused or not playing.
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('folio:music-playback-change'));
     }
@@ -1511,6 +1680,7 @@ class MusicPlayerEngine {
       if (Number.isFinite(el.duration) && el.duration > 0) {
         this.duration = el.duration;
       }
+      this.maybePersistPositionThrottled();
       this.emit();
     });
 
@@ -1520,6 +1690,14 @@ class MusicPlayerEngine {
         window.clearTimeout(this.loadGuardTimer);
         this.loadGuardTimer = null;
       }
+      if (this.resumeGuardTimer !== null) {
+        window.clearTimeout(this.resumeGuardTimer);
+        this.resumeGuardTimer = null;
+      }
+      if (this.audioCtx && this.audioCtx.state !== 'running') {
+        void this.audioCtx.resume().catch(() => {});
+      }
+      this.applyElementVolume(el, this.volume, false);
       this.isPlaying = true;
       this.isLoading = false;
       this.error = null;
@@ -1537,8 +1715,9 @@ class MusicPlayerEngine {
       if (this.isSwappingSource || !isActiveSource()) return;
       this.isPlaying = false;
       this.isLoading = false;
+      this.pendingCloudPosition = this.currentTime;
       this.updateMediaSession();
-      this.notifyCloudChange();
+      this.persist();
       this.emit();
     });
 
@@ -1800,6 +1979,7 @@ class MusicPlayerEngine {
       isInternalRetry?: boolean;
       isAutoAdvance?: boolean;
       cacheBust?: boolean;
+      resumeTimeSec?: number;
     }
   ): void {
     const el = this.ensureAudio();
@@ -1817,6 +1997,10 @@ class MusicPlayerEngine {
     this.usingOfflineFallbackEl = false;
     this.playGeneration += 1;
     const gen = this.playGeneration;
+    const resumeAt =
+      typeof options?.resumeTimeSec === 'number' && Number.isFinite(options.resumeTimeSec)
+        ? Math.max(0, options.resumeTimeSec)
+        : 0;
 
     if (!options?.isInternalRetry) {
       this.retriedTransientForGen = false;
@@ -1848,12 +2032,33 @@ class MusicPlayerEngine {
 
     this.currentTrack = track;
     this.recordHistory(track.id);
-    this.currentTime = 0;
+    this.currentTime = resumeAt;
+    this.pendingCloudPosition = resumeAt;
     this.duration = track.youtubeId && track.duration ? track.duration : 0;
     this.error = null;
     this.isPlayingOffline = false;
     this.isPlaying = false;
     this.isLoading = true;
+    this.savePositionLocally();
+
+    const attachResumeSeek = (targetEl: HTMLAudioElement) => {
+      if (resumeAt <= 0.25) return;
+      const applySeek = () => {
+        if (this.playGeneration !== gen) return;
+        const dur = Number.isFinite(targetEl.duration) ? targetEl.duration : 0;
+        const safeSeek = dur > 1 ? Math.min(dur - 0.5, resumeAt) : resumeAt;
+        try {
+          targetEl.currentTime = Math.max(0, safeSeek);
+        } catch {
+          // Ignore seek failures before buffer is ready
+        }
+      };
+      if (targetEl.readyState >= 1) {
+        applySeek();
+      } else {
+        targetEl.addEventListener('loadedmetadata', applySeek, { once: true });
+      }
+    };
 
     // Route YouTube tracks through the keyless YouTube IFrame Player API
     if (track.youtubeId) {
@@ -1863,6 +2068,7 @@ class MusicPlayerEngine {
       this.emit();
       this.updateMediaSession();
       void youtubePlayer.loadAndPlay(track.youtubeId, {
+        startSeconds: resumeAt,
         title: track.title,
         artist: track.artist,
         volume: this.getEffectiveVolume(this.volume),
@@ -1894,6 +2100,7 @@ class MusicPlayerEngine {
       } finally {
         this.isSwappingSource = false;
       }
+      attachResumeSeek(targetEl);
       this.emit();
 
       this.loadGuardTimer = window.setTimeout(() => {
@@ -1929,32 +2136,19 @@ class MusicPlayerEngine {
       if (this.playGeneration !== gen) return;
       this.isPlayingOffline = true;
 
-      // On iOS / locked-volume devices, decode offline blobs and play via AudioBufferSourceNode -> GainNode
-      // so volume smoothly scales from 1% to 100% with zero iOS blob silence bug!
-      if (this.isVolumeLocked()) {
+      // Only use Web Audio buffer playback on iOS/locked-volume devices when BOTH:
+      // 1) the decoded AudioBuffer is already warm in memory (zero lag, zero main-thread MP3 decode glitch!), AND
+      // 2) the AudioContext is actually 'running' (zero silent playback!).
+      // Otherwise start immediately via native HTMLAudioElement blob: URL.
+      if (
+        this.isVolumeLocked() &&
+        this.audioCtx &&
+        this.audioCtx.state === 'running'
+      ) {
         const cachedBuf = this.decodedBufferCache.get(track.id);
         if (cachedBuf) {
           this.revokeActiveObjectUrl();
-          if (this.startOfflineBufferPlayback(cachedBuf, 0, gen)) return;
-        }
-        const bundle = this.ensureAudioContext();
-        if (bundle) {
-          void (async () => {
-            try {
-              const raw = await blob.arrayBuffer();
-              if (this.playGeneration !== gen) return;
-              const decoded = await decodeAudioDataCompat(bundle.ctx, raw);
-              if (this.playGeneration !== gen) return;
-              this.cacheDecodedBuffer(track.id, decoded);
-              this.revokeActiveObjectUrl();
-              if (this.startOfflineBufferPlayback(decoded, 0, gen)) return;
-            } catch {
-              // Fall back seamlessly to HTMLAudioElement if decode fails
-            }
-            if (this.playGeneration !== gen) return;
-            playOfflineViaElement(blob);
-          })();
-          return;
+          if (this.startOfflineBufferPlayback(cachedBuf, resumeAt, gen)) return;
         }
       }
 
@@ -1962,12 +2156,17 @@ class MusicPlayerEngine {
     };
 
     // Fast synchronous path: if offline buffer or blob is already warmed in memory
-    if (this.isVolumeLocked() && this.downloadedIds.has(track.id)) {
+    if (
+      this.isVolumeLocked() &&
+      this.downloadedIds.has(track.id) &&
+      this.audioCtx &&
+      this.audioCtx.state === 'running'
+    ) {
       const cachedBuf = this.decodedBufferCache.get(track.id);
       if (cachedBuf) {
         this.isPlayingOffline = true;
         this.revokeActiveObjectUrl();
-        if (this.startOfflineBufferPlayback(cachedBuf, 0, gen)) return;
+        if (this.startOfflineBufferPlayback(cachedBuf, resumeAt, gen)) return;
       }
     }
     const cachedOfflineBlob = this.offlineBlobCache.get(track.id);
@@ -2031,6 +2230,7 @@ class MusicPlayerEngine {
       } finally {
         this.isSwappingSource = false;
       }
+      attachResumeSeek(el);
       this.emit();
 
       this.loadGuardTimer = window.setTimeout(() => {
@@ -2278,6 +2478,7 @@ class MusicPlayerEngine {
       this.previewPlaying = true;
       this.previewLoading = false;
       this.previewError = null;
+      this.updateMediaSession();
       this.emit();
     });
 
@@ -2285,6 +2486,7 @@ class MusicPlayerEngine {
       if (this.usingWebAudioPreview) return;
       this.previewPlaying = false;
       this.previewLoading = false;
+      this.updateMediaSession();
       this.emit();
     });
 
@@ -2292,6 +2494,7 @@ class MusicPlayerEngine {
       if (this.usingWebAudioPreview) return;
       this.previewPlaying = false;
       this.previewCurrentTime = 0;
+      this.updateMediaSession();
       this.emit();
     });
 
@@ -2355,17 +2558,19 @@ class MusicPlayerEngine {
 
     const playPreviewBlob = async (blob: Blob, capSec: number) => {
       if (this.previewGeneration !== gen) return;
-      if (this.isVolumeLocked()) {
-        const bundle = this.ensureAudioContext();
-        if (bundle) {
-          try {
-            const decoded = await decodeAudioDataCompat(bundle.ctx, await blob.arrayBuffer());
-            if (this.previewGeneration !== gen) return;
-            this.revokePreviewObjectUrl();
-            if (this.startPreviewBufferPlayback(decoded, 0, capSec, gen)) return;
-          } catch {
-            // Fall through to HTMLAudioElement
-          }
+      if (
+        this.isVolumeLocked() &&
+        this.audioCtx &&
+        this.audioCtx.state === 'running' &&
+        blob.size <= 2_500_000
+      ) {
+        try {
+          const decoded = await decodeAudioDataCompat(this.audioCtx, await blob.arrayBuffer());
+          if (this.previewGeneration !== gen) return;
+          this.revokePreviewObjectUrl();
+          if (this.startPreviewBufferPlayback(decoded, 0, capSec, gen)) return;
+        } catch {
+          // Fall through to HTMLAudioElement
         }
       }
       this.usingWebAudioPreview = false;
@@ -2483,6 +2688,7 @@ class MusicPlayerEngine {
 
   public resumePreview(): void {
     if (!this.previewTrack) return;
+    configureAudioSessionPlayback();
     this.resumeAudioContext();
     if (this.isPlaying || this.isLoading) {
       this.pause();
@@ -2498,9 +2704,21 @@ class MusicPlayerEngine {
       return;
     }
     const el = this.previewAudio;
-    if (!el) return;
+    if (
+      !el ||
+      el.error ||
+      el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
+      el.readyState === 0
+    ) {
+      void this.startPreview(this.previewTrack);
+      return;
+    }
     this.applyElementVolume(el, this.volume);
-    el.play().catch(() => {});
+    el.play().catch(() => {
+      if (this.previewTrack) {
+        void this.startPreview(this.previewTrack);
+      }
+    });
   }
 
   public stopPreview(clearTrack = false): void {
@@ -2587,32 +2805,73 @@ class MusicPlayerEngine {
 
   public resume(): void {
     if (!this.currentTrack) return;
+    configureAudioSessionPlayback();
     this.resumeAudioContext();
     this.stopPreview(true);
-    if (this.currentTrack.youtubeId) {
+    const track = this.currentTrack;
+    const savedPos = Math.max(0, this.currentTime || this.pendingCloudPosition || 0);
+
+    if (track.youtubeId) {
       this.usingYouTube = true;
       this.error = null;
       this.isLoading = true;
       this.emit();
       youtubePlayer.setVolume(this.getEffectiveVolume(this.volume));
-      youtubePlayer.play();
+      if (youtubePlayer.getCurrentVideoId() !== track.youtubeId) {
+        void youtubePlayer.loadAndPlay(track.youtubeId, {
+          startSeconds: savedPos,
+          title: track.title,
+          artist: track.artist,
+          volume: this.getEffectiveVolume(this.volume),
+        });
+      } else {
+        youtubePlayer.play();
+      }
       return;
     }
+
     if (this.usingWebAudioOffline && this.activeOfflineBuffer) {
-      this.startOfflineBufferPlayback(
-        this.activeOfflineBuffer,
-        this.offlinePauseOffset,
-        this.playGeneration
-      );
-      return;
+      const genAtResume = this.playGeneration;
+      const offsetAtResume = this.offlinePauseOffset || savedPos;
+      if (this.startOfflineBufferPlayback(this.activeOfflineBuffer, offsetAtResume, genAtResume)) {
+        if (this.resumeGuardTimer !== null) {
+          window.clearTimeout(this.resumeGuardTimer);
+        }
+        this.resumeGuardTimer = window.setTimeout(() => {
+          this.resumeGuardTimer = null;
+          if (
+            this.playGeneration === genAtResume &&
+            this.isPlaying &&
+            this.usingWebAudioOffline &&
+            this.audioCtx &&
+            this.audioCtx.state !== 'running' &&
+            this.currentTrack?.id === track.id
+          ) {
+            this.playTrack(track, { keepQueue: true, resumeTimeSec: offsetAtResume });
+          }
+        }, 550);
+        return;
+      }
     }
+
     const el = this.getActiveHtmlAudio() ?? this.ensureAudio();
     if (!el) return;
-    if (this.error || el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+    if (
+      this.error ||
+      el.error ||
+      el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
+      el.readyState === 0 ||
+      (!el.getAttribute('src') && !el.currentSrc)
+    ) {
       this.consecutiveErrors = 0;
-      this.playTrack(this.currentTrack, { keepQueue: true });
+      this.playTrack(track, {
+        keepQueue: true,
+        resumeTimeSec: savedPos,
+        cacheBust: !this.isPlayingOffline,
+      });
       return;
     }
+
     this.error = null;
     if (this.isVolumeLocked() && !this.usingOfflineFallbackEl) {
       this.ensureMediaElementRouted(el);
@@ -2621,13 +2880,58 @@ class MusicPlayerEngine {
     this.applyElementVolume(el, this.volume);
     this.isLoading = true;
     this.emit();
+
     const gen = this.playGeneration;
-    el.play().catch((err: unknown) => {
-      if (this.playGeneration !== gen) return;
-      if ((err as { name?: string })?.name === 'AbortError') return;
-      this.isLoading = false;
-      this.emit();
-    });
+    if (this.resumeGuardTimer !== null) {
+      window.clearTimeout(this.resumeGuardTimer);
+    }
+    this.resumeGuardTimer = window.setTimeout(() => {
+      this.resumeGuardTimer = null;
+      if (
+        this.playGeneration === gen &&
+        this.isLoading &&
+        !this.isPlaying &&
+        this.currentTrack?.id === track.id
+      ) {
+        // Long-paused stream socket stalled silently after app switch — reload seamlessly at exact second
+        this.playTrack(track, {
+          keepQueue: true,
+          resumeTimeSec: savedPos,
+          cacheBust: !this.isPlayingOffline,
+        });
+      }
+    }, 3500);
+
+    el.play()
+      .then(() => {
+        if (this.playGeneration !== gen) return;
+        if (this.resumeGuardTimer !== null) {
+          window.clearTimeout(this.resumeGuardTimer);
+          this.resumeGuardTimer = null;
+        }
+        this.updateMediaSession();
+      })
+      .catch((err: unknown) => {
+        if (this.playGeneration !== gen) return;
+        if (this.resumeGuardTimer !== null) {
+          window.clearTimeout(this.resumeGuardTimer);
+          this.resumeGuardTimer = null;
+        }
+        const name = (err as { name?: string })?.name;
+        if (name === 'AbortError') return;
+        if (name === 'NotAllowedError') {
+          this.isLoading = false;
+          this.error = 'Tap Play again to continue playback.';
+          this.emit();
+          return;
+        }
+        // OS reclaimed decoder or stale stream — reload seamlessly at the exact timestamp
+        this.playTrack(track, {
+          keepQueue: true,
+          resumeTimeSec: savedPos,
+          cacheBust: !this.isPlayingOffline,
+        });
+      });
   }
 
   public pause(): void {
@@ -2636,8 +2940,9 @@ class MusicPlayerEngine {
       youtubePlayer.pause();
       this.isPlaying = false;
       this.isLoading = false;
+      this.pendingCloudPosition = this.currentTime;
       this.updateMediaSession();
-      this.notifyCloudChange();
+      this.persist();
       this.emit();
       return;
     }
@@ -2653,10 +2958,11 @@ class MusicPlayerEngine {
         this.currentTime = this.offlinePauseOffset;
       }
       this.stopOfflineBufferSource(false);
+      this.pendingCloudPosition = this.currentTime;
       this.isPlaying = false;
       this.isLoading = false;
       this.updateMediaSession();
-      this.notifyCloudChange();
+      this.persist();
       this.emit();
       return;
     }
@@ -2796,6 +3102,9 @@ class MusicPlayerEngine {
     const next = Math.max(0, Math.min(1, vol));
     this.volume = next;
     this.persist();
+    if (this.audioCtx && this.audioCtx.state !== 'running') {
+      this.resumeAudioContext(false);
+    }
     this.syncActiveOutputVolumes(false);
     this.emit();
   }

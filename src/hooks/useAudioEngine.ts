@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ambientEngine } from '../services/ambientAudio';
+import {
+  getCachedTrackCoverUrl,
+  subscribeTrackCovers,
+} from '../services/musicCoverStore';
 import { musicEngine } from '../services/musicEngine';
 import {
   buildChapterFreeVoiceBatches,
@@ -58,6 +62,18 @@ function bookHasMissingParagraphs(book: Audiobook | null | undefined): boolean {
 function stopGlobalVoicePreview() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('folio:stop-preview'));
+  }
+}
+
+function configureBookAudioSessionPlayback(): void {
+  if (typeof navigator === 'undefined') return;
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type?: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Ignore unsupported browsers
   }
 }
 
@@ -289,6 +305,7 @@ export function useAudioEngine({
   const hasOfflineClipsForBookRef = useRef(false);
   const downloadedChaptersForBookRef = useRef<Set<number>>(new Set());
   const activeClipSrcRef = useRef<string>('');
+  const pendingSeekMuteRef = useRef(false);
   const uidRef = useRef(uid);
   uidRef.current = uid;
 
@@ -346,61 +363,94 @@ export function useAudioEngine({
   audioVolumeRef.current = audioVolume;
   sleepOptionRef.current = sleepOption;
 
-  const ensureBookGainRouted = useCallback((el: HTMLAudioElement | null): GainNode | null => {
-    if (!el || typeof window === 'undefined') return null;
-    if (bookRoutedElRef.current === el && bookGainNodeRef.current) {
-      if (bookAudioCtxRef.current && bookAudioCtxRef.current.state === 'suspended') {
-        void bookAudioCtxRef.current.resume().catch(() => {});
+  const ensureBookGainRouted = useCallback(
+    (el: HTMLAudioElement | null, allowCreate = true): GainNode | null => {
+      if (!el || typeof window === 'undefined') return null;
+      if (bookRoutedElRef.current === el && bookGainNodeRef.current) {
+        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
+          void bookAudioCtxRef.current.resume().catch(() => {});
+        }
+        return bookGainNodeRef.current;
       }
-      return bookGainNodeRef.current;
-    }
-    try {
-      const AudioCtxCtor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtxCtor) return null;
-      const ctx = bookAudioCtxRef.current ?? new AudioCtxCtor();
-      bookAudioCtxRef.current = ctx;
-      const source = ctx.createMediaElementSource(el);
-      const gain = ctx.createGain();
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -1.5;
-      limiter.knee.value = 6;
-      limiter.ratio.value = 3.5;
-      limiter.attack.value = 0.005;
-      limiter.release.value = 0.16;
-      source.connect(gain);
-      gain.connect(limiter);
-      limiter.connect(ctx.destination);
-      bookGainNodeRef.current = gain;
-      bookRoutedElRef.current = el;
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
+      if (!allowCreate) return null;
+      try {
+        const AudioCtxCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtxCtor) return null;
+        const ctx = bookAudioCtxRef.current ?? new AudioCtxCtor();
+        bookAudioCtxRef.current = ctx;
+        if (ctx.state !== 'running') {
+          void ctx.resume().catch(() => {});
+          // Never permanently hijack <audio> with a suspended/interrupted AudioContext —
+          // doing so causes completely silent book playback until page refresh!
+          return null;
+        }
+        const source = ctx.createMediaElementSource(el);
+        const gain = ctx.createGain();
+        const limiter = ctx.createDynamicsCompressor();
+        limiter.threshold.value = -1.5;
+        limiter.knee.value = 6;
+        limiter.ratio.value = 3.5;
+        limiter.attack.value = 0.005;
+        limiter.release.value = 0.16;
+        source.connect(gain);
+        gain.connect(limiter);
+        limiter.connect(ctx.destination);
+        ctx.addEventListener('statechange', () => {
+          if (ctx.state === 'running' && bookGainNodeRef.current) {
+            const clamped = Math.max(
+              0,
+              Math.min(2.5, Number.isFinite(audioVolumeRef.current) ? audioVolumeRef.current : 0.92)
+            );
+            bookGainNodeRef.current.gain.setValueAtTime(clamped, ctx.currentTime);
+          } else if (ctx.state === 'suspended' && isPlayingRef.current) {
+            void ctx.resume().catch(() => {});
+          } else if (ctx.state === 'interrupted' && isPlayingRef.current) {
+            // Another app claimed OS audio focus: pause cleanly without fighting it
+            setIsPlaying(false);
+            isPlayingRef.current = false;
+            setIsBuffering(false);
+            releaseWakeLock();
+          }
+        });
+        bookGainNodeRef.current = gain;
+        bookRoutedElRef.current = el;
+        return gain;
+      } catch {
+        return null;
       }
-      return gain;
-    } catch {
-      return null;
-    }
-  }, []);
+    },
+    []
+  );
 
   const applyBookVolume = useCallback(
     (el: HTMLAudioElement | null, rawVol: number, tryRoute = true) => {
       if (!el) return;
       const clamped = Math.max(0, Math.min(2.5, Number.isFinite(rawVol) ? rawVol : 0.92));
+      const userGestureActive =
+        typeof navigator === 'undefined' ||
+        !('userActivation' in navigator) ||
+        Boolean((navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation?.isActive);
       // Keep normal <=100% playback on direct native hardware <audio> pipeline (zero Web Audio clicks/suspensions);
-      // only route through Web Audio GainNode when user explicitly boosts above 100% (or if already routed).
+      // only route through Web Audio GainNode when user explicitly boosts above 100% during an active gesture.
       const shouldUseWebAudio =
-        bookRoutedElRef.current === el || (tryRoute && clamped > 1.005);
-      const gain = shouldUseWebAudio ? ensureBookGainRouted(el) : null;
+        bookRoutedElRef.current === el || (tryRoute && clamped > 1.005 && userGestureActive);
+      const gain = shouldUseWebAudio ? ensureBookGainRouted(el, userGestureActive) : null;
       if (gain && bookRoutedElRef.current === el) {
         try {
           el.volume = 1;
         } catch {
           // iOS read-only volume
         }
+        if (clamped > 0 && el.muted) {
+          el.muted = false;
+        } else if (clamped <= 0) {
+          el.muted = true;
+        }
         const ctx = bookAudioCtxRef.current;
         if (ctx) {
-          if (ctx.state === 'suspended' && isPlayingRef.current) {
+          if (ctx.state !== 'running' && isPlayingRef.current) {
             void ctx.resume().catch(() => {});
           }
           gain.gain.setTargetAtTime(clamped, ctx.currentTime, 0.015);
@@ -408,6 +458,11 @@ export function useAudioEngine({
           gain.gain.value = clamped;
         }
         return;
+      }
+      if (clamped <= 0) {
+        el.muted = true;
+      } else if (el.muted && !pendingSeekMuteRef.current) {
+        el.muted = false;
       }
       try {
         el.volume = Math.max(0, Math.min(1, clamped));
@@ -485,6 +540,7 @@ export function useAudioEngine({
   // Helper kept as a no-op so the single persistent HTML5 <audio> element stays
   // on the native OS media pipeline (required for iOS/Android lock-screen playback).
   const ensureNativeAudioReady = useCallback(() => {
+    configureBookAudioSessionPlayback();
     const el = audioRef.current;
     if (!el) return;
     el.setAttribute('playsinline', '');
@@ -546,16 +602,27 @@ export function useAudioEngine({
   }, []);
 
   useEffect(() => {
+    const wakeBookCtx = () => {
+      if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
+        void bookAudioCtxRef.current.resume().catch(() => {});
+      }
+    };
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isPlayingRef.current) {
         acquireWakeLock();
-        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state === 'suspended') {
-          void bookAudioCtxRef.current.resume().catch(() => {});
-        }
+        wakeBookCtx();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    document.addEventListener('pointerdown', wakeBookCtx, { capture: true, passive: true });
+    document.addEventListener('touchstart', wakeBookCtx, { capture: true, passive: true });
+    document.addEventListener('keydown', wakeBookCtx, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('pointerdown', wakeBookCtx, { capture: true });
+      document.removeEventListener('touchstart', wakeBookCtx, { capture: true });
+      document.removeEventListener('keydown', wakeBookCtx, { capture: true });
+    };
   }, [acquireWakeLock]);
 
   // Load installed browser/OS voices
@@ -1349,7 +1416,11 @@ export function useAudioEngine({
             markProgrammaticAudioChange();
             if (needsDeferredSeek) {
               // Avoid emitting 30-80ms of 0:00 before loadedmetadata seek completes
+              pendingSeekMuteRef.current = true;
               el.muted = true;
+            } else {
+              pendingSeekMuteRef.current = false;
+              if (audioVolumeRef.current > 0) el.muted = false;
             }
             el.src = srcUrl;
           }
@@ -1365,7 +1436,8 @@ export function useAudioEngine({
                 window.clearTimeout(unmuteFallbackTimer);
                 unmuteFallbackTimer = null;
               }
-              if (audioRef.current === el && el.src === srcUrl) {
+              pendingSeekMuteRef.current = false;
+              if (audioRef.current === el && el.src === srcUrl && audioVolumeRef.current > 0) {
                 el.muted = false;
               }
             };
@@ -1398,8 +1470,11 @@ export function useAudioEngine({
               unmuteFallbackTimer = window.setTimeout(restoreMuted, 350);
               el.addEventListener('loadedmetadata', applySeek, { once: true });
             }
-          } else if (el.muted && audioVolumeRef.current > 0) {
-            el.muted = false;
+          } else {
+            pendingSeekMuteRef.current = false;
+            if (el.muted && audioVolumeRef.current > 0) {
+              el.muted = false;
+            }
           }
 
           const playPromise = el.play();
@@ -2033,7 +2108,9 @@ export function useAudioEngine({
 
   useEffect(() => {
     if (audioRef.current) {
-      applyBookVolume(audioRef.current, audioVolume, true);
+      // Never create an AudioContext on initial mount (stays suspended -> silent until refresh!).
+      // Only update volume immediately on the native element or an already-routed context.
+      applyBookVolume(audioRef.current, audioVolume, bookRoutedElRef.current === audioRef.current);
     }
   }, [audioVolume, applyBookVolume]);
 
@@ -2133,9 +2210,12 @@ export function useAudioEngine({
   const play = useCallback(async () => {
     const book = activeBookRef.current;
     if (!book) return;
+    configureBookAudioSessionPlayback();
     stopGlobalVoicePreview();
     freeConsecutiveFailsRef.current = 0;
     audioRetryKeyRef.current = '';
+    setAudioError(null);
+    setSpeechNotice(null);
     setIsPlaying(true);
     isPlayingRef.current = true;
     acquireWakeLock();
@@ -2144,19 +2224,67 @@ export function useAudioEngine({
     ensureNativeAudioReady();
 
     if (book.sourceType === 'audio') {
-      if (loadedBookIdRef.current === book.id && audioRef.current && objectUrlRef.current) {
-        try {
-          await audioRef.current.play();
-        } catch {
-          setIsPlaying(false);
-          isPlayingRef.current = false;
-          releaseWakeLock();
-          setAudioError('Playback was blocked. Click Play again to start audio.');
+      const el = audioRef.current;
+      const needsRehydrate =
+        loadedBookIdRef.current !== book.id ||
+        !el ||
+        !objectUrlRef.current ||
+        Boolean(el.error) ||
+        el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE;
+
+      if (!needsRehydrate && el) {
+        pendingSeekMuteRef.current = false;
+        applyBookVolume(el, audioVolumeRef.current, true);
+        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
+          void bookAudioCtxRef.current.resume().catch(() => {});
         }
-      } else {
-        unlockAudioElement();
-        pendingPlayAudioRef.current = book.id;
+        try {
+          await el.play();
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (err instanceof DOMException && err.name === 'NotAllowedError') {
+            setIsPlaying(false);
+            isPlayingRef.current = false;
+            releaseWakeLock();
+            setAudioError('Playback was blocked. Click Play again to start audio.');
+            return;
+          }
+          // OS reclaimed decoder/blob while paused in background — fall through to re-hydrate from IndexedDB
+        }
       }
+
+      if (loadedBookIdRef.current === book.id && el) {
+        const resumeAt = Math.max(el.currentTime || 0, currentTimeRef.current || 0);
+        try {
+          const blob = await loadAudioBlob(book.id);
+          if (activeBookRef.current?.id !== book.id || !isPlayingRef.current) return;
+          if (blob) {
+            if (objectUrlRef.current) {
+              try {
+                URL.revokeObjectURL(objectUrlRef.current);
+              } catch {
+                // Ignore
+              }
+            }
+            const url = URL.createObjectURL(blob);
+            objectUrlRef.current = url;
+            pendingSeekAudioRef.current = { bookId: book.id, seconds: resumeAt };
+            pendingPlayAudioRef.current = book.id;
+            markProgrammaticAudioChange(250);
+            el.src = url;
+            el.playbackRate = playbackRateRef.current;
+            applyBookVolume(el, audioVolumeRef.current, true);
+            el.load();
+            return;
+          }
+        } catch {
+          // Fall through
+        }
+      }
+
+      unlockAudioElement();
+      pendingPlayAudioRef.current = book.id;
     } else {
       const el = audioRef.current;
       const canResumePausedClip =
@@ -2165,16 +2293,27 @@ export function useAudioEngine({
         pausedBookIdRef.current === book.id &&
         loadedBookIdRef.current === book.id &&
         pausedVoiceFingerprintRef.current === getVoiceFingerprint() &&
-        Boolean(el && el.src && !el.ended && !el.error) &&
+        Boolean(
+          el &&
+            el.src &&
+            !el.ended &&
+            !el.error &&
+            el.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE &&
+            el.readyState > 0
+        ) &&
         Boolean(activeBatchRef.current && elevenLabsAdvanceRef.current);
 
       if (canResumePausedClip && el) {
         pausedInPlaceRef.current = false;
+        pendingSeekMuteRef.current = false;
         const targetRate = Math.max(
           0.5,
           Math.min(2.2, playbackRateRef.current / Math.max(0.5, activeClipApiSpeedRef.current))
         );
         applyBookVolume(el, audioVolumeRef.current, true);
+        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
+          void bookAudioCtxRef.current.resume().catch(() => {});
+        }
         if (Math.abs(el.playbackRate - targetRate) > 0.01) {
           el.playbackRate = targetRate;
         }
@@ -2182,13 +2321,48 @@ export function useAudioEngine({
         if (activeBatch) {
           prefetchUpcomingBatches(chapterIndexRef.current, activeBatch.endIdx + 1);
         }
+        const isLiveStream = !el.currentSrc.startsWith('blob:');
+        const resumeTimeSnap = el.currentTime;
+        const sessionAtResume = speechSessionRef.current;
+        if (isLiveStream) {
+          if (fallbackReadRef.current !== null) {
+            window.clearTimeout(fallbackReadRef.current);
+          }
+          fallbackReadRef.current = window.setTimeout(() => {
+            fallbackReadRef.current = null;
+            if (
+              speechSessionRef.current === sessionAtResume &&
+              isPlayingRef.current &&
+              audioRef.current === el &&
+              el.paused &&
+              Math.abs(el.currentTime - resumeTimeSnap) < 0.05
+            ) {
+              speakFrom(chapterIndexRef.current, sentenceIndexRef.current);
+            }
+          }, 3500);
+        }
         try {
           await el.play();
+          if (fallbackReadRef.current !== null) {
+            window.clearTimeout(fallbackReadRef.current);
+            fallbackReadRef.current = null;
+          }
           setIsBuffering(false);
           return;
         } catch (err) {
+          if (fallbackReadRef.current !== null) {
+            window.clearTimeout(fallbackReadRef.current);
+            fallbackReadRef.current = null;
+          }
           if (err instanceof DOMException && err.name === 'AbortError') return;
-          // Fall through to clean re-synthesis from current sentence if stream expired while paused
+          if (err instanceof DOMException && err.name === 'NotAllowedError') {
+            setIsPlaying(false);
+            isPlayingRef.current = false;
+            releaseWakeLock();
+            setAudioError('Playback was blocked. Click Play again to start audio.');
+            return;
+          }
+          // Stream expired or decoder reclaimed after long background pause — fall through cleanly to speakFrom
         }
       }
 
@@ -2227,7 +2401,7 @@ export function useAudioEngine({
         speakFrom(chapterIndexRef.current, sentenceIndexRef.current);
       }
     }
-  }, [acquireWakeLock, ensureNativeAudioReady, getVoiceFingerprint, prefetchUpcomingBatches, releaseWakeLock, speakFrom, unlockAudioElement]);
+  }, [acquireWakeLock, applyBookVolume, ensureNativeAudioReady, getVoiceFingerprint, markProgrammaticAudioChange, prefetchUpcomingBatches, releaseWakeLock, speakFrom, unlockAudioElement]);
 
   const pause = useCallback(() => {
     const book = activeBookRef.current;
@@ -2435,16 +2609,29 @@ export function useAudioEngine({
   const syncMediaSessionPosition = useCallback((posSec: number, durSec: number) => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     if (typeof navigator.mediaSession.setPositionState !== 'function') return;
+    // Never overwrite the phone's lock-screen scrubber while a song owns the outside display
+    if (songOwnsMediaSessionRef.current) return;
     if (!Number.isFinite(durSec) || durSec <= 0) return;
     const safePos = Math.max(0, Math.min(durSec, Number.isFinite(posSec) ? posSec : 0));
+    const effectiveRate = isPlayingRef.current
+      ? Math.max(0.5, Math.min(2.2, playbackRateRef.current))
+      : 0;
     try {
       navigator.mediaSession.setPositionState({
         duration: durSec,
-        playbackRate: Math.max(0.5, Math.min(2.2, playbackRateRef.current)),
+        playbackRate: effectiveRate,
         position: safePos,
       });
     } catch {
-      // Ignore invalid states on older browsers
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: durSec,
+          playbackRate: Math.max(0.5, Math.min(2.2, playbackRateRef.current)),
+          position: safePos,
+        });
+      } catch {
+        // Ignore invalid states on older browsers
+      }
     }
   }, []);
 
@@ -2475,14 +2662,19 @@ export function useAudioEngine({
 
     if (pendingPlayAudioRef.current === book.id) {
       pendingPlayAudioRef.current = null;
+      pendingSeekMuteRef.current = false;
+      if (audioVolumeRef.current > 0) {
+        el.muted = false;
+      }
       ensureNativeAudioReady();
+      applyBookVolume(el, audioVolumeRef.current, true);
       el.play().catch(() => {
         setIsPlaying(false);
         releaseWakeLock();
         setAudioError('Playback was blocked. Click Play again to start audio.');
       });
     }
-  }, [ensureNativeAudioReady, progress, releaseWakeLock, syncMediaSessionPosition]);
+  }, [applyBookVolume, ensureNativeAudioReady, progress, releaseWakeLock, syncMediaSessionPosition]);
 
   const onAudioTimeUpdate = useCallback(() => {
     if (isPrimingAudioRef.current) return;
@@ -2569,8 +2761,11 @@ export function useAudioEngine({
     setIsBuffering(false);
     freeConsecutiveFailsRef.current = 0;
     audioRetryKeyRef.current = '';
-    if (bookAudioCtxRef.current?.state === 'suspended' && bookRoutedElRef.current === audioRef.current) {
+    if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
       void bookAudioCtxRef.current.resume().catch(() => {});
+    }
+    if (audioRef.current && !pendingSeekMuteRef.current && audioVolumeRef.current > 0) {
+      audioRef.current.muted = false;
     }
   }, []);
 
@@ -2599,7 +2794,7 @@ export function useAudioEngine({
 
   const onAudioPause = useCallback(() => {
     if (isPrimingAudioRef.current) return;
-    // Sync React & MediaSession when OS/lock-screen/Bluetooth directly pauses <audio>
+    // Sync React & MediaSession when OS/lock-screen/Bluetooth/another app directly pauses <audio>
     const el = audioRef.current;
     if (isProgrammaticPauseRef.current || !isPlayingRef.current) return;
     if (el?.ended) return;
@@ -2617,12 +2812,14 @@ export function useAudioEngine({
     ambientEngine.stopFromBook();
     ambientEngine.stopKeepAlive();
     releaseWakeLock();
+    const posToPersist =
+      book?.sourceType === 'audio' ? el?.currentTime ?? currentTime : currentTimeRef.current;
     if (book) {
       persistProgress(
         book,
         chapterIndexRef.current,
         sentenceIndexRef.current,
-        book.sourceType === 'audio' ? el?.currentTime ?? currentTime : currentTime,
+        posToPersist,
         false
       );
     }
@@ -2764,12 +2961,139 @@ export function useAudioEngine({
     storeInMemoryCache,
   ]);
 
+  const songOwnsMediaSessionRef = useRef<boolean>(false);
+  const lastMediaSessionKeyRef = useRef<string>('');
+  const lastSongPosSyncAtRef = useRef<number>(0);
+
+  const getActiveSongMediaSnapshot = useCallback(() => {
+    const ms = musicEngine.getState();
+    if ((ms.previewPlaying || ms.previewLoading) && ms.previewTrack) {
+      return {
+        track: ms.previewTrack,
+        isPreview: true,
+        isPlaying: ms.previewPlaying,
+        currentTime: ms.previewCurrentTime,
+        duration: ms.previewDuration,
+      };
+    }
+    if ((ms.isPlaying || ms.isLoading) && ms.currentTrack) {
+      return {
+        track: ms.currentTrack,
+        isPreview: false,
+        isPlaying: ms.isPlaying,
+        currentTime: ms.currentTime,
+        duration: ms.duration,
+      };
+    }
+    // Keep the song on the lock screen right after pausing it from outside
+    // (while the book stays paused or absent) so Play resumes that same song.
+    if (songOwnsMediaSessionRef.current) {
+      if (ms.previewTrack && !ms.currentTrack) {
+        return {
+          track: ms.previewTrack,
+          isPreview: true,
+          isPlaying: ms.previewPlaying,
+          currentTime: ms.previewCurrentTime,
+          duration: ms.previewDuration,
+        };
+      }
+      if (ms.currentTrack) {
+        return {
+          track: ms.currentTrack,
+          isPreview: false,
+          isPlaying: ms.isPlaying,
+          currentTime: ms.currentTime,
+          duration: ms.duration,
+        };
+      }
+      if (ms.previewTrack) {
+        return {
+          track: ms.previewTrack,
+          isPreview: true,
+          isPlaying: ms.previewPlaying,
+          currentTime: ms.previewCurrentTime,
+          duration: ms.previewDuration,
+        };
+      }
+    }
+    return null;
+  }, []);
+
+  const syncSongMediaSessionPosition = useCallback(
+    (posSec: number, durSec: number, isSongPlaying = true) => {
+      if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+      if (typeof navigator.mediaSession.setPositionState !== 'function') return;
+      if (!Number.isFinite(durSec) || durSec <= 0) return;
+      const safePos = Math.max(0, Math.min(durSec, Number.isFinite(posSec) ? posSec : 0));
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: durSec,
+          playbackRate: isSongPlaying ? 1.0 : 0.0,
+          position: safePos,
+        });
+      } catch {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: durSec,
+            playbackRate: 1.0,
+            position: safePos,
+          });
+        } catch {
+          // Ignore invalid states on older browsers
+        }
+      }
+    },
+    []
+  );
+
   const reassertBookMediaSession = useCallback(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
     const book = activeBookRef.current;
+    const bookPlaying = isPlayingRef.current;
+
+    // When the book is NOT playing (paused or no book loaded), let the active song
+    // take over the phone's lock-screen / outside display controls so it can be paused outside.
+    if (!bookPlaying) {
+      const song = getActiveSongMediaSnapshot();
+      if (song) {
+        songOwnsMediaSessionRef.current = true;
+        const artUrl = song.track.artworkUrl || getCachedTrackCoverUrl(song.track.id);
+        const artwork: MediaImage[] = artUrl
+          ? [{ src: artUrl, sizes: '512x512', type: 'image/jpeg' }]
+          : book
+          ? buildLockScreenArtwork(book)
+          : [];
+        const key = `song:${song.track.id}:${song.isPreview ? 'p' : 'f'}:${artUrl ?? ''}`;
+        try {
+          if (lastMediaSessionKeyRef.current !== key) {
+            lastMediaSessionKeyRef.current = key;
+            ms.metadata = new MediaMetadata({
+              title: song.track.title,
+              artist: song.track.artist || 'Folio',
+              album: song.track.genre || 'Music',
+              artwork,
+            });
+          }
+          ms.playbackState = song.isPlaying ? 'playing' : 'paused';
+        } catch {
+          // Ignore if MediaMetadata is unavailable
+        }
+        if (song.duration > 0) {
+          syncSongMediaSessionPosition(
+            song.currentTime,
+            song.duration,
+            song.isPlaying
+          );
+        }
+        return;
+      }
+    }
+
+    songOwnsMediaSessionRef.current = false;
 
     if (!book) {
+      lastMediaSessionKeyRef.current = 'none';
       try {
         ms.metadata = null;
         ms.playbackState = 'none';
@@ -2781,14 +3105,18 @@ export function useAudioEngine({
 
     const chTitle =
       effectiveChaptersRef.current[chapterIndexRef.current]?.title || book.title;
+    const key = `book:${book.id}:${chapterIndexRef.current}:${chTitle}`;
     try {
-      ms.metadata = new MediaMetadata({
-        title: chTitle,
-        artist: book.author || 'Folio',
-        album: book.title,
-        artwork: buildLockScreenArtwork(book),
-      });
-      ms.playbackState = isPlayingRef.current ? 'playing' : 'paused';
+      if (lastMediaSessionKeyRef.current !== key) {
+        lastMediaSessionKeyRef.current = key;
+        ms.metadata = new MediaMetadata({
+          title: chTitle,
+          artist: book.author || 'Folio',
+          album: book.title,
+          artwork: buildLockScreenArtwork(book),
+        });
+      }
+      ms.playbackState = bookPlaying ? 'playing' : 'paused';
     } catch {
       // Ignore if MediaMetadata is unavailable
     }
@@ -2800,7 +3128,7 @@ export function useAudioEngine({
         chapterDurationRef.current
       );
     }
-  }, [syncMediaSessionPosition]);
+  }, [getActiveSongMediaSnapshot, syncMediaSessionPosition, syncSongMediaSessionPosition]);
 
   // Keep Media Session metadata, playbackState, and lock-screen controls in sync
   useEffect(() => {
@@ -2809,22 +3137,60 @@ export function useAudioEngine({
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
-    try {
-      ms.playbackState = !activeBook ? 'none' : isPlaying ? 'playing' : 'paused';
-    } catch {
-      // Ignore
+    if (isPlaying) {
+      songOwnsMediaSessionRef.current = false;
     }
-    if (activeBook && chapterDurationRef.current > 0) {
-      syncMediaSessionPosition(currentTime, chapterDurationRef.current);
-    }
-    // Intentionally sync playbackState cleanly on transitions without spamming ms.playbackState on every time tick
+    reassertBookMediaSession();
+    // Intentionally sync playbackState cleanly on transitions without spamming on every time tick
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBook, isPlaying]);
 
-  // Re-assert the reading book & cover whenever background music changes or user leaves the tab
+  // React to musicEngine transitions immediately (play/pause/track change/stop/preview)
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let prevSig = '';
+    const unsubMusic = musicEngine.subscribe((msState) => {
+      const sig = [
+        msState.isPlaying ? '1' : '0',
+        msState.isLoading ? '1' : '0',
+        msState.previewPlaying ? '1' : '0',
+        msState.previewLoading ? '1' : '0',
+        msState.currentTrack?.id ?? '',
+        msState.previewTrack?.id ?? '',
+        Math.round(msState.duration || 0),
+        Math.round(msState.previewDuration || 0),
+      ].join('|');
+
+      if (sig !== prevSig) {
+        prevSig = sig;
+        reassertBookMediaSession();
+        return;
+      }
+
+      // Gently refresh song lock-screen scrubber position while the song owns the outside display
+      if (!isPlayingRef.current && songOwnsMediaSessionRef.current) {
+        const now = Date.now();
+        if (now - lastSongPosSyncAtRef.current >= 2000) {
+          lastSongPosSyncAtRef.current = now;
+          if (msState.previewPlaying && msState.previewTrack && msState.previewDuration > 0) {
+            syncSongMediaSessionPosition(
+              msState.previewCurrentTime,
+              msState.previewDuration,
+              true
+            );
+          } else if (msState.isPlaying && msState.currentTrack && msState.duration > 0) {
+            syncSongMediaSessionPosition(msState.currentTime, msState.duration, true);
+          }
+        }
+      }
+    });
+
+    const unsubCovers = subscribeTrackCovers(() => {
+      if (!isPlayingRef.current && songOwnsMediaSessionRef.current) {
+        reassertBookMediaSession();
+      }
+    });
+
     let timer: number | null = null;
     const handleReassert = () => {
       reassertBookMediaSession();
@@ -2835,13 +3201,40 @@ export function useAudioEngine({
       }, 120);
     };
     window.addEventListener('folio:music-playback-change', handleReassert);
+    window.addEventListener('pageshow', handleReassert);
     document.addEventListener('visibilitychange', handleReassert);
+
+    const saveOnBackground = () => {
+      const book = activeBookRef.current;
+      if (book && isPlayingRef.current) {
+        persistProgress(
+          book,
+          chapterIndexRef.current,
+          sentenceIndexRef.current,
+          book.sourceType === 'audio'
+            ? audioRef.current?.currentTime ?? currentTimeRef.current
+            : currentTimeRef.current,
+          false
+        );
+      }
+    };
+    const onVisSave = () => {
+      if (document.visibilityState === 'hidden') saveOnBackground();
+    };
+    document.addEventListener('visibilitychange', onVisSave);
+    window.addEventListener('pagehide', saveOnBackground);
+
     return () => {
+      unsubMusic();
+      unsubCovers();
       if (timer !== null) window.clearTimeout(timer);
       window.removeEventListener('folio:music-playback-change', handleReassert);
+      window.removeEventListener('pageshow', handleReassert);
       document.removeEventListener('visibilitychange', handleReassert);
+      document.removeEventListener('visibilitychange', onVisSave);
+      window.removeEventListener('pagehide', saveOnBackground);
     };
-  }, [reassertBookMediaSession]);
+  }, [persistProgress, reassertBookMediaSession, syncSongMediaSessionPosition]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -2857,27 +3250,100 @@ export function useAudioEngine({
       }
     };
 
+    const getControllableSong = () => {
+      if (isPlayingRef.current) return null;
+      return getActiveSongMediaSnapshot();
+    };
+    const songControlsNow = () => Boolean(getControllableSong());
+
     setHandler('play', () => {
+      configureBookAudioSessionPlayback();
+      const song = getControllableSong();
+      if (song) {
+        if (song.isPreview) {
+          if (!song.isPlaying) musicEngine.resumePreview();
+        } else if (!song.isPlaying) {
+          musicEngine.togglePlayPause();
+        }
+        return;
+      }
       play();
     });
     setHandler('pause', () => {
+      // Only allow pausing the song from outside if the book is paused or not playing.
+      if (isPlayingRef.current) {
+        pause();
+        return;
+      }
+      const song = getActiveSongMediaSnapshot();
+      if (song && (song.isPlaying || songOwnsMediaSessionRef.current)) {
+        if (song.isPreview) musicEngine.pausePreview();
+        else musicEngine.pause();
+        return;
+      }
       pause();
     });
     setHandler('stop', () => {
+      if (isPlayingRef.current) {
+        pause();
+        return;
+      }
+      const song = getActiveSongMediaSnapshot();
+      if (song && (song.isPlaying || songOwnsMediaSessionRef.current)) {
+        if (song.isPreview) musicEngine.pausePreview();
+        else musicEngine.pause();
+        return;
+      }
       pause();
     });
     setHandler('seekbackward', (details) => {
-      skipBy(-(details.seekOffset ?? 15));
+      const offset = details.seekOffset ?? 15;
+      if (songControlsNow()) {
+        const song = getActiveSongMediaSnapshot();
+        if (song) {
+          const next = Math.max(0, song.currentTime - offset);
+          if (song.isPreview) musicEngine.seekPreview(next);
+          else musicEngine.seek(next);
+          return;
+        }
+      }
+      skipBy(-offset);
     });
     setHandler('seekforward', (details) => {
-      skipBy(details.seekOffset ?? 15);
+      const offset = details.seekOffset ?? 15;
+      if (songControlsNow()) {
+        const song = getActiveSongMediaSnapshot();
+        if (song) {
+          const maxDur = song.duration > 0 ? song.duration : song.currentTime + offset;
+          const next = Math.min(maxDur, song.currentTime + offset);
+          if (song.isPreview) musicEngine.seekPreview(next);
+          else musicEngine.seek(next);
+          return;
+        }
+      }
+      skipBy(offset);
     });
     setHandler('seekto', (details) => {
-      if (typeof details.seekTime === 'number') {
-        seekToSeconds(details.seekTime);
+      if (typeof details.seekTime !== 'number') return;
+      if (songControlsNow()) {
+        const song = getActiveSongMediaSnapshot();
+        if (song) {
+          if (song.isPreview) musicEngine.seekPreview(details.seekTime);
+          else musicEngine.seek(details.seekTime);
+          return;
+        }
       }
+      seekToSeconds(details.seekTime);
     });
     setHandler('previoustrack', () => {
+      if (songControlsNow()) {
+        const song = getActiveSongMediaSnapshot();
+        if (song) {
+          if (song.isPreview) musicEngine.seekPreview(0);
+          else musicEngine.previous();
+          return;
+        }
+      }
       if (activeBookRef.current?.sourceType === 'audio') {
         seekToSeconds(0);
       } else if (chapterIndexRef.current > 0) {
@@ -2887,6 +3353,13 @@ export function useAudioEngine({
       }
     });
     setHandler('nexttrack', () => {
+      if (songControlsNow()) {
+        const song = getActiveSongMediaSnapshot();
+        if (song && !song.isPreview) {
+          musicEngine.next();
+          return;
+        }
+      }
       if (activeBookRef.current?.sourceType === 'tts') {
         const nextCh = chapterIndexRef.current + 1;
         if (nextCh < effectiveChaptersRef.current.length) {
@@ -2907,7 +3380,7 @@ export function useAudioEngine({
       setHandler('previoustrack', null);
       setHandler('nexttrack', null);
     };
-  }, [pause, play, seekToSeconds, selectChapter, skipBy]);
+  }, [getActiveSongMediaSnapshot, pause, play, seekToSeconds, selectChapter, skipBy]);
 
   const restartVoiceNow = useCallback(
     (overrides?: {

@@ -202,3 +202,77 @@ export function formatBytes(bytes: number): string {
   const mb = bytes / (1024 * 1024);
   return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
 }
+
+function getAudioExtensionForMime(mimeType: string): string {
+  const m = mimeType.toLowerCase();
+  if (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) return 'm4a';
+  if (m.includes('ogg') || m.includes('opus')) return 'ogg';
+  if (m.includes('wav')) return 'wav';
+  if (m.includes('flac')) return 'flac';
+  if (m.includes('webm')) return 'webm';
+  return 'mp3';
+}
+
+export function buildOfflineTrackFileName(
+  track: Pick<MusicTrack, 'title' | 'artist'>,
+  mimeType: string
+): string {
+  const raw = `${track.artist} - ${track.title}`;
+  const safe = raw
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const ext = getAudioExtensionForMime(mimeType);
+  return `${safe || 'Folio Track'}.${ext}`;
+}
+
+export type ShareOfflineResult = 'shared' | 'downloaded' | 'cancelled' | 'missing';
+
+export async function shareOfflineTrackToFiles(
+  track: MusicTrack
+): Promise<ShareOfflineResult> {
+  const blob = await getOfflineTrackBlob(track.id);
+  if (!blob) return 'missing';
+
+  const mimeType =
+    blob.type && blob.type.startsWith('audio/') ? blob.type : 'audio/mpeg';
+  const fileName = buildOfflineTrackFileName(track, mimeType);
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function'
+  ) {
+    try {
+      const file = new File([blob], fileName, { type: mimeType });
+      const canShareFiles =
+        typeof navigator.canShare !== 'function' ||
+        navigator.canShare({ files: [file] });
+      if (canShareFiles) {
+        await navigator.share({
+          files: [file],
+          title: track.title,
+          text: `${track.title} — ${track.artist}`,
+        });
+        return 'shared';
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall through to direct browser download when share sheet is blocked or unavailable
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return 'downloaded';
+}
+

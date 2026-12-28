@@ -76,7 +76,6 @@ interface LibraryViewProps {
   celebrateGoals: boolean;
   lastCelebratedDailyDate?: string;
   lastCelebratedWeeklyKey?: string;
-  companionVisible?: boolean;
   onUpdateGoals: (patch: {
     dailyGoalMinutes?: number;
     weeklyGoalDays?: number;
@@ -85,6 +84,7 @@ interface LibraryViewProps {
     lastCelebratedWeeklyKey?: string;
   }) => void;
   onPlayBook: (book: Audiobook) => void;
+  onOpenReader?: (book: Audiobook, chapterIndex?: number) => void;
   onTogglePlayInline: (book: Audiobook) => void;
   onPlayChapterInline: (book: Audiobook, chapterIndex: number) => void;
   onSkipBy: (seconds: number) => void;
@@ -130,9 +130,9 @@ export function LibraryView({
   celebrateGoals,
   lastCelebratedDailyDate,
   lastCelebratedWeeklyKey,
-  companionVisible = false,
   onUpdateGoals,
   onPlayBook,
+  onOpenReader,
   onTogglePlayInline,
   onPlayChapterInline,
   onSkipBy,
@@ -456,7 +456,6 @@ export function LibraryView({
         dailyMinutes={todayMinutes}
         dailyGoalMinutes={dailyGoalMinutes}
         isGoalReached={isGoalReachedToday}
-        companionVisible={companionVisible}
         noteActive={noteComposerOpen}
         noteSignal={noteSignal}
         goalSignal={goalSignal}
@@ -952,6 +951,17 @@ export function LibraryView({
                             </p>
                           </div>
 
+                          {onOpenReader && book.sourceType === 'tts' && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenReader(book)}
+                              className="folio-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#b8b1a3] bg-[#f4f1ea] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#eae5da] dark:border-[#353c37] dark:bg-[#232825] dark:text-[#eae7e0] dark:hover:bg-[#2c332e] cursor-pointer whitespace-nowrap"
+                            >
+                              <BookOpen className="h-4 w-4" strokeWidth={2.3} />
+                              Read
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => {
@@ -1226,12 +1236,22 @@ export function LibraryView({
                     Note
                   </button>
 
+                  {onOpenReader && deskBook.sourceType === 'tts' && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReader(deskBook)}
+                      className="folio-btn inline-flex min-h-[44px] items-center gap-2 rounded-xl border-[#8fae9a] bg-[#e2ece5] px-4 py-2 text-sm font-semibold text-[#163626] hover:bg-[#d5e3d9] dark:border-[#2e3d33] dark:bg-[#1d2922] dark:text-[#b8cfc0] dark:hover:bg-[#24342a] cursor-pointer whitespace-nowrap"
+                    >
+                      <BookOpen className="h-[18px] w-[18px]" strokeWidth={2.35} />
+                      Read Book
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onPlayBook(deskBook)}
                     className="inline-flex min-h-[44px] items-center gap-2 px-2.5 py-2 text-sm font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap sm:ml-auto"
                   >
-                    <BookOpen className="h-[18px] w-[18px]" strokeWidth={2.35} />
                     Open Player
                   </button>
 
@@ -1648,22 +1668,33 @@ export function LibraryView({
                 {deskTab === 'preview' && (
                   <div className="py-3 space-y-3.5 max-w-[65ch]">
                     {deskChapterDisplay && (
-                      <div className="flex items-baseline justify-between gap-2 pb-1.5 border-b border-[#e4dfd3] dark:border-[#262c28]">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 pb-1.5 border-b border-[#e4dfd3] dark:border-[#262c28]">
                         <p className="text-sm font-semibold text-[#5d2833] dark:text-[#d4aeb4]">
                           {deskChapterDisplay.kicker}
                           {deskChapterDisplay.hasCustomTitle &&
                             ` · ${deskChapterDisplay.cleanTitle}`}
                         </p>
                         {deskBook.chapters.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onPlayChapterInline(deskBook, previewChapterIdx)
-                            }
-                            className="text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
-                          >
-                            Listen from here
-                          </button>
+                          <div className="flex items-center gap-3">
+                            {onOpenReader && deskBook.sourceType === 'tts' && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenReader(deskBook, previewChapterIdx)}
+                                className="text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                              >
+                                Open in Reader
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPlayChapterInline(deskBook, previewChapterIdx)
+                              }
+                              className="text-xs sm:text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                            >
+                              Listen from here
+                            </button>
+                          </div>
                         )}
                       </div>
                     )}

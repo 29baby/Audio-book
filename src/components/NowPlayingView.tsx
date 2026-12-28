@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
+  BookOpen,
   Check,
   ChevronLeft,
   Clock,
@@ -83,6 +84,7 @@ interface NowPlayingViewProps {
   theme: 'light' | 'dark';
   bookBookmarks: Bookmark[];
   onBackToLibrary: () => void;
+  onOpenReader?: () => void;
   onOpenImport: () => void;
   onOpenVoices: () => void;
   onTogglePlay: () => void;
@@ -143,6 +145,7 @@ export function NowPlayingView({
   autoScrollTranscript,
   bookBookmarks,
   onBackToLibrary,
+  onOpenReader,
   onOpenImport,
   onOpenVoices,
   onTogglePlay,
@@ -675,15 +678,28 @@ export function NowPlayingView({
   return (
     <div className="mx-auto max-w-6xl px-4 py-5 sm:px-8 sm:py-7 space-y-5">
       {/* Slim Studio Navigation Strip */}
-      <div className="flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBackToLibrary}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#cfc9bb] bg-[#fcfbf8] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#2c322e] dark:bg-[#191e1b] dark:text-[#eae7e0] dark:hover:bg-[#232925] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-        >
-          <ChevronLeft className="h-[18px] w-[18px]" strokeWidth={2.4} />
-          Library
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onBackToLibrary}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#cfc9bb] bg-[#fcfbf8] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#2c322e] dark:bg-[#191e1b] dark:text-[#eae7e0] dark:hover:bg-[#232925] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <ChevronLeft className="h-[18px] w-[18px]" strokeWidth={2.4} />
+            Library
+          </button>
+
+          {onOpenReader && book.sourceType === 'tts' && (
+            <button
+              type="button"
+              onClick={onOpenReader}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#cfc9bb] bg-[#fcfbf8] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#121614] hover:bg-[#f0ece3] dark:border-[#2c322e] dark:bg-[#191e1b] dark:text-[#eae7e0] dark:hover:bg-[#232925] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              <BookOpen className="h-4 w-4 shrink-0" strokeWidth={2.3} />
+              Read Book
+            </button>
+          )}
+        </div>
 
         <button
           type="button"

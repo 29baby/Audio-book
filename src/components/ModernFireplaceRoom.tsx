@@ -23,7 +23,6 @@ import {
   resolveBookCoverColors,
 } from '../utils/coverArt';
 import { formatCleanBookTitle } from '../utils/textAndTime';
-import { RoomCompanion } from './RoomCompanion';
 
 interface ModernFireplaceRoomProps {
   books?: Audiobook[];
@@ -39,7 +38,6 @@ interface ModernFireplaceRoomProps {
   dailyMinutes?: number;
   dailyGoalMinutes?: number;
   isGoalReached?: boolean;
-  companionVisible?: boolean;
   noteActive?: boolean;
   noteSignal?: number;
   goalSignal?: number;
@@ -123,7 +121,6 @@ export function ModernFireplaceRoom({
   dailyMinutes = 0,
   dailyGoalMinutes = 30,
   isGoalReached = false,
-  companionVisible = false,
   noteActive = false,
   noteSignal = 0,
   goalSignal = 0,
@@ -142,15 +139,6 @@ export function ModernFireplaceRoom({
     musicEngine.getState()
   );
   const shelfScrollRef = useRef<HTMLDivElement | null>(null);
-  const [sissyHighlightedBookId, setSissyHighlightedBookId] = useState<string | null>(null);
-  const [sissyTakenBookId, setSissyTakenBookId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!companionVisible) {
-      setSissyHighlightedBookId(null);
-      setSissyTakenBookId(null);
-    }
-  }, [companionVisible]);
 
   const [vinylState, setVinylState] = useState<VinylCollectionState>(() =>
     getVinylState()
@@ -865,8 +853,6 @@ export function ModernFireplaceRoom({
                               const maxWidthPct =
                                 booksPerRow === 5 ? '16.5%' : '19.5%';
 
-                                const isTakenBySissy = sissyTakenBookId === book.id;
-
                                 return (
                                 <button
                                   key={book.id}
@@ -893,9 +879,7 @@ export function ModernFireplaceRoom({
                                   }
                                   onBlur={() => setHoveredBook(null)}
                                   aria-label={`Open ${cleanTitle} from wall shelf`}
-                                  className={`group/book relative flex items-end cursor-pointer focus-visible:outline-none shrink-0 transition-all duration-300 ${
-                                    isTakenBySissy ? 'opacity-0 scale-75 pointer-events-none' : 'opacity-100 scale-100'
-                                  }`}
+                                  className="group/book relative flex items-end cursor-pointer focus-visible:outline-none shrink-0 transition-all duration-300 opacity-100 scale-100"
                                   style={{ width: maxWidthPct }}
                                 >
                                   {/* Grounded soft plank contact shadow right under each book base */}
@@ -905,11 +889,7 @@ export function ModernFireplaceRoom({
                                   />
                                   {/* Matte seated hardcover book — no shiny edges */}
                                   <div
-                                    className={`relative aspect-[2/3] w-full overflow-hidden rounded-[0.5px] transition-transform duration-300 group-hover/book:-translate-y-[1.5px] group-hover/book:scale-[1.06] group-focus-visible/book:scale-[1.06] ${
-                                      sissyHighlightedBookId === book.id
-                                        ? '-translate-y-[4px] scale-[1.14] ring-2 ring-[#fff6d6]'
-                                        : ''
-                                    }`}
+                                    className="relative aspect-[2/3] w-full overflow-hidden rounded-[0.5px] transition-transform duration-300 group-hover/book:-translate-y-[1.5px] group-hover/book:scale-[1.06] group-focus-visible/book:scale-[1.06]"
                                     style={{
                                       boxShadow:
                                         '-2px 1px 3px rgba(34, 22, 11, 0.24), 0 1px 1.5px rgba(34, 22, 11, 0.20)',
@@ -1110,40 +1090,7 @@ export function ModernFireplaceRoom({
           />
         </div>
 
-        {/* Sissy — default OFF until switched ON in header, sits inside the green chair */}
-        {companionVisible && (
-          <RoomCompanion
-            isReading={isPlaying}
-            isMusicPlaying={vinylActive}
-            activeBook={
-              activeBookId
-                ? orderedBooks.find((b) => b.id === activeBookId) ?? null
-                : null
-            }
-            activeBookId={activeBookId}
-            availableBooks={orderedBooks}
-            activeChapterIndex={activeChapterIndex}
-            activeChapterTitle={activeChapterTitle}
-            activeSentenceIndex={activeSentenceIndex}
-            activeCurrentTime={activeCurrentTime}
-            audioVolume={audioVolume}
-            sleepTimerMinutesLeft={sleepTimerMinutesLeft}
-            dailyMinutes={dailyMinutes}
-            dailyGoalMinutes={dailyGoalMinutes}
-            isGoalReached={isGoalReached}
-            shelfScrollRef={shelfScrollRef}
-            onHighlightBook={setSissyHighlightedBookId}
-            onTakeBook={setSissyTakenBookId}
-            onOpenCompanion={onOpenCompanion}
-            onFocusNoteInput={onFocusNoteInput}
-            noteActive={noteActive}
-            noteSignal={noteSignal}
-            goalSignal={goalSignal}
-            visible={companionVisible}
-          />
-        )}
-
-        {/* Foreground emerald velvet chair armrest ("handle") overlay so companion visibly sits inside the chair */}
+        {/* Foreground emerald velvet chair armrest overlay */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-[25] select-none"

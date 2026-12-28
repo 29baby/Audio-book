@@ -64,23 +64,26 @@ interface RoomNode {
   hop?: boolean;
 }
 
-// Calibrated floor, furniture, and handle nodes:
-// Strict obstacle-aware room graph: avoids coffee table (x:41..58, y:67..86);
-// Grounded floor line connects across carpet, rug, chair base, and off-screen.
+// Calibrated directly against IMG_6258_40a1f191.png & ModernFireplaceRoom.tsx:
+// - Coffee table obstacle: x 41.5..58.2, y 68..86.5
+// - Teal chaise ottoman top: x 60.5..71.5, y 63..70
+// - Draped pink throw blanket edge: x 68..75, y 75..80
+// - Foreground emerald armrest overlay starts at x 81.6%
+// - Wall-mounted white-oak bookshelf: x 64.6..81.8, bottom y 50.0%
 const NODES: Record<NodeId, RoomNode> = {
-  brown_chair: { id: 'brown_chair', x: 20.1, y: 67.5, scale: 1.94 },
-  floor_far_left: { id: 'floor_far_left', x: 14.0, y: 88.0, scale: 2.14 },
-  offscreen_left: { id: 'offscreen_left', x: -16.0, y: 88.0, scale: 2.14 },
-  carpet_back_left: { id: 'carpet_back_left', x: 32.5, y: 81.0, scale: 2.04 },
-  carpet_start: { id: 'carpet_start', x: 28.5, y: 94.0, scale: 2.24 },
-  rug_front_center: { id: 'rug_front_center', x: 49.0, y: 96.0, scale: 2.26 },
-  rug_front_right: { id: 'rug_front_right', x: 68.5, y: 93.8, scale: 2.22 },
-  offscreen_right: { id: 'offscreen_right', x: 116.0, y: 92.0, scale: 2.22 },
-  teal_chaise: { id: 'teal_chaise', x: 65.8, y: 70.6, scale: 1.96 },
-  chair_base: { id: 'chair_base', x: 77.8, y: 88.5, scale: 2.14 },
-  green_chair: { id: 'green_chair', x: 79.0, y: 74.4, scale: 1.88 },
-  chair_handle: { id: 'chair_handle', x: 75.6, y: 63.6, scale: 1.66 },
-  shelf_reach: { id: 'shelf_reach', x: 73.2, y: 56.8, scale: 1.52 },
+  brown_chair: { id: 'brown_chair', x: 20.1, y: 66.8, scale: 2.34 },
+  floor_far_left: { id: 'floor_far_left', x: 14.0, y: 88.0, scale: 2.60 },
+  offscreen_left: { id: 'offscreen_left', x: -16.0, y: 88.0, scale: 2.60 },
+  carpet_back_left: { id: 'carpet_back_left', x: 31.5, y: 81.2, scale: 2.48 },
+  carpet_start: { id: 'carpet_start', x: 28.5, y: 93.8, scale: 2.72 },
+  rug_front_center: { id: 'rug_front_center', x: 49.5, y: 95.0, scale: 2.74 },
+  rug_front_right: { id: 'rug_front_right', x: 69.5, y: 91.5, scale: 2.68 },
+  offscreen_right: { id: 'offscreen_right', x: 116.0, y: 91.5, scale: 2.68 },
+  teal_chaise: { id: 'teal_chaise', x: 65.4, y: 66.8, scale: 2.32 },
+  chair_base: { id: 'chair_base', x: 76.2, y: 81.5, scale: 2.52 },
+  green_chair: { id: 'green_chair', x: 77.4, y: 70.2, scale: 2.24 },
+  chair_handle: { id: 'chair_handle', x: 75.0, y: 56.5, scale: 1.98 },
+  shelf_reach: { id: 'shelf_reach', x: 73.2, y: 51.8, scale: 1.84 },
 };
 
 const EDGES: Record<NodeId, NodeId[]> = {
@@ -268,7 +271,7 @@ export function RoomCompanion({
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.08;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -279,7 +282,7 @@ export function RoomCompanion({
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.045);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.42;
+    scene.environmentIntensity = 0.52;
     pmrem.dispose();
 
     const halfH = 5.0;
@@ -337,9 +340,9 @@ export function RoomCompanion({
     const rig = buildSissyRig();
     scene.add(rig.root);
 
-    // Grounded ShadowMaterial catcher tinted to directive rgba(9, 27, 20, 0.62)
+    // Soft airy grounded ShadowMaterial catcher (thin shade)
     const floorCatcherGeo = new THREE.PlaneGeometry(3.2, 3.2);
-    const floorCatcherMat = new THREE.ShadowMaterial({ opacity: 0.62, color: '#091b14' });
+    const floorCatcherMat = new THREE.ShadowMaterial({ opacity: 0.28, color: '#243546' });
     const floorCatcher = new THREE.Mesh(floorCatcherGeo, floorCatcherMat);
     floorCatcher.rotation.x = -Math.PI / 2;
     floorCatcher.position.set(0, 0.002, 0);
@@ -420,6 +423,23 @@ export function RoomCompanion({
     let periodicPageTurnTimer = 0;
     let hoverAvatar = false;
     let activePlanState: FolioAvatarActionPlan['state'] = 'idle';
+
+    // Varied environment-aware climb style cycling (never repeats identically!)
+    type ClimbStyle = 'chaise_hop' | 'blanket_vault' | 'front_scramble';
+    const CLIMB_STYLES: ClimbStyle[] = ['chaise_hop', 'blanket_vault', 'front_scramble'];
+    let climbStyleIndex = 0;
+    let activeClimbStyle: ClimbStyle = CLIMB_STYLES[0];
+    let climbEntryPos = roomPctToWorld(NODES.chair_base.x, NODES.chair_base.y);
+    let climbEntryScale = NODES.chair_base.scale;
+
+    // 360-degree rotation ability: interactive pointer drag only (no auto-spin)
+    let isDraggingSpin = false;
+    let dragStartX = 0;
+    let dragStartYaw = 0;
+    let didDragSpin = false;
+    let manualSpinOffset = 0;
+    let spinFlourishTimer = 0;
+    const SPIN_FLOURISH_DURATION = 1.35;
 
     let blinkTimer = 3.2;
     let blinkProgress = 0;
@@ -515,8 +535,27 @@ export function RoomCompanion({
       return hits.length > 0;
     };
 
+    const handleRoomPointerDown = (e: PointerEvent) => {
+      if (!hitParent) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('button, a, input, select, textarea')) return;
+      if (!isHitOnSissy(e.clientX, e.clientY)) return;
+      isDraggingSpin = true;
+      didDragSpin = false;
+      dragStartX = e.clientX;
+      dragStartYaw = manualSpinOffset;
+      hitParent.style.cursor = 'grabbing';
+    };
+
     const handleRoomPointerMove = (e: PointerEvent) => {
       if (!hitParent) return;
+      if (isDraggingSpin) {
+        const dx = e.clientX - dragStartX;
+        if (Math.abs(dx) > 5) didDragSpin = true;
+        manualSpinOffset = dragStartYaw + dx * 0.024;
+        hitParent.style.cursor = 'grabbing';
+        return;
+      }
       const targetEl = e.target as HTMLElement | null;
       if (targetEl?.closest('button, a, input, select, textarea')) {
         hoverAvatar = false;
@@ -525,15 +564,26 @@ export function RoomCompanion({
       }
       const hit = isHitOnSissy(e.clientX, e.clientY);
       hoverAvatar = hit;
-      hitParent.style.cursor = hit ? 'pointer' : '';
+      hitParent.style.cursor = hit ? 'grab' : '';
+    };
+
+    const handleRoomPointerUp = () => {
+      if (!isDraggingSpin) return;
+      isDraggingSpin = false;
+      if (hitParent) hitParent.style.cursor = hoverAvatar ? 'grab' : '';
     };
 
     const handleRoomPointerLeave = () => {
       hoverAvatar = false;
+      isDraggingSpin = false;
       if (hitParent) hitParent.style.cursor = '';
     };
 
     const handleRoomClick = (e: MouseEvent) => {
+      if (didDragSpin) {
+        didDragSpin = false;
+        return;
+      }
       const targetEl = e.target as HTMLElement | null;
       if (targetEl?.closest('button, a, input, select, textarea')) return;
       if (!isHitOnSissy(e.clientX, e.clientY)) return;
@@ -557,7 +607,9 @@ export function RoomCompanion({
       }, 220);
     };
 
+    hitParent?.addEventListener('pointerdown', handleRoomPointerDown);
     hitParent?.addEventListener('pointermove', handleRoomPointerMove);
+    window.addEventListener('pointerup', handleRoomPointerUp);
     hitParent?.addEventListener('pointerleave', handleRoomPointerLeave);
     hitParent?.addEventListener('click', handleRoomClick);
 
@@ -880,11 +932,20 @@ export function RoomCompanion({
       // =======================================================================
       loopStageTimer += dt;
 
+      // Helper to pick the next distinct environment-aware climb route
+      const beginVariedChairClimb = () => {
+        activeClimbStyle = CLIMB_STYLES[climbStyleIndex % CLIMB_STYLES.length];
+        climbStyleIndex += 1;
+        climbEntryPos = { ...pos };
+        climbEntryScale = currentScale;
+        loopStage = 'chair_climb';
+        loopStageTimer = 0;
+      };
+
       if (loopStage === 'approaching_chair') {
         // Walking from carpet to chair base empty-handed
         if (!moving && currentNode === 'chair_base') {
-          loopStage = 'chair_climb';
-          loopStageTimer = 0;
+          beginVariedChairClimb();
         }
       } else if (loopStage === 'chair_reading') {
         if (loopStageTimer >= CHAIR_READING_DURATION) {
@@ -894,14 +955,33 @@ export function RoomCompanion({
       } else if (loopStage === 'chair_dismount') {
         const p = Math.min(1, loopStageTimer / CHAIR_DISMOUNT_DURATION);
         const start = roomPctToWorld(NODES.green_chair.x, NODES.green_chair.y);
-        const end = roomPctToWorld(NODES.chair_base.x, NODES.chair_base.y);
-        pos.x = THREE.MathUtils.lerp(start.x, end.x, p);
-        pos.y = THREE.MathUtils.lerp(start.y, end.y, p);
-        currentScale = THREE.MathUtils.lerp(NODES.green_chair.scale, NODES.chair_base.scale, p);
+        // Hop down via the low teal chaise half the time instead of always straight down!
+        const viaChaise = climbStyleIndex % 2 === 1;
+        const mid = roomPctToWorld(NODES.teal_chaise.x, NODES.teal_chaise.y);
+        const end = viaChaise
+          ? roomPctToWorld(64.2, 81.2)
+          : roomPctToWorld(NODES.chair_base.x, NODES.chair_base.y);
+        if (viaChaise) {
+          if (p < 0.5) {
+            const t = p * 2;
+            pos.x = THREE.MathUtils.lerp(start.x, mid.x, t);
+            pos.y = THREE.MathUtils.lerp(start.y, mid.y, t) + Math.sin(t * Math.PI) * 0.25;
+            currentScale = THREE.MathUtils.lerp(NODES.green_chair.scale, NODES.teal_chaise.scale, t);
+          } else {
+            const t = (p - 0.5) * 2;
+            pos.x = THREE.MathUtils.lerp(mid.x, end.x, t);
+            pos.y = THREE.MathUtils.lerp(mid.y, end.y, t) + Math.sin(t * Math.PI) * 0.18;
+            currentScale = THREE.MathUtils.lerp(NODES.teal_chaise.scale, 2.52, t);
+          }
+        } else {
+          pos.x = THREE.MathUtils.lerp(start.x, end.x, p);
+          pos.y = THREE.MathUtils.lerp(start.y, end.y, p);
+          currentScale = THREE.MathUtils.lerp(NODES.green_chair.scale, NODES.chair_base.scale, p);
+        }
         if (loopStageTimer >= CHAIR_DISMOUNT_DURATION) {
           loopStage = 'strolling';
           loopStageTimer = 0;
-          currentNode = 'chair_base';
+          currentNode = viaChaise ? 'rug_front_right' : 'chair_base';
           pos.x = end.x;
           pos.y = end.y;
           // CONTINUOUS STROLL across rug, carpet, and out of the scene with NO pauses:
@@ -924,44 +1004,94 @@ export function RoomCompanion({
         if (loopStageTimer >= OFFSCREEN_DURATION) {
           loopStage = 'returning_to_chair';
           loopStageTimer = 0;
-          // CONTINUOUS STROLL back across the room to the chair:
-          walkTo('chair_base', () => {
-            loopStage = 'chair_climb';
-            loopStageTimer = 0;
+          // Alternate approaching via the low teal chaise vs center rug!
+          const nextEntryNode: NodeId =
+            climbStyleIndex % 3 === 0 ? 'rug_front_right' : 'chair_base';
+          walkTo(nextEntryNode, () => {
+            beginVariedChairClimb();
           });
         }
       } else if (loopStage === 'returning_to_chair') {
-        if (!moving && currentNode === 'chair_base') {
-          loopStage = 'chair_climb';
-          loopStageTimer = 0;
+        if (!moving && (currentNode === 'chair_base' || currentNode === 'rug_front_right')) {
+          beginVariedChairClimb();
         }
       } else if (loopStage === 'chair_climb') {
         const p = Math.min(1, loopStageTimer / CHAIR_CLIMB_DURATION);
-        const start = roomPctToWorld(NODES.chair_base.x, NODES.chair_base.y);
+        const start = climbEntryPos;
         const end = roomPctToWorld(NODES.green_chair.x, NODES.green_chair.y);
         const climbingForShelf = Boolean(getPendingShelfBookId());
 
-        // Non-linear vertical climb curve: crouch pause -> first heave -> tiny slip dip -> final haul up
-        let vProg = p;
-        if (p < 0.18) {
-          vProg = (p / 0.18) * 0.08;
-        } else if (p < 0.44) {
-          const t = (p - 0.18) / 0.26;
-          vProg = 0.08 + t * 0.44;
-        } else if (p < 0.56) {
-          const t = (p - 0.44) / 0.12;
-          vProg = 0.52 - Math.sin(t * Math.PI) * 0.09; // real slip-and-regrip dip!
-        } else if (p < 0.84) {
-          const t = (p - 0.56) / 0.28;
-          vProg = 0.52 + t * 0.44;
+        if (activeClimbStyle === 'chaise_hop') {
+          // Route 1: Step up onto the LOW teal chaise ottoman (64.2,81.2 -> 65.4,66.8)
+          // then scoot across the draped pink throw blanket onto the emerald seat!
+          const chaiseFront = roomPctToWorld(64.2, 81.2);
+          const chaiseTop = roomPctToWorld(NODES.teal_chaise.x, NODES.teal_chaise.y);
+          const blanketMid = roomPctToWorld(71.8, 65.8);
+          if (p < 0.25) {
+            const t = p / 0.25;
+            pos.x = THREE.MathUtils.lerp(start.x, chaiseFront.x, t);
+            pos.y = THREE.MathUtils.lerp(start.y, chaiseFront.y, t);
+            currentScale = THREE.MathUtils.lerp(climbEntryScale, 2.50, t);
+            targetYaw = -0.35;
+          } else if (p < 0.56) {
+            const t = (p - 0.25) / 0.31;
+            const hop = Math.sin(t * Math.PI) * 0.42;
+            pos.x = THREE.MathUtils.lerp(chaiseFront.x, chaiseTop.x, t);
+            pos.y = THREE.MathUtils.lerp(chaiseFront.y, chaiseTop.y, t) + hop;
+            currentScale = THREE.MathUtils.lerp(2.50, NODES.teal_chaise.scale, t);
+            targetYaw = -0.15;
+          } else if (p < 0.84) {
+            const t = (p - 0.56) / 0.28;
+            pos.x = THREE.MathUtils.lerp(chaiseTop.x, blanketMid.x, t);
+            pos.y = THREE.MathUtils.lerp(chaiseTop.y, blanketMid.y, t) + Math.sin(t * Math.PI) * 0.16;
+            currentScale = THREE.MathUtils.lerp(NODES.teal_chaise.scale, 2.28, t);
+            targetYaw = Math.PI * 0.42;
+          } else {
+            const t = (p - 0.84) / 0.16;
+            pos.x = THREE.MathUtils.lerp(blanketMid.x, end.x, t);
+            pos.y = THREE.MathUtils.lerp(blanketMid.y, end.y, t);
+            currentScale = THREE.MathUtils.lerp(2.28, NODES.green_chair.scale, t);
+            targetYaw = -0.35;
+          }
+        } else if (activeClimbStyle === 'blanket_vault') {
+          // Route 2: Grab hanging pink fringe blanket edge -> diagonal climb past pink pillow
+          // onto the emerald seat with a gentle arc (no auto 360° spin).
+          const blanketGrab = roomPctToWorld(71.2, 78.2);
+          const pillowArc = roomPctToWorld(73.4, 64.6);
+          if (p < 0.28) {
+            const t = p / 0.28;
+            pos.x = THREE.MathUtils.lerp(start.x, blanketGrab.x, t);
+            pos.y = THREE.MathUtils.lerp(start.y, blanketGrab.y, t);
+            currentScale = THREE.MathUtils.lerp(climbEntryScale, 2.48, t);
+            targetYaw = 0.25;
+          } else if (p < 0.68) {
+            const t = (p - 0.28) / 0.40;
+            pos.x = THREE.MathUtils.lerp(blanketGrab.x, pillowArc.x, t);
+            pos.y = THREE.MathUtils.lerp(blanketGrab.y, pillowArc.y, t) + Math.sin(t * Math.PI) * 0.28;
+            currentScale = THREE.MathUtils.lerp(2.48, 2.24, t);
+            targetYaw = THREE.MathUtils.lerp(0.25, -0.35, t);
+          } else {
+            const t = (p - 0.68) / 0.32;
+            const bounce = Math.sin(t * Math.PI) * 0.22;
+            pos.x = THREE.MathUtils.lerp(pillowArc.x, end.x, t);
+            pos.y = THREE.MathUtils.lerp(pillowArc.y, end.y, t) + bounce;
+            currentScale = NODES.green_chair.scale;
+            targetYaw = -0.35;
+          }
         } else {
-          const t = (p - 0.84) / 0.16;
-          vProg = 0.96 + t * 0.04;
-        }
+          // Route 3: Direct front emerald velvet cushion scramble (crouch -> pull -> slip -> haul up)
+          let vProg = p;
+          if (p < 0.18) vProg = (p / 0.18) * 0.08;
+          else if (p < 0.44) vProg = 0.08 + ((p - 0.18) / 0.26) * 0.44;
+          else if (p < 0.56) vProg = 0.52 - Math.sin(((p - 0.44) / 0.12) * Math.PI) * 0.09;
+          else if (p < 0.84) vProg = 0.52 + ((p - 0.56) / 0.28) * 0.44;
+          else vProg = 0.96 + ((p - 0.84) / 0.16) * 0.04;
 
-        pos.x = THREE.MathUtils.lerp(start.x, end.x, vProg);
-        pos.y = THREE.MathUtils.lerp(start.y, end.y, vProg);
-        currentScale = THREE.MathUtils.lerp(NODES.chair_base.scale, NODES.green_chair.scale, vProg);
+          const basePt = roomPctToWorld(NODES.chair_base.x, NODES.chair_base.y);
+          pos.x = THREE.MathUtils.lerp(basePt.x, end.x, vProg);
+          pos.y = THREE.MathUtils.lerp(basePt.y, end.y, vProg);
+          currentScale = THREE.MathUtils.lerp(NODES.chair_base.scale, NODES.green_chair.scale, vProg);
+        }
 
         if (loopStageTimer >= CHAIR_CLIMB_DURATION) {
           currentNode = 'green_chair';
@@ -976,7 +1106,7 @@ export function RoomCompanion({
             loopStage = 'chair_reading';
             loopStageTimer = 0;
           }
-        } else if (climbingForShelf) {
+        } else if (climbingForShelf && activeClimbStyle === 'front_scramble') {
           targetYaw = LIBRARY_FACING_YAW;
         }
       } else if (loopStage === 'handle_climb') {
@@ -1124,17 +1254,17 @@ export function RoomCompanion({
       hemiLight.groundColor.copy(dayHemiGround).lerp(nightHemiGround, darkBlend);
       windowKeyLight.intensity = THREE.MathUtils.lerp(1.38, 0.16, darkBlend);
       fillLight.intensity = THREE.MathUtils.lerp(0.46, 0.10, darkBlend);
-      leftWarmRim.intensity = THREE.MathUtils.lerp(0.55, 1.35, darkBlend);
-      rightCoolRim.intensity = THREE.MathUtils.lerp(0.45, 0.95, darkBlend);
-      scene.environmentIntensity = THREE.MathUtils.lerp(0.42, 0.18, darkBlend);
+      leftWarmRim.intensity = THREE.MathUtils.lerp(0.68, 1.48, darkBlend);
+      rightCoolRim.intensity = THREE.MathUtils.lerp(0.54, 1.05, darkBlend);
+      scene.environmentIntensity = THREE.MathUtils.lerp(0.52, 0.24, darkBlend);
 
       const fireBase =
         3.2 + Math.sin(elapsed * 7.5) * 0.25 + Math.cos(elapsed * 13.0) * 0.15;
       fireLight.intensity = fireBase * THREE.MathUtils.lerp(0.28, 1.35, darkBlend);
 
       const shadowMat = rig.contactShadow.material as THREE.MeshBasicMaterial;
-      shadowMat.opacity = THREE.MathUtils.lerp(0.84, 1.0, darkBlend);
-      floorCatcherMat.opacity = THREE.MathUtils.lerp(0.44, 0.62, darkBlend);
+      shadowMat.opacity = THREE.MathUtils.lerp(0.54, 0.72, darkBlend);
+      floorCatcherMat.opacity = THREE.MathUtils.lerp(0.22, 0.36, darkBlend);
 
       // Resolve runtime action plan
       const ctx = buildRuntimeCtx();
@@ -1180,8 +1310,8 @@ export function RoomCompanion({
       let shadowY = 0.005;
 
       let bookTargetX = 0;
-      let bookTargetY = 0.84;
-      let bookTargetZ = 0.52;
+      let bookTargetY = 0.78;
+      let bookTargetZ = 0.54;
       let bookTargetRotX = -0.52;
       let bookTargetRotY = 0;
       let bookTargetRotZ = 0;
@@ -1293,9 +1423,9 @@ export function RoomCompanion({
           }
 
           if (heldBookId) {
-            bookTargetX = -0.26;
-            bookTargetY = 0.72;
-            bookTargetZ = 0.36;
+            bookTargetX = -0.28;
+            bookTargetY = 0.74;
+            bookTargetZ = 0.22;
             bookTargetRotX = -0.22;
             bookTargetRotY = 0.18;
             bookTargetRotZ = 0.24;
@@ -1360,7 +1490,7 @@ export function RoomCompanion({
             const t = (cp - 0.82) / 0.18;
             const bounce = Math.sin(t * Math.PI) * (1 - t) * 0.06;
             targetYaw = -0.35;
-            bodyY = -CUSHION_SINK_WORLD - 0.14 + bounce;
+            bodyY = -CUSHION_SINK_WORLD - 0.08 + bounce;
             bodyPitch = 0.02 + bounce * 0.6;
             lArmX = -0.22;
             rArmX = -0.16;
@@ -1376,8 +1506,8 @@ export function RoomCompanion({
 
           if (heldBookId) {
             bookTargetX = -0.28;
-            bookTargetY = 0.68;
-            bookTargetZ = 0.34;
+            bookTargetY = 0.72;
+            bookTargetZ = 0.22;
             bookTargetRotX = -0.18;
             bookTargetRotY = 0.20;
             bookTargetRotZ = 0.24;
@@ -1496,9 +1626,9 @@ export function RoomCompanion({
 
         if (heldBookId) {
           // Carry book tucked securely on left chest side while climbing with right hand free
-          bookTargetX = -0.26;
-          bookTargetY = 0.72;
-          bookTargetZ = 0.36;
+          bookTargetX = -0.28;
+          bookTargetY = 0.74;
+          bookTargetZ = 0.22;
           bookTargetRotX = -0.22;
           bookTargetRotY = 0.18;
           bookTargetRotZ = 0.24;
@@ -1524,9 +1654,9 @@ export function RoomCompanion({
         lKneeX = 0.18;
         rKneeX = 0.18;
         shadowScaleX = 0.92;
-        bookTargetX = THREE.MathUtils.lerp(-0.26, 0.06, easeReach);
-        bookTargetY = THREE.MathUtils.lerp(0.72, 1.48, easeReach);
-        bookTargetZ = THREE.MathUtils.lerp(0.36, 0.54, easeReach);
+        bookTargetX = THREE.MathUtils.lerp(-0.24, 0.05, easeReach);
+        bookTargetY = THREE.MathUtils.lerp(0.94, 1.62, easeReach);
+        bookTargetZ = THREE.MathUtils.lerp(0.28, 0.48, easeReach);
         bookTargetRotX = THREE.MathUtils.lerp(-0.22, -0.75, easeReach);
         bookTargetRotY = THREE.MathUtils.lerp(0.18, 0.08, easeReach);
         bookTargetRotZ = THREE.MathUtils.lerp(0.24, 0.0, easeReach);
@@ -1552,9 +1682,9 @@ export function RoomCompanion({
           lArmX = THREE.MathUtils.lerp(-1.28, -1.92, easeReach);
           lElbowX = THREE.MathUtils.lerp(-0.62, -0.32, easeReach);
           lArmZ = -0.12;
-          bookTargetX = 0.06;
-          bookTargetY = 1.46;
-          bookTargetZ = 0.52;
+          bookTargetX = 0.05;
+          bookTargetY = 1.62;
+          bookTargetZ = 0.46;
           bookTargetRotX = -0.75;
           targetBookOpenBlend = 0.0;
         } else {
@@ -1566,9 +1696,9 @@ export function RoomCompanion({
           rElbowX = THREE.MathUtils.lerp(-0.12, -0.48, easeDown);
           lArmX = THREE.MathUtils.lerp(-1.92, -0.68, easeDown);
           lElbowX = THREE.MathUtils.lerp(-0.32, -0.48, easeDown);
-          bookTargetX = THREE.MathUtils.lerp(0.06, -0.28, easeDown);
-          bookTargetY = THREE.MathUtils.lerp(1.46, 0.56, easeDown);
-          bookTargetZ = THREE.MathUtils.lerp(0.52, 0.24, easeDown);
+          bookTargetX = THREE.MathUtils.lerp(0.05, -0.24, easeDown);
+          bookTargetY = THREE.MathUtils.lerp(1.62, 0.86, easeDown);
+          bookTargetZ = THREE.MathUtils.lerp(0.46, 0.20, easeDown);
           bookTargetRotX = THREE.MathUtils.lerp(-0.75, 0.14, easeDown);
           bookTargetRotY = THREE.MathUtils.lerp(0.08, 0.20, easeDown);
           bookTargetRotZ = THREE.MathUtils.lerp(0.0, 0.28, easeDown);
@@ -1594,7 +1724,7 @@ export function RoomCompanion({
           const t = (p - 0.48) / 0.52;
           const ease = 0.5 - 0.5 * Math.cos(t * Math.PI);
           targetYaw = -0.35;
-          bodyY = THREE.MathUtils.lerp(0, -CUSHION_SINK_WORLD - 0.14, ease);
+          bodyY = THREE.MathUtils.lerp(0, -CUSHION_SINK_WORLD - 0.08, ease);
           bodyPitch = THREE.MathUtils.lerp(0.18, 0.04, ease);
           lArmX = -0.42;
           rArmX = -0.22;
@@ -1603,9 +1733,9 @@ export function RoomCompanion({
           lKneeX = THREE.MathUtils.lerp(0.65, 1.28, ease);
           rKneeX = THREE.MathUtils.lerp(0.65, 1.28, ease);
         }
-        bookTargetX = -0.32;
-        bookTargetY = 0.52;
-        bookTargetZ = 0.20;
+        bookTargetX = -0.28;
+        bookTargetY = 0.70;
+        bookTargetZ = 0.22;
         bookTargetRotX = 0.12;
         bookTargetRotY = 0.22;
         bookTargetRotZ = 0.28;
@@ -1639,8 +1769,8 @@ export function RoomCompanion({
           headPitch = 0.22 + Math.sin(elapsed * 3.3) * 0.02;
           eyeState = 'down';
           bookTargetX = 0;
-          bookTargetY = 0.80;
-          bookTargetZ = 0.50;
+          bookTargetY = 0.76;
+          bookTargetZ = 0.54;
           bookTargetRotX = -0.38;
           bookTargetRotY = 0;
           bookTargetRotZ = 0;
@@ -1655,9 +1785,9 @@ export function RoomCompanion({
           rArmZ = -0.12;
           headPitch = 0.02;
           eyeState = 'open';
-          bookTargetX = -0.34;
-          bookTargetY = 0.46;
-          bookTargetZ = 0.16;
+          bookTargetX = -0.48;
+          bookTargetY = 0.68;
+          bookTargetZ = 0.30;
           bookTargetRotX = 0.18;
           bookTargetRotY = 0.22;
           bookTargetRotZ = 0.32;
@@ -1673,7 +1803,7 @@ export function RoomCompanion({
       } else if (loopStage === 'chair_reading') {
         // Seated on green velvet chair
         targetYaw = -0.35;
-        bodyY = -CUSHION_SINK_WORLD - 0.14;
+        bodyY = -CUSHION_SINK_WORLD - 0.08;
         lLegX = -1.36;
         rLegX = -1.36;
         lKneeX = 1.28;
@@ -1693,7 +1823,7 @@ export function RoomCompanion({
             lElbowX = THREE.MathUtils.lerp(-0.64, -0.22, easeUp);
             rElbowX = THREE.MathUtils.lerp(-0.64, -0.22, easeUp);
             headPitch = THREE.MathUtils.lerp(reading ? 0.16 : -0.02, -0.20, easeUp);
-            bodyY = -CUSHION_SINK_WORLD - 0.14 + easeUp * 0.08;
+            bodyY = -CUSHION_SINK_WORLD - 0.08 + easeUp * 0.08;
             eyeState = 'happy';
           } else if (yayP < 0.65) {
             lArmX = -2.15;
@@ -1704,7 +1834,7 @@ export function RoomCompanion({
             rElbowX = -0.22;
             headPitch = -0.20;
             headRoll = Math.sin(yayP * Math.PI * 4) * 0.05;
-            bodyY = -CUSHION_SINK_WORLD - 0.14 + 0.08;
+            bodyY = -CUSHION_SINK_WORLD - 0.08 + 0.08;
             eyeState = 'happy';
           } else {
             const easeDown = downT * downT;
@@ -1715,19 +1845,19 @@ export function RoomCompanion({
             lElbowX = THREE.MathUtils.lerp(-0.22, -0.64, easeDown);
             rElbowX = THREE.MathUtils.lerp(-0.22, -0.64, easeDown);
             headPitch = THREE.MathUtils.lerp(-0.20, reading ? 0.16 : -0.02, easeDown);
-            bodyY = -CUSHION_SINK_WORLD - 0.14 + (1 - easeDown) * 0.08;
+            bodyY = -CUSHION_SINK_WORLD - 0.08 + (1 - easeDown) * 0.08;
             eyeState = easeDown > 0.85 ? 'open' : 'happy';
           }
           if (reading) {
             bookTargetX = 0;
-            bookTargetY = 0.86;
-            bookTargetZ = 0.52;
-            bookTargetRotX = -0.52;
+            bookTargetY = 0.78;
+            bookTargetZ = 0.54;
+            bookTargetRotX = -0.44;
             targetBookOpenBlend = 1.0;
           } else {
-            bookTargetX = -0.34;
-            bookTargetY = 0.50;
-            bookTargetZ = 0.16;
+            bookTargetX = -0.48;
+            bookTargetY = 0.70;
+            bookTargetZ = 0.32;
             bookTargetRotX = 0.18;
             bookTargetRotY = 0.22;
             bookTargetRotZ = 0.32;
@@ -1750,8 +1880,8 @@ export function RoomCompanion({
             lArmZ = 0.22;
             rArmZ = -0.22;
             bookTargetX = 0;
-            bookTargetY = 0.86;
-            bookTargetZ = 0.52;
+            bookTargetY = 0.78;
+            bookTargetZ = 0.54;
             bookTargetRotX = -0.52;
             bookTargetRotY = 0;
             bookTargetRotZ = 0;
@@ -1769,9 +1899,9 @@ export function RoomCompanion({
             rArmX = -0.12;
             rElbowX = -0.32;
             rArmZ = -0.18;
-            bookTargetX = -0.34;
-            bookTargetY = 0.50;
-            bookTargetZ = 0.16;
+            bookTargetX = -0.48;
+            bookTargetY = 0.70;
+            bookTargetZ = 0.30;
             bookTargetRotX = 0.18;
             bookTargetRotY = 0.22;
             bookTargetRotZ = 0.32;
@@ -1839,11 +1969,20 @@ export function RoomCompanion({
         loopStage === 'chair_climb' || loopStage === 'handle_climb' ? 8.8 : 4.2;
       currentYaw += shortestAngleDiff(currentYaw, targetYaw) * (1 - Math.exp(-yawRate * dt));
 
+      // Smooth 360° spin flourish (arrival, double-click, celebration) + interactive drag rotation
+      let spinBonus = 0;
+      if (spinFlourishTimer > 0) {
+        spinFlourishTimer = Math.max(0, spinFlourishTimer - dt);
+        const sp = 1 - spinFlourishTimer / SPIN_FLOURISH_DURATION;
+        const easeSp = sp < 0.5 ? 2 * sp * sp : 1 - Math.pow(-2 * sp + 2, 2) / 2;
+        spinBonus = easeSp * Math.PI * 2;
+      }
+
       rig.root.position.set(pos.x, pos.y, 0);
       rig.root.scale.setScalar(currentScale);
 
       rig.bodyGroup.position.y += (bodyY - rig.bodyGroup.position.y) * k;
-      rig.bodyGroup.rotation.y = currentYaw;
+      rig.bodyGroup.rotation.y = currentYaw + spinBonus + manualSpinOffset;
       rig.bodyGroup.rotation.x += (bodyPitch - rig.bodyGroup.rotation.x) * k;
       rig.bodyGroup.rotation.z += (bodyRoll - rig.bodyGroup.rotation.z) * k;
       rig.bodyGroup.scale.x += (breathX - rig.bodyGroup.scale.x) * k;
@@ -1890,42 +2029,53 @@ export function RoomCompanion({
         }
       }
 
-      if (eyeState === 'happy') {
-        rig.leftEye.visible = false;
-        rig.rightEye.visible = false;
-        rig.leftHappyEye.visible = true;
-        rig.rightHappyEye.visible = true;
-      } else {
-        rig.leftEye.visible = true;
-        rig.rightEye.visible = true;
-        rig.leftHappyEye.visible = false;
-        rig.rightHappyEye.visible = false;
+      if (!rig.isPhotoAvatar) {
+        if (eyeState === 'happy') {
+          rig.leftEye.visible = false;
+          rig.rightEye.visible = false;
+          rig.leftHappyEye.visible = true;
+          rig.rightHappyEye.visible = true;
+        } else {
+          rig.leftEye.visible = true;
+          rig.rightEye.visible = true;
+          rig.leftHappyEye.visible = false;
+          rig.rightHappyEye.visible = false;
 
-        const baseScaleY =
-          eyeState === 'sleepy'
-            ? 0.28
-            : eyeState === 'relaxed'
-            ? 0.72
-            : eyeState === 'down'
-            ? 0.85
-            : 1.0;
-        const targetEyeY = eyeState === 'down' ? 0.026 : eyeState === 'sleepy' ? 0.032 : 0.038;
-        const targetEyePitch =
-          eyeState === 'down'
-            ? 0.35
-            : eyeState === 'sleepy'
-            ? 0.24
-            : eyeState === 'relaxed'
-            ? 0.08
-            : 0;
+          const baseScaleY =
+            eyeState === 'sleepy'
+              ? 0.28
+              : eyeState === 'relaxed'
+              ? 0.72
+              : eyeState === 'down'
+              ? 0.85
+              : 1.0;
+          const targetEyeY = eyeState === 'down' ? 0.026 : eyeState === 'sleepy' ? 0.032 : 0.038;
+          const targetEyePitch =
+            eyeState === 'down'
+              ? 0.35
+              : eyeState === 'sleepy'
+              ? 0.24
+              : eyeState === 'relaxed'
+              ? 0.08
+              : 0;
 
-        rig.leftEye.scale.y = baseScaleY * blinkFactor;
-        rig.rightEye.scale.y = baseScaleY * blinkFactor;
-        rig.leftEye.position.y += (targetEyeY - rig.leftEye.position.y) * headK;
-        rig.rightEye.position.y += (targetEyeY - rig.rightEye.position.y) * headK;
-        rig.leftEye.rotation.x += (targetEyePitch - rig.leftEye.rotation.x) * headK;
-        rig.rightEye.rotation.x += (targetEyePitch - rig.rightEye.rotation.x) * headK;
+          rig.leftEye.scale.y = baseScaleY * blinkFactor;
+          rig.rightEye.scale.y = baseScaleY * blinkFactor;
+          rig.leftEye.position.y += (targetEyeY - rig.leftEye.position.y) * headK;
+          rig.rightEye.position.y += (targetEyeY - rig.rightEye.position.y) * headK;
+          rig.leftEye.rotation.x += (targetEyePitch - rig.leftEye.rotation.x) * headK;
+          rig.rightEye.rotation.x += (targetEyePitch - rig.rightEye.rotation.x) * headK;
+        }
       }
+
+      rig.update?.(dt, elapsed, {
+        isReading: reading,
+        isMusicPlaying: music,
+        isMoving: moving || loopStage === 'chair_climb' || loopStage === 'handle_climb',
+        eyeState,
+        bodyRoll,
+        headPitch,
+      });
 
       const canRender = isVisible && canvas.clientWidth > 0 && canvas.clientHeight > 0;
       if (canRender) {
@@ -1949,7 +2099,9 @@ export function RoomCompanion({
       window.removeEventListener('beforeunload', persistCurrentLoopState);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubMusic();
+      hitParent?.removeEventListener('pointerdown', handleRoomPointerDown);
       hitParent?.removeEventListener('pointermove', handleRoomPointerMove);
+      window.removeEventListener('pointerup', handleRoomPointerUp);
       hitParent?.removeEventListener('pointerleave', handleRoomPointerLeave);
       hitParent?.removeEventListener('click', handleRoomClick);
       if (hitParent) hitParent.style.cursor = '';
