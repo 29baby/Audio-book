@@ -19,6 +19,7 @@ import type {
   BookProgress,
   Chapter,
   DailyListeningLog,
+  RoomMood,
   StoredState,
   UserPreferences,
 } from '../types/audiobook';
@@ -33,6 +34,7 @@ export interface CloudMusicState {
   offlineOnly: boolean;
   favoriteIds: string[];
   savedGenres: string[];
+  savedArtists?: string[];
   downloadedIds: string[];
   recentHistory: string[];
   currentTrackId: string;
@@ -659,6 +661,10 @@ export async function recordListeningEventInCloud(
   return clean;
 }
 
+function sanitizeRoomMood(value: unknown): RoomMood {
+  return value === 'storm' ? 'storm' : 'normal';
+}
+
 export async function savePreferencesToCloud(
   uid: string,
   prefs: UserPreferences,
@@ -671,6 +677,7 @@ export async function savePreferencesToCloud(
       ownerId: uid,
       lastActiveBookId: lastActiveBookId ? sanitizeDocId(lastActiveBookId, 'local') : '',
       theme: prefs.theme === 'dark' ? 'dark' : 'light',
+      roomMood: sanitizeRoomMood(prefs.roomMood),
       voiceEngine:
         prefs.voiceEngine === 'elevenlabs' || prefs.voiceEngine === 'deepgram'
           ? prefs.voiceEngine
@@ -731,6 +738,7 @@ export async function saveMusicStateToCloud(
       offlineOnly: Boolean(music.offlineOnly),
       favoriteIds: sanitizeStringArray(music.favoriteIds, 500, 128),
       savedGenres: sanitizeStringArray(music.savedGenres, 40, 80),
+      savedArtists: sanitizeStringArray(music.savedArtists ?? [], 80, 100),
       downloadedIds: sanitizeStringArray(music.downloadedIds, 500, 128),
       recentHistory: sanitizeStringArray(music.recentHistory, 50, 128),
       currentTrackId: clampStr(music.currentTrackId, 128),
@@ -1044,6 +1052,7 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
     preferences = {
       ...DEFAULT_PREFERENCES,
       theme: data.theme === 'dark' ? 'dark' : 'light',
+      roomMood: sanitizeRoomMood(data.roomMood),
       voiceEngine:
         data.voiceEngine === 'elevenlabs' || data.voiceEngine === 'deepgram'
           ? data.voiceEngine
@@ -1105,6 +1114,7 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
       offlineOnly: Boolean(data.offlineOnly),
       favoriteIds: sanitizeStringArray(data.favoriteIds, 500, 128),
       savedGenres: sanitizeStringArray(data.savedGenres, 40, 80),
+      savedArtists: sanitizeStringArray(data.savedArtists, 80, 100),
       downloadedIds: sanitizeStringArray(data.downloadedIds, 500, 128),
       recentHistory: sanitizeStringArray(data.recentHistory, 50, 128),
       currentTrackId: clampStr(data.currentTrackId, 128),

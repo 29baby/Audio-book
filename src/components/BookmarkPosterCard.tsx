@@ -39,20 +39,20 @@ const GRAIN_DATA_URL =
 function getQuoteScaleClasses(length: number, featuredWide: boolean): string {
   if (length <= 58) {
     return featuredWide
-      ? 'text-[32px] sm:text-[46px] lg:text-[56px] leading-[1.03] tracking-[-0.03em]'
-      : 'text-[28px] sm:text-[38px] lg:text-[42px] leading-[1.06] tracking-[-0.025em]';
+      ? 'text-[36px] sm:text-[52px] lg:text-[66px] leading-[1.02] tracking-[-0.038em]'
+      : 'text-[32px] sm:text-[42px] lg:text-[48px] leading-[1.05] tracking-[-0.035em]';
   }
   if (length <= 130) {
     return featuredWide
-      ? 'text-[26px] sm:text-[36px] lg:text-[42px] leading-[1.09] tracking-[-0.024em]'
-      : 'text-[24px] sm:text-[30px] lg:text-[33px] leading-[1.12] tracking-[-0.02em]';
+      ? 'text-[30px] sm:text-[42px] lg:text-[50px] leading-[1.06] tracking-[-0.034em]'
+      : 'text-[26px] sm:text-[34px] lg:text-[38px] leading-[1.08] tracking-[-0.03em]';
   }
   if (length <= 240) {
     return featuredWide
-      ? 'text-[22px] sm:text-[28px] lg:text-[32px] leading-[1.18] tracking-[-0.018em]'
-      : 'text-[20px] sm:text-[24px] lg:text-[26px] leading-[1.2] tracking-[-0.015em]';
+      ? 'text-[24px] sm:text-[32px] lg:text-[38px] leading-[1.12] tracking-[-0.028em]'
+      : 'text-[22px] sm:text-[26px] lg:text-[30px] leading-[1.14] tracking-[-0.025em]';
   }
-  return 'text-[18px] sm:text-[22px] lg:text-[24px] leading-[1.32] tracking-[-0.012em]';
+  return 'text-[20px] sm:text-[24px] lg:text-[28px] leading-[1.2] tracking-[-0.02em]';
 }
 
 function getBookMonogram(title: string): string {
@@ -105,44 +105,66 @@ export function BookmarkPosterCard({
       className="group relative flex h-full flex-col justify-between overflow-hidden rounded-[22px] shadow-[0_14px_38px_-14px_rgba(12,15,13,0.42)] ring-1 ring-white/15 transition-transform duration-300 ease-out hover:-translate-y-0.5"
       style={{ backgroundColor: palette.deep }}
     >
-      {/* Layer 1: Full-bleed blurred color backdrop */}
+      {/* Layer 1: Full-bleed heavily blurred, selectively faded book-color gradient */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
         {hasCoverImage && palette.coverSrc && (
           <img
             src={palette.coverSrc}
             alt=""
             onError={() => setCoverFailed(true)}
-            className="absolute inset-0 h-full w-full scale-[1.42] object-cover opacity-80 blur-[44px] saturate-[1.55] transition-transform duration-700 ease-out group-hover:scale-[1.48]"
+            className="absolute inset-0 h-full w-full scale-[1.45] object-cover opacity-55 blur-[64px] saturate-[1.45] transition-transform duration-700 ease-out group-hover:scale-[1.5]"
           />
         )}
 
-        {/* Diffused atmospheric color orbs derived from the cover or epic design */}
+        {/* Soft blurred chromatic blooms fading naturally into dark depth */}
         <div
-          className="absolute -left-16 -top-20 h-[300px] w-[300px] rounded-full opacity-90 blur-[64px] transition-transform duration-700 ease-out group-hover:translate-x-4 sm:h-[380px] sm:w-[380px]"
+          className="absolute -left-24 -top-24 h-[340px] w-[340px] rounded-full opacity-75 blur-[92px] transition-transform duration-700 ease-out group-hover:translate-x-4 sm:h-[440px] sm:w-[440px]"
           style={{ backgroundColor: palette.primary }}
         />
         <div
-          className="absolute -bottom-24 -right-12 h-[320px] w-[320px] rounded-full opacity-85 blur-[72px] transition-transform duration-700 ease-out group-hover:-translate-y-3 sm:h-[420px] sm:w-[420px]"
+          className="absolute -bottom-28 -right-16 h-[340px] w-[340px] rounded-full opacity-65 blur-[98px] transition-transform duration-700 ease-out group-hover:-translate-y-3 sm:h-[440px] sm:w-[440px]"
           style={{ backgroundColor: palette.secondary }}
         />
         <div
-          className="absolute right-[16%] top-[10%] h-[220px] w-[220px] rounded-full opacity-55 blur-[68px]"
+          className="absolute right-[14%] top-[12%] h-[240px] w-[240px] rounded-full opacity-45 blur-[88px]"
           style={{ backgroundColor: palette.accent }}
         />
 
-        {/* Bespoke epic graphic composition woven seamlessly behind no-cover books */}
+        {/* Bespoke epic motif dissolved softly behind no-cover books */}
         {!hasCoverImage && (
           <BookmarkEpicArt
             designId={palette.epicId}
             palette={palette}
             variant="backdrop"
-            className="absolute inset-0 h-full w-full opacity-95 transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+            className="absolute inset-0 h-full w-full opacity-45 blur-[4px] transition-transform duration-700 ease-out group-hover:scale-[1.03]"
           />
         )}
 
+        {/* Softly blurred, selectively faded fluted glass shimmer */}
+        <div
+          className="absolute inset-0 opacity-30 blur-[3px] mix-blend-soft-light"
+          style={{
+            backgroundImage:
+              'repeating-linear-gradient(90deg, rgba(255,255,255,0.22) 0px, rgba(255,255,255,0.03) 7px, rgba(0,0,0,0.12) 16px, rgba(255,255,255,0.22) 22px)',
+            maskImage:
+              'radial-gradient(ellipse 78% 72% at 68% 42%, rgba(0,0,0,0.85) 10%, transparent 74%)',
+            WebkitMaskImage:
+              'radial-gradient(ellipse 78% 72% at 68% 42%, rgba(0,0,0,0.85) 10%, transparent 74%)',
+          }}
+        />
+
+        {/* Soft faded shadow regions dissolving edges cleanly */}
+        <div
+          className="absolute inset-0"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 15% 22%, rgba(10,12,14,0.48) 0%, transparent 62%), linear-gradient(160deg, rgba(10,12,14,0.18) 0%, rgba(10,12,14,0.42) 55%, rgba(10,12,14,0.72) 100%)',
+          }}
+        />
+
         {/* Subtle matte print grain */}
         <div
-          className="absolute inset-0 opacity-[0.065] mix-blend-overlay"
+          className="absolute inset-0 opacity-[0.045] mix-blend-overlay"
           style={{ backgroundImage: GRAIN_DATA_URL }}
         />
 
@@ -188,19 +210,12 @@ export function BookmarkPosterCard({
           </span>
         </div>
 
-        {/* Hero Quote — dramatically large & bold */}
-        <div className={`my-6 sm:my-8 ${featuredWide ? 'max-w-[920px]' : 'max-w-[680px]'}`}>
+        {/* Hero Quote — bold, heavy grotesque editorial impact */}
+        <div className={`my-6 sm:my-8 ${featuredWide ? 'max-w-[960px]' : 'max-w-[680px]'}`}>
           {excerpt ? (
             <div>
-              <span
-                aria-hidden="true"
-                className="mb-1 block select-none font-display text-[40px] leading-[0.55] sm:text-[52px]"
-                style={{ color: palette.accent }}
-              >
-                “
-              </span>
               <blockquote
-                className={`whitespace-pre-line font-display font-bold [text-wrap:balance] ${quoteScale} ${
+                className={`whitespace-pre-line font-magazine font-extrabold [text-wrap:balance] ${quoteScale} ${
                   isLongExcerpt && !isExpanded ? 'line-clamp-5' : ''
                 }`}
                 style={{ color: palette.ink }}
@@ -229,14 +244,32 @@ export function BookmarkPosterCard({
                 </button>
               )}
             </div>
+          ) : bookmark.note.trim() ? (
+            <div>
+              <p
+                className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] opacity-75"
+                style={{ color: palette.highlight }}
+              >
+                Field Note · {meta.compactChapter}
+              </p>
+              <p
+                className={`whitespace-pre-line font-magazine font-extrabold [text-wrap:balance] ${getQuoteScaleClasses(
+                  bookmark.note.trim().length,
+                  featuredWide
+                )}`}
+                style={{ color: palette.ink }}
+              >
+                {bookmark.note.trim()}
+              </p>
+            </div>
           ) : (
             <p
-              className="font-display text-[22px] font-bold leading-snug tracking-[-0.015em] sm:text-[26px]"
+              className="font-magazine text-[28px] font-extrabold leading-[1.08] tracking-[-0.032em] sm:text-[34px]"
               style={{ color: palette.ink }}
             >
               Saved moment at {meta.timeLabel}
               <span
-                className="mt-1.5 block font-sans text-[13px] font-medium opacity-75"
+                className="mt-2 block font-sans text-[13px] font-medium tracking-normal opacity-75"
                 style={{ color: palette.ink }}
               >
                 {meta.compactChapter}
@@ -294,19 +327,20 @@ export function BookmarkPosterCard({
               </div>
             </div>
           ) : (
+            excerpt &&
             bookmark.note.trim() && (
               <div
-                className="mt-6 max-w-prose border-t pt-3.5"
+                className="mt-6 max-w-prose border-t pt-4"
                 style={{ borderColor: palette.rule }}
               >
                 <p
-                  className="text-[10.5px] font-semibold tracking-[0.06em] opacity-70"
+                  className="text-[10.5px] font-semibold uppercase tracking-[0.14em] opacity-75"
                   style={{ color: palette.highlight }}
                 >
-                  Margin note
+                  Margin Note
                 </p>
                 <p
-                  className="mt-1 whitespace-pre-line text-[13px] font-normal leading-[1.55] opacity-90 sm:text-[13.5px]"
+                  className="mt-1.5 whitespace-pre-line font-magazine text-[21px] font-extrabold leading-[1.18] tracking-[-0.028em] sm:text-[24px]"
                   style={{ color: palette.ink }}
                 >
                   {bookmark.note}

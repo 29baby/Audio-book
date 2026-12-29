@@ -131,6 +131,7 @@ export function loadStoredState(): StoredState {
       preferences: {
         ...DEFAULT_PREFERENCES,
         ...(parsed.preferences ?? {}),
+        roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
         eq: {
           ...DEFAULT_PREFERENCES.eq,
           ...(parsed.preferences?.eq ?? {}),
@@ -224,6 +225,7 @@ export function loadStoredStateForUser(uid: string): StoredState {
       preferences: {
         ...DEFAULT_PREFERENCES,
         ...(parsed.preferences ?? {}),
+        roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
         eq: {
           ...DEFAULT_PREFERENCES.eq,
           ...(parsed.preferences?.eq ?? {}),

@@ -37,14 +37,14 @@ export function BookshelfMusicBranch({
   const displayTrack = isPreviewMode ? state.previewTrack : state.currentTrack;
 
   const subtitle = isPreviewMode && state.previewTrack
-    ? `Preview · ${state.previewTrack.artist} · ${state.previewTrack.genre}`
+    ? `Preview · ${state.previewTrack.artist}`
     : state.currentTrack
-    ? `${state.currentTrack.artist} · ${state.currentTrack.genre}${
+    ? `${state.currentTrack.artist}${
         state.isPlayingOffline ? ' · Offline (0 data)' : ''
       }`
     : state.offlineOnly
     ? `${state.downloadedIds.length} offline songs · 0 mobile data`
-    : `${MUSIC_CATALOG.length} tracks · ${MUSIC_GENRES.length - 1} genres · Mix & Vocals`;
+    : `${MUSIC_CATALOG.length} tracks · ${MUSIC_GENRES.length - 1} genres`;
 
   const handleTogglePreviewHere = () => {
     if (isPreviewMode) {

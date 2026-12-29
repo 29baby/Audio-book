@@ -560,31 +560,16 @@ export function subscribeVinylState(listener: VinylListener): () => void {
 }
 
 const VINYL_GENRE_BASE_DEG_PER_SEC: Record<MusicGenre, number> = {
-  Ambient: 24,
-  Piano: 26,
   'Opera & Vocals': 27,
-  Folk: 28,
-  Acoustic: 29,
-  'Lo-Fi & Chill': 30,
   Classical: 31,
-  Blues: 31,
-  Cinematic: 32,
-  Jazz: 34,
-  Country: 35,
-  'Soul & R&B': 35,
   'Orchestral Pop & Choral Soul': 35,
   'Post-Dubstep & Emotive R&B': 36,
   Indie: 38,
   'Alt Hip-Hop, Neo-Soul & Alt R&B': 39,
   'Soultronica & Psychedelic R&B': 40,
+  Hits: 42,
   'Popular Songs': 42,
   Trending: 44,
-  Pop: 41,
-  'Hip-Hop': 43,
-  Funk: 44,
-  Rock: 45,
-  Electronic: 46,
-  Techno: 47,
   'Techno & Vocals': 46,
 };
 

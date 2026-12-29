@@ -236,6 +236,278 @@ function getMonogram(title: string): string {
   return title.slice(0, 2).toUpperCase() || 'FO';
 }
 
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function renderFlutedBookGradient(
+  targetCtx: CanvasRenderingContext2D,
+  plateX: number,
+  plateY: number,
+  plateW: number,
+  plateH: number,
+  seedKey: string,
+  palette: {
+    deep: string;
+    primary: string;
+    secondary: string;
+    accent: string;
+    highlight: string;
+  },
+  realCoverImg: HTMLImageElement | null,
+  epicBackdropImg: HTMLImageElement | null
+): void {
+  const seed = hashSeed(seedKey || 'folio');
+  const normA = ((seed & 0xff) / 255) - 0.5;
+  const normB = (((seed >> 8) & 0xff) / 255) - 0.5;
+  const normC = (((seed >> 16) & 0xff) / 255) - 0.5;
+
+  // Step 1: Deep velvety base canvas with soft blurred, faded color clouds from the book's theme
+  const baseCanvas = document.createElement('canvas');
+  baseCanvas.width = plateW;
+  baseCanvas.height = plateH;
+  const bctx = baseCanvas.getContext('2d');
+  if (!bctx) return;
+
+  bctx.fillStyle = palette.deep;
+  bctx.fillRect(0, 0, plateW, plateH);
+
+  // Atmospheric faded wash
+  const baseWash = bctx.createLinearGradient(0, 0, plateW, plateH);
+  baseWash.addColorStop(0, palette.deep);
+  baseWash.addColorStop(0.45, `${palette.primary}cc`);
+  baseWash.addColorStop(0.8, `${palette.secondary}aa`);
+  baseWash.addColorStop(1, palette.deep);
+  bctx.fillStyle = baseWash;
+  bctx.fillRect(0, 0, plateW, plateH);
+
+  // Soft blurred book cover bloom blended gently into the ambient field
+  if (realCoverImg) {
+    bctx.save();
+    try {
+      bctx.filter = 'blur(72px) saturate(1.55)';
+    } catch {
+      // Proceed cleanly when canvas filter is unsupported
+    }
+    const scale = Math.max(plateW / realCoverImg.width, plateH / realCoverImg.height) * 1.3;
+    const drawW = realCoverImg.width * scale;
+    const drawH = realCoverImg.height * scale;
+    bctx.globalAlpha = 0.52;
+    bctx.drawImage(realCoverImg, (plateW - drawW) / 2, (plateH - drawH) / 2, drawW, drawH);
+    bctx.restore();
+  }
+
+  // Heavily blurred organic chromatic swells that naturally feather and fade to transparent
+  const drawBlurredWave = (
+    drawPath: () => void,
+    fillStyle: CanvasGradient | string,
+    blurPx: number,
+    alpha: number
+  ) => {
+    bctx.save();
+    bctx.globalAlpha = alpha;
+    try {
+      bctx.filter = `blur(${blurPx}px)`;
+    } catch {
+      // Fallback smoothly
+    }
+    drawPath();
+    bctx.fillStyle = fillStyle;
+    bctx.fill();
+    bctx.restore();
+  };
+
+  // Upper luminous faded cloud
+  const topGrad = bctx.createRadialGradient(
+    plateW * (0.22 + normA * 0.12),
+    plateH * 0.16,
+    20,
+    plateW * (0.22 + normA * 0.12),
+    plateH * 0.16,
+    plateW * 0.68
+  );
+  topGrad.addColorStop(0, palette.secondary);
+  topGrad.addColorStop(0.45, palette.primary);
+  topGrad.addColorStop(1, 'transparent');
+  drawBlurredWave(
+    () => bctx.fillRect(0, 0, plateW, plateH),
+    topGrad,
+    72,
+    0.88
+  );
+
+  // Soft radiant center swell
+  const midCx = plateW * (0.52 + normB * 0.16);
+  const midCy = plateH * (0.46 + normC * 0.08);
+  const midGrad = bctx.createRadialGradient(
+    midCx,
+    midCy,
+    24,
+    midCx,
+    midCy,
+    plateW * 0.64
+  );
+  midGrad.addColorStop(0, palette.highlight);
+  midGrad.addColorStop(0.32, palette.accent);
+  midGrad.addColorStop(0.68, `${palette.primary}99`);
+  midGrad.addColorStop(1, 'transparent');
+  drawBlurredWave(
+    () => bctx.fillRect(0, 0, plateW, plateH),
+    midGrad,
+    68,
+    0.78
+  );
+
+  // Lower right warm/cool faded drift
+  const lowGrad = bctx.createRadialGradient(
+    plateW * (0.78 + normC * 0.12),
+    plateH * 0.82,
+    18,
+    plateW * (0.78 + normC * 0.12),
+    plateH * 0.82,
+    plateW * 0.66
+  );
+  lowGrad.addColorStop(0, palette.secondary);
+  lowGrad.addColorStop(0.5, `${palette.primary}88`);
+  lowGrad.addColorStop(1, 'transparent');
+  drawBlurredWave(
+    () => bctx.fillRect(0, 0, plateW, plateH),
+    lowGrad,
+    82,
+    0.82
+  );
+
+  // Subtle epic vector weave melted softly into the blurred colors
+  if (epicBackdropImg) {
+    bctx.save();
+    bctx.globalAlpha = 0.16;
+    try {
+      bctx.filter = 'blur(8px)';
+    } catch {
+      // ignore
+    }
+    const scale = Math.max(plateW / epicBackdropImg.width, plateH / epicBackdropImg.height);
+    const drawW = epicBackdropImg.width * scale;
+    const drawH = epicBackdropImg.height * scale;
+    bctx.drawImage(
+      epicBackdropImg,
+      (plateW - drawW) / 2,
+      (plateH - drawH) / 2,
+      drawW,
+      drawH
+    );
+    bctx.restore();
+  }
+
+  // Paint soft blurred base first so zero harsh edges exist anywhere
+  targetCtx.drawImage(baseCanvas, plateX, plateY);
+
+  // Step 2: Soft-focus vertical fluted refraction composited and selectively faded out across parts of the card
+  const fluteCanvas = document.createElement('canvas');
+  fluteCanvas.width = plateW;
+  fluteCanvas.height = plateH;
+  const fctx = fluteCanvas.getContext('2d');
+
+  if (fctx) {
+    const ribCount = 36;
+    const ribW = plateW / ribCount;
+    const stripStep = 3;
+    const verticalShear = Math.max(22, Math.round(plateH * 0.036));
+
+    for (let i = 0; i < ribCount; i += 1) {
+      const rx = i * ribW;
+      const nextRx = (i + 1) * ribW;
+      if (nextRx <= rx) continue;
+
+      for (let dx = 0; dx < ribW; dx += stripStep) {
+        const u = Math.min(1, Math.max(0, (dx + stripStep * 0.5) / ribW));
+        const lensX =
+          rx +
+          ribW * 0.5 +
+          (u - 0.5) * ribW * 0.72 +
+          Math.sin((u - 0.5) * Math.PI) * ribW * 0.24;
+        const sx = Math.max(0, Math.min(plateW - stripStep, Math.round(lensX)));
+        const syShift = (u - 0.5) * verticalShear;
+        const destX = rx + dx;
+
+        if (syShift > 0) {
+          fctx.drawImage(
+            baseCanvas,
+            sx,
+            0,
+            stripStep,
+            Math.max(1, plateH - syShift),
+            destX,
+            syShift,
+            stripStep + 1,
+            Math.max(1, plateH - syShift)
+          );
+        } else {
+          const absShift = Math.abs(syShift);
+          fctx.drawImage(
+            baseCanvas,
+            sx,
+            absShift,
+            stripStep,
+            Math.max(1, plateH - absShift),
+            destX,
+            0,
+            stripStep + 1,
+            Math.max(1, plateH - absShift)
+          );
+        }
+      }
+
+      // Very soft glass shimmer per flute (no harsh black bars)
+      const ribShade = fctx.createLinearGradient(rx, 0, nextRx, 0);
+      ribShade.addColorStop(0, 'rgba(0, 0, 0, 0.06)');
+      ribShade.addColorStop(0.32, 'rgba(255, 255, 255, 0.075)');
+      ribShade.addColorStop(0.65, 'rgba(255, 255, 255, 0.01)');
+      ribShade.addColorStop(1, 'rgba(0, 0, 0, 0.06)');
+      fctx.fillStyle = ribShade;
+      fctx.fillRect(rx, 0, ribW + 0.5, plateH);
+    }
+
+    // Softly blur the fluted layer and fade some parts out cleanly
+    targetCtx.save();
+    targetCtx.globalAlpha = 0.62;
+    try {
+      targetCtx.filter = 'blur(8px)';
+    } catch {
+      // Fallback safely
+    }
+    targetCtx.drawImage(fluteCanvas, plateX, plateY);
+    targetCtx.restore();
+  }
+
+  // Asymmetric faded vignette zones so portions gently dissolve into deep velvet darkness
+  const fadeTopLeft = targetCtx.createRadialGradient(
+    plateX + plateW * 0.14,
+    plateY + plateH * 0.2,
+    40,
+    plateX + plateW * 0.14,
+    plateY + plateH * 0.2,
+    plateW * 0.92
+  );
+  fadeTopLeft.addColorStop(0, 'rgba(10, 12, 14, 0.58)');
+  fadeTopLeft.addColorStop(0.55, 'rgba(10, 12, 14, 0.18)');
+  fadeTopLeft.addColorStop(1, 'rgba(10, 12, 14, 0)');
+  targetCtx.fillStyle = fadeTopLeft;
+  targetCtx.fillRect(plateX, plateY, plateW, plateH);
+
+  const fadeBottom = targetCtx.createLinearGradient(0, plateY + plateH * 0.42, 0, plateY + plateH);
+  fadeBottom.addColorStop(0, 'rgba(10, 12, 14, 0)');
+  fadeBottom.addColorStop(0.6, 'rgba(10, 12, 14, 0.26)');
+  fadeBottom.addColorStop(1, 'rgba(10, 12, 14, 0.68)');
+  targetCtx.fillStyle = fadeBottom;
+  targetCtx.fillRect(plateX, plateY, plateW, plateH);
+}
+
 export async function renderQuoteCardToCanvas(
   bm: Bookmark,
   book: Audiobook | undefined | null,
@@ -282,9 +554,9 @@ export async function renderQuoteCardToCanvas(
         bgBottom: palette.deep,
         cardBg: palette.deep,
         cardGlow: palette.primary,
-        border: 'rgba(249, 246, 240, 0.22)',
+        border: 'rgba(249, 246, 240, 0.26)',
         ink: '#f9f6f0',
-        muted: 'rgba(249, 246, 240, 0.78)',
+        muted: 'rgba(249, 246, 240, 0.84)',
         accent: palette.accent,
         quoteMark: palette.accent,
       }
@@ -309,14 +581,14 @@ export async function renderQuoteCardToCanvas(
 
   const fontSize = isAdaptive
     ? displayQuote.length > 360
-      ? 36
+      ? 38
       : displayQuote.length > 220
-      ? 44
+      ? 48
       : displayQuote.length > 120
-      ? 54
+      ? 60
       : displayQuote.length > 60
-      ? 64
-      : 74
+      ? 72
+      : 84
     : displayQuote.length > 380
     ? 34
     : displayQuote.length > 220
@@ -324,10 +596,10 @@ export async function renderQuoteCardToCanvas(
     : displayQuote.length > 100
     ? 48
     : 56;
-  const lineHeight = Math.round(fontSize * (isAdaptive ? 1.18 : 1.38));
+  const lineHeight = Math.round(fontSize * (isAdaptive ? 1.09 : 1.38));
 
   const quoteFont = isAdaptive
-    ? `700 ${fontSize}px "Fraunces", Georgia, serif`
+    ? `800 ${fontSize}px "Plus Jakarta Sans", "DM Sans", sans-serif`
     : `italic 500 ${fontSize}px "Source Serif 4", Georgia, serif`;
 
   let quoteLines: string[] = [displayQuote];
@@ -344,7 +616,7 @@ export async function renderQuoteCardToCanvas(
     }
 
     if (includeNote && bm.note.trim() && bm.excerpt.trim()) {
-      mctx.font = '400 22px "DM Sans", system-ui, sans-serif';
+      mctx.font = '800 24px "Plus Jakarta Sans", "DM Sans", sans-serif';
       noteLines = wrapTextLines(mctx, bm.note.trim(), contentW).slice(0, 3);
     }
   }
@@ -384,7 +656,7 @@ export async function renderQuoteCardToCanvas(
       height * 0.2,
       width * 0.85
     );
-    outerOrb.addColorStop(0, `${palette.primary}88`);
+    outerOrb.addColorStop(0, `${palette.primary}99`);
     outerOrb.addColorStop(1, 'transparent');
     ctx.fillStyle = outerOrb;
     ctx.fillRect(0, 0, width, height);
@@ -405,65 +677,23 @@ export async function renderQuoteCardToCanvas(
   ctx.clip();
 
   if (isAdaptive) {
-    // Rich blurred cover photo or bespoke epic vector backdrop
-    if (realCoverImg) {
-      ctx.save();
-      try {
-        ctx.filter = 'blur(52px) saturate(1.55)';
-      } catch {
-        // Fallback smoothly if browser lacks CanvasRenderingContext2D.filter
-      }
-      const scale = Math.max(plateW / realCoverImg.width, plateH / realCoverImg.height) * 1.3;
-      const drawW = realCoverImg.width * scale;
-      const drawH = realCoverImg.height * scale;
-      ctx.globalAlpha = 0.78;
-      ctx.drawImage(
-        realCoverImg,
-        plateX + (plateW - drawW) / 2,
-        plateY + (plateH - drawH) / 2,
-        drawW,
-        drawH
-      );
-      ctx.restore();
-    }
+    renderFlutedBookGradient(
+      ctx,
+      plateX,
+      plateY,
+      plateW,
+      plateH,
+      bm.bookId || meta.title,
+      palette,
+      realCoverImg,
+      epicBackdropImg
+    );
 
-    // Layered diffused color-wash orbs
-    const drawOrb = (cx: number, cy: number, radius: number, color: string, alpha: number) => {
-      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-      grad.addColorStop(0, color);
-      grad.addColorStop(1, 'transparent');
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = grad;
-      ctx.fillRect(plateX, plateY, plateW, plateH);
-      ctx.restore();
-    };
-
-    drawOrb(plateX + plateW * 0.16, plateY + plateH * 0.16, plateW * 0.7, palette.primary, 0.72);
-    drawOrb(plateX + plateW * 0.88, plateY + plateH * 0.82, plateW * 0.76, palette.secondary, 0.65);
-    drawOrb(plateX + plateW * 0.78, plateY + plateH * 0.22, plateW * 0.45, palette.accent, 0.34);
-
-    if (epicBackdropImg) {
-      ctx.save();
-      ctx.globalAlpha = 0.38;
-      const scale = Math.max(plateW / epicBackdropImg.width, plateH / epicBackdropImg.height);
-      const drawW = epicBackdropImg.width * scale;
-      const drawH = epicBackdropImg.height * scale;
-      ctx.drawImage(
-        epicBackdropImg,
-        plateX + (plateW - drawW) / 2,
-        plateY + (plateH - drawH) / 2,
-        drawW,
-        drawH
-      );
-      ctx.restore();
-    }
-
-    // Velvet scrim for crisp WCAG AA+ contrast
+    // Subtle editorial contrast scrim keeping light Playfair Display lettering crisp over radiant colors
     const scrim = ctx.createLinearGradient(plateX, plateY, plateX + plateW, plateY + plateH);
-    scrim.addColorStop(0, palette.scrimTop);
-    scrim.addColorStop(0.45, palette.scrimMid);
-    scrim.addColorStop(1, palette.scrimBottom);
+    scrim.addColorStop(0, 'rgba(9, 12, 11, 0.44)');
+    scrim.addColorStop(0.48, 'rgba(9, 12, 11, 0.32)');
+    scrim.addColorStop(1, 'rgba(9, 12, 11, 0.56)');
     ctx.fillStyle = scrim;
     ctx.fillRect(plateX, plateY, plateW, plateH);
   }
@@ -491,8 +721,10 @@ export async function renderQuoteCardToCanvas(
 
   // Opening quote mark
   ctx.fillStyle = theme.quoteMark;
-  ctx.font = '700 96px "Fraunces", Georgia, serif';
-  ctx.fillText('“', contentX - 6, plateY + headerZoneH - 26);
+  ctx.font = isAdaptive
+    ? '800 84px "Plus Jakarta Sans", "DM Sans", sans-serif'
+    : '700 96px "Fraunces", Georgia, serif';
+  ctx.fillText('“', contentX - 4, plateY + headerZoneH - 22);
 
   // Monumental bold quote
   ctx.fillStyle = theme.ink;
@@ -514,7 +746,9 @@ export async function renderQuoteCardToCanvas(
     ctx.fillText('Margin note', contentX, cursorY);
     cursorY += 24;
     ctx.fillStyle = theme.muted;
-    ctx.font = '400 22px "DM Sans", system-ui, sans-serif';
+    ctx.font = isAdaptive
+      ? '800 24px "Plus Jakarta Sans", "DM Sans", sans-serif'
+      : '400 22px "DM Sans", system-ui, sans-serif';
     for (const nl of noteLines) {
       if (nl) ctx.fillText(nl, contentX, cursorY);
       cursorY += 32;

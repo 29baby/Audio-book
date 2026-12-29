@@ -9,6 +9,7 @@ import {
   resolveBookmarkMetadata,
   type QuoteCardThemeId,
 } from '../utils/bookmarkShare';
+import { useBookmarkPalette } from '../utils/bookmarkPalette';
 
 interface BookmarkShareModalProps {
   bookmark: Bookmark | null;
@@ -33,6 +34,7 @@ export function BookmarkShareModal({
     () => (bookmark ? resolveBookmarkMetadata(bookmark, book) : null),
     [bookmark, book]
   );
+  const palette = useBookmarkPalette(book ?? undefined, bookmark ?? undefined);
 
   useEffect(() => {
     if (!bookmark) {
@@ -192,8 +194,7 @@ export function BookmarkShareModal({
                     style={
                       t.id === 'adaptive'
                         ? {
-                            backgroundImage:
-                              'linear-gradient(135deg, #2d3f85 0%, #cf7440 52%, #e5a93c 100%)',
+                            backgroundImage: `radial-gradient(circle at 28% 28%, ${palette.accent} 0%, ${palette.primary} 55%, ${palette.deep} 100%)`,
                           }
                         : { backgroundColor: t.cardBg }
                     }

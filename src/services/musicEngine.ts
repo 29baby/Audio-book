@@ -19,6 +19,12 @@ import {
 } from './musicCoverStore';
 import type { CloudMusicState } from './accountSyncService';
 import { youtubePlayer } from './youtubePlayer';
+import {
+  getArtistProfileByKey,
+  normalizeArtistKey,
+  orderArtistTracksWithLikesFirst,
+  trackMatchesAnyArtist,
+} from '../utils/musicArtists';
 
 export type RepeatMode = 'all' | 'one' | 'off';
 export type MusicFilter = 'All' | 'Favorites' | 'Saved Genres' | 'Offline' | MusicGenre;
@@ -28,6 +34,7 @@ export interface MusicPlayerState {
   genreFilter: MusicFilter;
   favoriteIds: string[];
   savedGenres: MusicGenre[];
+  savedArtists: string[];
   downloadedIds: string[];
   downloadedSizes: Record<string, number>;
   downloadingMap: Record<string, number>;
@@ -44,6 +51,7 @@ export interface MusicPlayerState {
   error: string | null;
   queueLength: number;
   queuePosition: number;
+  queueRevision: number;
   previewTrack: MusicTrack | null;
   previewPlaying: boolean;
   previewLoading: boolean;
@@ -363,6 +371,7 @@ interface SavedMusicPrefs {
   genreFilter?: MusicFilter;
   favoriteIds?: string[];
   savedGenres?: MusicGenre[];
+  savedArtists?: string[];
   offlineOnly?: boolean;
   currentTrackId?: string;
   currentTime?: number;
@@ -429,6 +438,7 @@ class MusicPlayerEngine {
   private genreFilter: MusicFilter = 'All';
   private favoriteIds = new Set<string>();
   private savedGenres = new Set<MusicGenre>();
+  private savedArtists = new Set<string>();
   private downloadedIds = new Set<string>();
   private downloadedSizes = new Map<string, number>();
   private downloadingMap = new Map<string, number>();
@@ -453,6 +463,8 @@ class MusicPlayerEngine {
   private previewGeneration = 0;
   private queue: string[] = [];
   private currentIndex = -1;
+  private queueRevision = 0;
+  private manualQueueCount = 0;
   private currentTrack: MusicTrack | null = null;
   private isPlaying = false;
   private isLoading = false;
@@ -510,6 +522,16 @@ class MusicPlayerEngine {
       for (const g of saved.savedGenres) {
         if (typeof g === 'string' && validGenres.has(g as MusicGenre)) {
           this.savedGenres.add(g as MusicGenre);
+        }
+      }
+    }
+    if (Array.isArray(saved.savedArtists)) {
+      for (const a of saved.savedArtists) {
+        if (typeof a === 'string') {
+          const norm = normalizeArtistKey(a);
+          if (norm && getArtistProfileByKey(norm)) {
+            this.savedArtists.add(norm);
+          }
         }
       }
     }
@@ -1120,6 +1142,7 @@ class MusicPlayerEngine {
         genreFilter: this.genreFilter,
         favoriteIds: Array.from(this.favoriteIds),
         savedGenres: Array.from(this.savedGenres),
+        savedArtists: Array.from(this.savedArtists),
         offlineOnly: this.offlineOnly,
         currentTrackId: this.currentTrack?.id ?? '',
         currentTime: Number.isFinite(this.currentTime) ? this.currentTime : 0,
@@ -1164,6 +1187,7 @@ class MusicPlayerEngine {
       offlineOnly: this.offlineOnly,
       favoriteIds: Array.from(this.favoriteIds),
       savedGenres: Array.from(this.savedGenres),
+      savedArtists: Array.from(this.savedArtists),
       downloadedIds: Array.from(mergedOfflineIds),
       recentHistory: this.recentHistory.slice(0, 50),
       currentTrackId: this.currentTrack?.id ?? '',
@@ -1179,7 +1203,8 @@ class MusicPlayerEngine {
       saved.repeat !== undefined ||
       saved.genreFilter !== undefined ||
       (Array.isArray(saved.favoriteIds) && saved.favoriteIds.length > 0) ||
-      (Array.isArray(saved.savedGenres) && saved.savedGenres.length > 0);
+      (Array.isArray(saved.savedGenres) && saved.savedGenres.length > 0) ||
+      (Array.isArray(saved.savedArtists) && saved.savedArtists.length > 0);
     if (!hasAny) return null;
     return {
       volume: typeof saved.volume === 'number' ? Math.max(0, Math.min(1, saved.volume)) : 0.7,
@@ -1190,6 +1215,7 @@ class MusicPlayerEngine {
       offlineOnly: Boolean(saved.offlineOnly),
       favoriteIds: Array.isArray(saved.favoriteIds) ? saved.favoriteIds : [],
       savedGenres: Array.isArray(saved.savedGenres) ? saved.savedGenres : [],
+      savedArtists: Array.isArray(saved.savedArtists) ? saved.savedArtists : [],
       downloadedIds: Array.from(this.downloadedIds),
       recentHistory: [],
       currentTrackId: '',
@@ -1230,6 +1256,18 @@ class MusicPlayerEngine {
         for (const g of source.savedGenres) {
           if (typeof g === 'string' && validGenres.has(g as MusicGenre)) {
             this.savedGenres.add(g as MusicGenre);
+          }
+        }
+      }
+
+      this.savedArtists.clear();
+      if (Array.isArray(source.savedArtists)) {
+        for (const a of source.savedArtists) {
+          if (typeof a === 'string') {
+            const norm = normalizeArtistKey(a);
+            if (norm && getArtistProfileByKey(norm)) {
+              this.savedArtists.add(norm);
+            }
           }
         }
       }
@@ -1287,6 +1325,7 @@ class MusicPlayerEngine {
           genreFilter: this.genreFilter,
           favoriteIds: Array.from(this.favoriteIds),
           savedGenres: Array.from(this.savedGenres),
+          savedArtists: Array.from(this.savedArtists),
           offlineOnly: this.offlineOnly,
           currentTrackId: this.currentTrack?.id ?? '',
           currentTime: Number.isFinite(this.currentTime) ? this.currentTime : 0,
@@ -1306,6 +1345,7 @@ class MusicPlayerEngine {
     this.cloudSavedOfflineIds.clear();
     this.favoriteIds.clear();
     this.savedGenres.clear();
+    this.savedArtists.clear();
     this.genreFilter = 'All';
     this.offlineOnly = false;
     this.shuffle = false;
@@ -1373,7 +1413,12 @@ class MusicPlayerEngine {
       return ordered;
     }
     if (genre === 'Saved Genres') {
-      return MUSIC_CATALOG.filter((t) => this.savedGenres.has(t.genre));
+      if (this.savedGenres.size === 0 && this.savedArtists.size === 0) return [];
+      return MUSIC_CATALOG.filter(
+        (t) =>
+          this.savedGenres.has(t.genre) ||
+          trackMatchesAnyArtist(t.id, this.savedArtists)
+      );
     }
     if (genre === 'Offline') {
       const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
@@ -1431,6 +1476,8 @@ class MusicPlayerEngine {
     } else if (this.queue.length === 0) {
       this.currentIndex = -1;
     }
+    this.manualQueueCount = 0;
+    this.queueRevision += 1;
   }
 
   private cancelElementVolumeRamp(el: HTMLAudioElement): void {
@@ -1825,6 +1872,7 @@ class MusicPlayerEngine {
       genreFilter: this.genreFilter,
       favoriteIds: Array.from(this.favoriteIds),
       savedGenres: Array.from(this.savedGenres),
+      savedArtists: Array.from(this.savedArtists),
       downloadedIds: Array.from(this.downloadedIds),
       downloadedSizes: sizesObj,
       downloadingMap: downloadingObj,
@@ -1841,6 +1889,7 @@ class MusicPlayerEngine {
       error: this.error,
       queueLength: this.queue.length,
       queuePosition: this.currentTrack && this.currentIndex >= 0 ? this.currentIndex + 1 : 0,
+      queueRevision: this.queueRevision,
       previewTrack: this.previewTrack,
       previewPlaying: this.previewPlaying,
       previewLoading: this.previewLoading,
@@ -1987,24 +2036,394 @@ class MusicPlayerEngine {
     this.emit();
   }
 
-  public playSavedGenresMix(): void {
-    const pool = this.getFilteredTracks('Saved Genres');
+  public isSavedArtist(artistKey: string): boolean {
+    return this.savedArtists.has(normalizeArtistKey(artistKey));
+  }
+
+  public toggleSavedArtist(artistKey: string): void {
+    const key = normalizeArtistKey(artistKey);
+    if (!key || !getArtistProfileByKey(key)) return;
+    if (this.savedArtists.has(key)) {
+      this.savedArtists.delete(key);
+    } else {
+      this.savedArtists.add(key);
+    }
+    if (this.genreFilter === 'Saved Genres') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
+    this.persist();
+    this.emit();
+  }
+
+  public clearSavedArtists(): void {
+    this.savedArtists.clear();
+    if (this.genreFilter === 'Saved Genres') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
+    this.persist();
+    this.emit();
+  }
+
+  public clearAllSavedMix(): void {
+    this.savedGenres.clear();
+    this.savedArtists.clear();
+    if (this.genreFilter === 'Saved Genres') {
+      this.rebuildQueue(this.currentTrack?.id, true);
+    }
+    this.persist();
+    this.emit();
+  }
+
+  public getQueueTracks(maxAhead = 40): MusicTrack[] {
+    if (this.queue.length === 0) return [];
+    const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
+    const startIdx = this.currentIndex >= 0 ? this.currentIndex : 0;
+    const out: MusicTrack[] = [];
+    const count = Math.min(maxAhead, this.queue.length);
+    for (let i = 0; i < count; i += 1) {
+      const idx = (startIdx + i) % this.queue.length;
+      const track = byId.get(this.queue[idx]);
+      if (track) out.push(track);
+    }
+    return out;
+  }
+
+  public getDetailedQueue(limit = 500): {
+    nowPlaying: MusicTrack | null;
+    nowPlayingIndex: number;
+    upcoming: Array<{ track: MusicTrack; queueIndex: number }>;
+    totalUpcoming: number;
+  } {
+    const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
+    const nowPlaying = this.currentTrack;
+    const nowPlayingIndex =
+      nowPlaying && this.currentIndex >= 0 && this.currentIndex < this.queue.length
+        ? this.currentIndex
+        : -1;
+    const startIdx = nowPlaying ? (nowPlayingIndex >= 0 ? nowPlayingIndex + 1 : 0) : 0;
+    const upcoming: Array<{ track: MusicTrack; queueIndex: number }> = [];
+    let totalUpcoming = 0;
+    for (let i = startIdx; i < this.queue.length; i += 1) {
+      const track = byId.get(this.queue[i]);
+      if (!track) continue;
+      totalUpcoming += 1;
+      if (upcoming.length < limit) {
+        upcoming.push({ track, queueIndex: i });
+      }
+    }
+    return {
+      nowPlaying,
+      nowPlayingIndex,
+      upcoming,
+      totalUpcoming,
+    };
+  }
+
+  public getRecentTracks(limit = 12): MusicTrack[] {
+    if (this.recentHistory.length === 0) return [];
+    const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
+    const out: MusicTrack[] = [];
+    for (const id of this.recentHistory) {
+      const track = byId.get(id);
+      if (track) out.push(track);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  public playNext(track: MusicTrack): void {
+    this.playNextMany([track]);
+  }
+
+  public playNextMany(tracks: MusicTrack[]): void {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const t of tracks) {
+      if (t && !seen.has(t.id) && this.findTrackById(t.id)) {
+        seen.add(t.id);
+        ids.push(t.id);
+      }
+    }
+    if (ids.length === 0) return;
+
+    if (!this.currentTrack || this.queue.length === 0) {
+      this.queue = ids;
+      this.currentIndex = 0;
+      this.manualQueueCount = Math.max(0, ids.length - 1);
+      this.queueRevision += 1;
+      this.persist();
+      const first = this.findTrackById(ids[0]);
+      if (first) this.playTrack(first, { keepQueue: true, queueIndex: 0 });
+      return;
+    }
+
+    const baseIdx = Math.max(0, Math.min(this.queue.length - 1, this.currentIndex));
+    const head = this.queue.slice(0, baseIdx + 1);
+    const idSet = new Set(ids);
+    const existingUpcoming = this.queue.slice(baseIdx + 1);
+    const clampedManual = Math.max(0, Math.min(this.manualQueueCount, existingUpcoming.length));
+    const existingManual = existingUpcoming.slice(0, clampedManual).filter((id) => !idSet.has(id));
+    const existingAuto = existingUpcoming.slice(clampedManual).filter((id) => !idSet.has(id));
+
+    this.queue = [...head, ...ids, ...existingManual, ...existingAuto];
+    this.currentIndex = baseIdx;
+    this.manualQueueCount = ids.length + existingManual.length;
+    this.queueRevision += 1;
+    this.scheduleNextPrefetch();
+    this.savePositionLocally();
+    this.emit();
+  }
+
+  public addToQueue(track: MusicTrack): void {
+    this.addManyToQueue([track]);
+  }
+
+  public addManyToQueue(tracks: MusicTrack[]): void {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const t of tracks) {
+      if (t && !seen.has(t.id) && this.findTrackById(t.id)) {
+        seen.add(t.id);
+        ids.push(t.id);
+      }
+    }
+    if (ids.length === 0) return;
+
+    if (!this.currentTrack || this.queue.length === 0) {
+      this.queue = ids;
+      this.currentIndex = 0;
+      this.manualQueueCount = Math.max(0, ids.length - 1);
+      this.queueRevision += 1;
+      this.persist();
+      const first = this.findTrackById(ids[0]);
+      if (first) this.playTrack(first, { keepQueue: true, queueIndex: 0 });
+      return;
+    }
+
+    const baseIdx = Math.max(0, Math.min(this.queue.length - 1, this.currentIndex));
+    const head = this.queue.slice(0, baseIdx + 1);
+    const idSet = new Set(ids);
+    const existingUpcoming = this.queue.slice(baseIdx + 1);
+    const clampedManual = Math.max(0, Math.min(this.manualQueueCount, existingUpcoming.length));
+    // Keep previously explicitly-queued items first, append new Add-to-Queue items right after them,
+    // and deduplicate matching tracks from the trailing auto-queue so upcoming order stays intuitive & synced
+    const existingManual = existingUpcoming.slice(0, clampedManual).filter((id) => !idSet.has(id));
+    const existingAuto = existingUpcoming.slice(clampedManual).filter((id) => !idSet.has(id));
+
+    this.queue = [...head, ...existingManual, ...ids, ...existingAuto];
+    this.currentIndex = baseIdx;
+    this.manualQueueCount = existingManual.length + ids.length;
+    this.queueRevision += 1;
+    this.scheduleNextPrefetch();
+    this.savePositionLocally();
+    this.emit();
+  }
+
+  public removeFromQueue(queueIndex: number): void {
+    if (queueIndex < 0 || queueIndex >= this.queue.length) return;
+    if (this.currentTrack && queueIndex === this.currentIndex) return;
+    const minUpcomingIdx = this.currentTrack ? Math.max(0, this.currentIndex + 1) : 0;
+    if (
+      queueIndex >= minUpcomingIdx &&
+      queueIndex < minUpcomingIdx + this.manualQueueCount
+    ) {
+      this.manualQueueCount = Math.max(0, this.manualQueueCount - 1);
+    }
+    this.queue = this.queue.filter((_, idx) => idx !== queueIndex);
+    if (queueIndex < this.currentIndex) {
+      this.currentIndex = Math.max(0, this.currentIndex - 1);
+    }
+    this.queueRevision += 1;
+    this.scheduleNextPrefetch();
+    this.savePositionLocally();
+    this.emit();
+  }
+
+  public moveQueueItem(fromQueueIndex: number, toQueueIndex: number): void {
+    const minIdx = this.currentTrack ? Math.max(0, this.currentIndex + 1) : 0;
+    if (
+      fromQueueIndex < minIdx ||
+      fromQueueIndex >= this.queue.length ||
+      toQueueIndex < minIdx ||
+      toQueueIndex >= this.queue.length ||
+      fromQueueIndex === toQueueIndex
+    ) {
+      return;
+    }
+    const next = [...this.queue];
+    const [moved] = next.splice(fromQueueIndex, 1);
+    next.splice(toQueueIndex, 0, moved);
+    this.queue = next;
+
+    const fromManual = fromQueueIndex < minIdx + this.manualQueueCount;
+    const toManual = toQueueIndex < minIdx + this.manualQueueCount;
+    if (!fromManual && toManual) {
+      this.manualQueueCount += 1;
+    } else if (fromManual && !toManual) {
+      this.manualQueueCount = Math.max(
+        this.manualQueueCount - 1,
+        toQueueIndex - minIdx + 1
+      );
+    }
+
+    this.queueRevision += 1;
+    this.scheduleNextPrefetch();
+    this.savePositionLocally();
+    this.emit();
+  }
+
+  public clearUpcomingQueue(): void {
+    if (this.currentTrack && this.currentIndex >= 0 && this.queue[this.currentIndex]) {
+      this.queue = [this.queue[this.currentIndex]];
+      this.currentIndex = 0;
+    } else if (this.currentTrack) {
+      this.queue = [this.currentTrack.id];
+      this.currentIndex = 0;
+    } else {
+      this.queue = [];
+      this.currentIndex = -1;
+    }
+    this.manualQueueCount = 0;
+    this.queueRevision += 1;
+    this.savePositionLocally();
+    this.emit();
+  }
+
+  public playQueueIndex(queueIndex: number): void {
+    if (queueIndex < 0 || queueIndex >= this.queue.length) return;
+    const track = this.findTrackById(this.queue[queueIndex]);
+    if (!track) return;
+    const prevUpcomingStart = this.currentTrack ? Math.max(0, this.currentIndex + 1) : 0;
+    if (queueIndex >= prevUpcomingStart) {
+      const skipped = queueIndex - prevUpcomingStart + 1;
+      this.manualQueueCount = Math.max(0, this.manualQueueCount - skipped);
+    } else {
+      this.manualQueueCount = 0;
+    }
+    this.consecutiveErrors = 0;
+    this.currentIndex = queueIndex;
+    this.queueRevision += 1;
+    this.playTrack(track, { keepQueue: true, queueIndex });
+  }
+
+  public playTrackList(
+    tracks: MusicTrack[],
+    options?: { shuffle?: boolean; startTrackId?: string; filter?: MusicFilter }
+  ): void {
+    const pool = this.offlineOnly
+      ? tracks.filter((t) => this.downloadedIds.has(t.id))
+      : tracks;
     if (pool.length === 0) return;
+
+    this.consecutiveErrors = 0;
+    if (options?.filter !== undefined) {
+      this.genreFilter = options.filter;
+    }
+    this.repeat = 'all';
+
+    if (options?.shuffle) {
+      this.shuffle = true;
+      const avoid = this.getAvoidFirstSet(pool.length);
+      if (this.currentTrack) avoid.add(this.currentTrack.id);
+      this.queue = buildSmartShuffledIds(pool, {
+        pinFirstId: options.startTrackId,
+        avoidFirstIds: options.startTrackId ? undefined : avoid,
+      });
+      this.currentIndex = 0;
+    } else {
+      this.shuffle = false;
+      this.queue = pool.map((t) => t.id);
+      const startIdx = options?.startTrackId
+        ? this.queue.indexOf(options.startTrackId)
+        : 0;
+      this.currentIndex = startIdx >= 0 ? startIdx : 0;
+    }
+
+    this.manualQueueCount = 0;
+    this.queueRevision += 1;
+    this.persist();
+    const target = this.findTrackById(this.queue[this.currentIndex]);
+    if (target) this.playTrack(target, { keepQueue: true, queueIndex: this.currentIndex });
+  }
+
+  public playArtistMix(
+    artistKey: string,
+    options?: { shuffle?: boolean; startTrackId?: string }
+  ): void {
+    const profile = getArtistProfileByKey(artistKey);
+    if (!profile || profile.tracks.length === 0) return;
+    const { combined } = orderArtistTracksWithLikesFirst(
+      profile.tracks,
+      Array.from(this.favoriteIds)
+    );
+    const pool = this.offlineOnly
+      ? combined.filter((t) => this.downloadedIds.has(t.id))
+      : combined;
+    if (pool.length === 0) return;
+
+    this.consecutiveErrors = 0;
+    this.repeat = 'all';
+
+    if (options?.shuffle) {
+      this.shuffle = true;
+      const ids = pool.map((t) => t.id);
+      for (let i = ids.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+      }
+      if (options.startTrackId && ids.includes(options.startTrackId)) {
+        this.queue = [options.startTrackId, ...ids.filter((id) => id !== options.startTrackId)];
+      } else {
+        this.queue = ids;
+      }
+      this.currentIndex = 0;
+    } else {
+      this.shuffle = false;
+      this.queue = pool.map((t) => t.id);
+      const startIdx = options?.startTrackId
+        ? this.queue.indexOf(options.startTrackId)
+        : 0;
+      this.currentIndex = startIdx >= 0 ? startIdx : 0;
+    }
+
+    this.manualQueueCount = 0;
+    this.queueRevision += 1;
+    this.persist();
+    const target = this.findTrackById(this.queue[this.currentIndex]);
+    if (target) this.playTrack(target, { keepQueue: true, queueIndex: this.currentIndex });
+  }
+
+  public playSavedGenresMix(shuffle = false): void {
+    const pool = this.getFilteredTracks('Saved Genres');
+    const usable = this.offlineOnly
+      ? pool.filter((t) => this.downloadedIds.has(t.id))
+      : pool;
+    if (usable.length === 0) return;
     this.consecutiveErrors = 0;
     this.genreFilter = 'Saved Genres';
-    this.shuffle = false;
+    this.shuffle = shuffle;
     this.repeat = 'all';
-    this.queue = pool.map((t) => t.id);
+    const ids = usable.map((t) => t.id);
+    if (shuffle) {
+      for (let i = ids.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+      }
+    }
+    this.queue = ids;
     this.currentIndex = 0;
+    this.manualQueueCount = 0;
+    this.queueRevision += 1;
     this.persist();
     const first = this.findTrackById(this.queue[0]);
-    if (first) this.playTrack(first, { keepQueue: true });
+    if (first) this.playTrack(first, { keepQueue: true, queueIndex: 0 });
   }
 
   public playTrack(
     track: MusicTrack,
     options?: {
       keepQueue?: boolean;
+      queueIndex?: number;
       isInternalRetry?: boolean;
       isAutoAdvance?: boolean;
       cacheBust?: boolean;
@@ -2045,7 +2464,8 @@ class MusicPlayerEngine {
         (this.genreFilter === 'Favorites'
           ? this.favoriteIds.has(track.id)
           : this.genreFilter === 'Saved Genres'
-          ? this.savedGenres.has(track.genre)
+          ? this.savedGenres.has(track.genre) ||
+            trackMatchesAnyArtist(track.id, this.savedArtists)
           : this.genreFilter === 'Offline'
           ? this.downloadedIds.has(track.id)
           : track.genre === this.genreFilter);
@@ -2055,8 +2475,16 @@ class MusicPlayerEngine {
       }
       this.rebuildQueue(track.id, false);
     } else {
-      const idx = this.queue.indexOf(track.id);
-      if (idx >= 0) this.currentIndex = idx;
+      if (
+        typeof options?.queueIndex === 'number' &&
+        options.queueIndex >= 0 &&
+        options.queueIndex < this.queue.length
+      ) {
+        this.currentIndex = options.queueIndex;
+      } else {
+        const idx = this.queue.indexOf(track.id);
+        if (idx >= 0) this.currentIndex = idx;
+      }
     }
 
     this.currentTrack = track;
@@ -2815,9 +3243,11 @@ class MusicPlayerEngine {
     if (this.currentTrack) avoid.add(this.currentTrack.id);
     this.queue = buildSmartShuffledIds(pool, { avoidFirstIds: avoid });
     this.currentIndex = 0;
+    this.manualQueueCount = 0;
+    this.queueRevision += 1;
     this.persist();
     const first = this.findTrackById(this.queue[0]);
-    if (first) this.playTrack(first, { keepQueue: true });
+    if (first) this.playTrack(first, { keepQueue: true, queueIndex: 0 });
   }
 
   public togglePlayPause(): void {
@@ -3043,6 +3473,9 @@ class MusicPlayerEngine {
     if (this.queue.length === 0) return;
 
     let nextIdx = this.currentIndex + delta;
+    if (delta > 0) {
+      this.manualQueueCount = Math.max(0, this.manualQueueCount - delta);
+    }
     if (nextIdx >= this.queue.length) {
       if (autoFromEnd && this.repeat === 'off' && this.consecutiveErrors === 0) {
         this.isPlaying = false;
@@ -3058,15 +3491,19 @@ class MusicPlayerEngine {
         this.queue = buildSmartShuffledIds(pool, { avoidFirstIds: avoid });
       }
       nextIdx = 0;
+      this.manualQueueCount = 0;
     } else if (nextIdx < 0) {
       nextIdx = this.queue.length - 1;
+      this.manualQueueCount = 0;
     }
 
     this.currentIndex = nextIdx;
+    this.queueRevision += 1;
     const track = this.findTrackById(this.queue[nextIdx]);
     if (track) {
       this.playTrack(track, {
         keepQueue: true,
+        queueIndex: nextIdx,
         isAutoAdvance: options?.isAutoAdvance,
       });
     }

@@ -3,6 +3,7 @@
 
 @theme {
   --font-display: "Fraunces", Georgia, serif;
+  --font-magazine: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-serif: "Source Serif 4", Georgia, serif;
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
 }
@@ -62,6 +63,10 @@
 
 .font-display {
   font-family: var(--font-display);
+}
+
+.font-magazine {
+  font-family: var(--font-magazine);
 }
 
 .font-editorial {
@@ -1240,6 +1245,290 @@ html.dark .folio-vinyl-pivot-shadow {
 
 html.dark .folio-vinyl-arm-shadow {
   background: rgba(0, 0, 0, 0.78);
+}
+
+/* ============================================================================
+   Fireplace Room Environmental Mode (Storm / Rain)
+   Strictly scoped inside [data-room-mood="storm"] — never alters the rest of app
+   ============================================================================ */
+@keyframes roomCloudDrift {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes roomRainStreak {
+  0% {
+    transform: translate3d(8px, -24%, 0) rotate(9deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.94;
+  }
+  84% {
+    opacity: 0.9;
+  }
+  96% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(-14px, 104%, 0) rotate(9deg);
+    opacity: 0;
+  }
+}
+
+@keyframes roomRainRivulet {
+  0% {
+    transform: translate3d(0, -18%, 0);
+    opacity: 0;
+  }
+  14% {
+    opacity: 0.68;
+  }
+  88% {
+    opacity: 0.56;
+  }
+  100% {
+    transform: translate3d(-1.5px, 104%, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes roomGroundMist {
+  0%, 100% {
+    opacity: 0.42;
+    transform: translate3d(0, 0, 0) scaleY(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: translate3d(-1%, -1px, 0) scaleY(1.08);
+  }
+}
+
+/* Frequent organic dual-strike storm cadence (~5.8s cycle, striking every ~2.5-3.2s) */
+@keyframes roomLightningSky {
+  0%, 11.5%, 18.6%, 57.5%, 65.8%, 100% {
+    opacity: 0;
+  }
+  12.1% {
+    opacity: 0.92;
+  }
+  12.9% {
+    opacity: 0.18;
+  }
+  13.6% {
+    opacity: 1;
+  }
+  15.2% {
+    opacity: 0.36;
+  }
+  16.4% {
+    opacity: 0.64;
+  }
+  17.8% {
+    opacity: 0.1;
+  }
+  58.2% {
+    opacity: 0.88;
+  }
+  59% {
+    opacity: 0.16;
+  }
+  59.9% {
+    opacity: 1;
+  }
+  61.1% {
+    opacity: 0.44;
+  }
+  62.3% {
+    opacity: 0.78;
+  }
+  64.1% {
+    opacity: 0.12;
+  }
+}
+
+@keyframes roomLightningBoltA {
+  0%, 11.5%, 17.8%, 59%, 63.2%, 100% {
+    opacity: 0;
+  }
+  12.1% {
+    opacity: 0.96;
+  }
+  12.9% {
+    opacity: 0.15;
+  }
+  13.6% {
+    opacity: 1;
+  }
+  15.4% {
+    opacity: 0.32;
+  }
+  16.5% {
+    opacity: 0.55;
+  }
+  59.8% {
+    opacity: 0.82;
+  }
+  61.2% {
+    opacity: 0.2;
+  }
+}
+
+@keyframes roomLightningBoltB {
+  0%, 13%, 16.2%, 57.5%, 65%, 100% {
+    opacity: 0;
+  }
+  13.7% {
+    opacity: 0.68;
+  }
+  14.8% {
+    opacity: 0.12;
+  }
+  58.2% {
+    opacity: 0.94;
+  }
+  59% {
+    opacity: 0.2;
+  }
+  59.9% {
+    opacity: 1;
+  }
+  62.3% {
+    opacity: 0.72;
+  }
+  63.9% {
+    opacity: 0.14;
+  }
+}
+
+@keyframes roomLightningBounce {
+  0%, 11.5%, 18.6%, 57.5%, 65.8%, 100% {
+    opacity: 0;
+  }
+  12.1% {
+    opacity: 0.62;
+  }
+  12.9% {
+    opacity: 0.1;
+  }
+  13.6% {
+    opacity: 0.84;
+  }
+  15.2% {
+    opacity: 0.24;
+  }
+  16.4% {
+    opacity: 0.44;
+  }
+  17.8% {
+    opacity: 0.06;
+  }
+  58.2% {
+    opacity: 0.58;
+  }
+  59% {
+    opacity: 0.11;
+  }
+  59.9% {
+    opacity: 0.82;
+  }
+  61.1% {
+    opacity: 0.32;
+  }
+  62.3% {
+    opacity: 0.54;
+  }
+  64.1% {
+    opacity: 0.08;
+  }
+}
+
+.room-anim-clouds {
+  animation: roomCloudDrift 36s linear infinite;
+  will-change: transform;
+}
+
+.room-anim-rain-fast {
+  animation: roomRainStreak 0.56s linear infinite;
+  will-change: transform, opacity;
+}
+
+.room-anim-rain-slow {
+  animation: roomRainStreak 0.84s linear infinite;
+  will-change: transform, opacity;
+}
+
+.room-anim-rivulet {
+  animation: roomRainRivulet 5.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.room-anim-ground-mist {
+  animation: roomGroundMist 1.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.room-anim-lightning-sky {
+  animation: roomLightningSky 5.8s linear infinite;
+  will-change: opacity;
+}
+
+.room-anim-lightning-bolt-a {
+  animation: roomLightningBoltA 5.8s linear infinite;
+  will-change: opacity;
+}
+
+.room-anim-lightning-bolt-b {
+  animation: roomLightningBoltB 5.8s linear infinite;
+  will-change: opacity;
+}
+
+.room-anim-lightning-bounce {
+  animation: roomLightningBounce 5.8s linear infinite;
+  will-change: opacity;
+}
+
+/* Override vinyl shadow tone inside the fireplace room when an outdoor mood is active */
+[data-room-mood="storm"] .folio-vinyl-wall-shadow {
+  background: radial-gradient(
+    circle at 60% 42%,
+    rgba(6, 12, 22, 0.72) 0%,
+    rgba(6, 12, 22, 0.52) 48%,
+    rgba(6, 12, 22, 0.24) 72%,
+    rgba(6, 12, 22, 0) 90%
+  );
+}
+
+[data-room-mood="storm"] .folio-vinyl-wall-ao {
+  box-shadow:
+    -18px 12px 28px -1px rgba(4, 10, 18, 0.68),
+    -10px 6px 15px 0px rgba(4, 10, 18, 0.58),
+    -4px 2px 7px 0px rgba(4, 10, 18, 0.5),
+    0 12px 24px -2px rgba(4, 10, 18, 0.48),
+    0 0 12px 2px rgba(6, 12, 22, 0.36);
+}
+
+[data-room-mood="storm"] .folio-vinyl-rim {
+  background: linear-gradient(225deg, #273240 0%, #10141b 52%, #04060a 100%);
+  box-shadow: inset 0 1px 1px rgba(176, 206, 238, 0.14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-anim-clouds,
+  .room-anim-rain-fast,
+  .room-anim-rain-slow,
+  .room-anim-rivulet,
+  .room-anim-ground-mist,
+  .room-anim-lightning-sky,
+  .room-anim-lightning-bolt-a,
+  .room-anim-lightning-bolt-b,
+  .room-anim-lightning-bounce {
+    animation: none;
+  }
 }
 
 .folio-deck-vinyl-shadow {

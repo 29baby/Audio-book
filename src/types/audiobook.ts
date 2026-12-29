@@ -1,4 +1,4 @@
-export type AppView = 'library' | 'reader' | 'player' | 'voices' | 'bookmarks' | 'profile';
+export type AppView = 'library' | 'music' | 'reader' | 'player' | 'voices' | 'bookmarks' | 'profile';
 
 export type Genre =
   | 'All'
@@ -188,7 +188,7 @@ export interface DailyListeningLog {
   [isoDate: string]: number;
 }
 
-export type RoomMood = 'normal' | 'storm' | 'sunset' | 'blue-hour';
+export type RoomMood = 'normal' | 'storm';
 
 export interface UserPreferences {
   theme: 'light' | 'dark';

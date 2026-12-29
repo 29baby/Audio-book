@@ -174,18 +174,18 @@ export function BookmarksView({
 
   return (
     <div className="mx-auto max-w-6xl px-4 pt-7 pb-28 sm:px-8 sm:pt-10 sm:pb-32 space-y-7">
-      {/* Bold Editorial Masthead */}
-      <header className="flex flex-col gap-5 border-b border-[#c7c0b2] pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-[#2c322e]">
+      {/* Bold Magazine Editorial Masthead */}
+      <header className="flex flex-col gap-5 border-t-2 border-b border-[#121614] border-b-[#c7c0b2] pt-5 pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-t-[#eae7e0] dark:border-b-[#2c322e]">
         <div>
-          <p className="text-[12px] font-medium tracking-[0.04em] text-[#5d2833] dark:text-[#d4aeb4]">
-            Commonplace archive
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#5d2833] dark:text-[#d4aeb4]">
+            Commonplace Notes &amp; Highlights
           </p>
-          <h1 className="mt-1 font-display text-4xl font-bold leading-[1.04] tracking-[-0.03em] text-[#121614] dark:text-[#eae7e0] sm:text-5xl">
-            Bookmarks
+          <h1 className="mt-1.5 font-magazine text-[46px] font-extrabold leading-[0.98] tracking-[-0.04em] text-[#121614] dark:text-[#eae7e0] sm:text-[66px]">
+            Notes &amp; Margins
           </h1>
-          <p className="mt-2.5 text-[13px] font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
+          <p className="mt-3 text-[13px] font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
             <span>
-              {filtered.length} {filtered.length === 1 ? 'saved quote' : 'saved quotes'}
+              {filtered.length} {filtered.length === 1 ? 'entry' : 'entries'}
             </span>
             {booksWithBookmarks.length > 0 && (
               <>

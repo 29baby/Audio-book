@@ -12,6 +12,7 @@ import {
   Link2,
   List,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -28,6 +29,7 @@ import type {
   CreateBookmarkInput,
   DailyListeningLog,
   Genre,
+  RoomMood,
 } from '../types/audiobook';
 import {
   formatChapterDisplay,
@@ -41,7 +43,6 @@ import { CoverArt } from './CoverArt';
 import { BookCompanionPanel } from './BookCompanionPanel';
 import { ModernFireplaceRoom } from './ModernFireplaceRoom';
 import { ListeningRhythmCard } from './ListeningRhythmCard';
-import { MusicLibrarySection } from './MusicLibrarySection';
 import { BookshelfMusicBranch } from './BookshelfMusicBranch';
 import shelfTopArt from '../assets/images/shelf_top_roman_flowers_1798109993602.jpg';
 import shelfEmptyBayArt from '../assets/images/shelf_empty_oak_bay_1798114776681.jpg';
@@ -91,12 +92,15 @@ interface LibraryViewProps {
   onCycleSpeed: () => void;
   onPauseBook?: () => void;
   onAddBookmark: (input: string | CreateBookmarkInput) => void;
+  onUpdateBookmarkNote?: (id: string, note: string) => void;
   onJumpToBookmark: (bm: Bookmark) => void;
   onDeleteBookmark: (id: string) => void;
   onDeleteBook: (bookId: string) => void;
   onOpenImport: (tab?: 'file' | 'text' | 'link') => void;
   onOpenBookmarks: () => void;
+  onOpenMusicPage?: (artistKey?: string) => void;
   onNotice?: (message: string) => void;
+  roomMood?: RoomMood;
 }
 
 const GENRE_FILTERS: Genre[] = [
@@ -139,12 +143,15 @@ export function LibraryView({
   onCycleSpeed,
   onPauseBook,
   onAddBookmark,
+  onUpdateBookmarkNote,
   onJumpToBookmark,
   onDeleteBookmark,
   onDeleteBook,
   onOpenImport,
   onOpenBookmarks,
+  onOpenMusicPage,
   onNotice,
+  roomMood = 'normal',
 }: LibraryViewProps) {
   const [genreFilter, setGenreFilter] = useState<Genre>('All');
   const [layoutMode, setLayoutMode] = useState<LibraryLayoutMode>('shelf');
@@ -155,6 +162,8 @@ export function LibraryView({
   const [previewChapterIdx, setPreviewChapterIdx] = useState<number>(0);
   const [noteComposerOpen, setNoteComposerOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
+  const [editingDeskNoteId, setEditingDeskNoteId] = useState<string | null>(null);
+  const [editingDeskNoteDraft, setEditingDeskNoteDraft] = useState('');
   const [noteSignal, setNoteSignal] = useState(0);
   const [goalSignal, setGoalSignal] = useState(0);
   const [shelfCapacity, setShelfCapacity] = useState<number>(5);
@@ -466,6 +475,7 @@ export function LibraryView({
         onOpenImport={() => onOpenImport('file')}
         onOpenCompanion={handleOpenCompanionFromRoom}
         onFocusNoteInput={handleFocusNoteInputFromRoom}
+        roomMood={roomMood}
       />
 
       {/* ====================================================================
@@ -599,10 +609,7 @@ export function LibraryView({
                   <BookshelfMusicBranch
                     variant="wall-round"
                     onGoToFullPlayer={() => {
-                      window.dispatchEvent(new CustomEvent('folio:open-full-music-library'));
-                      const el = document.getElementById('music-library-section');
-                      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      el?.focus({ preventScroll: true });
+                      onOpenMusicPage?.();
                     }}
                   />
                 </div>
@@ -1291,23 +1298,23 @@ export function LibraryView({
 
                 {/* Inline Quick Note Composer */}
                 {noteComposerOpen && (
-                  <form onSubmit={handleSaveQuickNote} className="flex items-center gap-2.5 pt-1">
+                  <form onSubmit={handleSaveQuickNote} className="flex items-center gap-2.5 border-y border-[#c7c0b2] bg-[#f8f5ef] px-3.5 py-2.5 dark:border-[#353c37] dark:bg-[#141715]">
                     <input
                       ref={noteInputRef}
                       type="text"
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder="Write a margin note for this book..."
+                      placeholder="Write a sharp margin note for this book..."
                       aria-label="Quick note"
-                      className="flex-1 min-w-0 rounded-xl border border-[#c7c0b2] bg-[#f8f5ef] px-3.5 py-2.5 text-sm text-[#121614] placeholder:text-[#6f7770] focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
+                      className="flex-1 min-w-0 bg-transparent font-magazine text-[18px] font-extrabold tracking-[-0.025em] text-[#121614] placeholder:font-semibold placeholder:text-[#6f7770] focus:outline-none dark:text-[#eae7e0] dark:placeholder:text-[#7c857e]"
                       autoFocus
                     />
                     <button
                       type="submit"
                       disabled={!noteDraft.trim()}
-                      className="inline-flex min-h-[42px] items-center rounded-xl bg-[#1a3b2b] px-5 py-2 text-sm font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                      className="inline-flex min-h-[38px] items-center rounded-xl bg-[#1a3b2b] px-4 py-1.5 text-xs font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
                     >
-                      Save
+                      Save Note
                     </button>
                   </form>
                 )}
@@ -1715,11 +1722,14 @@ export function LibraryView({
                 )}
 
                 {deskTab === 'notes' && (
-                  <div className="divide-y divide-[#e4dfd3] dark:divide-[#262c28]">
+                  <div className="py-2 space-y-1">
                     {deskBookmarks.length === 0 ? (
                       <div className="py-8 text-center space-y-3">
+                        <p className="font-magazine text-2xl font-extrabold tracking-[-0.03em] text-[#121614] dark:text-[#eae7e0]">
+                          Blank margins
+                        </p>
                         <p className="text-sm text-[#4f5851] dark:text-[#9ca59e]">
-                          No margin notes saved for this book yet.
+                          Capture a line or thought while you listen.
                         </p>
                         <button
                           type="button"
@@ -1727,48 +1737,114 @@ export function LibraryView({
                             setNoteComposerOpen(true);
                             setNoteSignal((s) => s + 1);
                           }}
-                          className="text-sm font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                          className="text-sm font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer"
                         >
-                          Write your first note
+                          Write your first note →
                         </button>
                       </div>
                     ) : (
-                      deskBookmarks.map((bm) => (
-                        <div key={bm.id} className="py-3.5 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs text-[#6c746d] dark:text-[#8d968f] tabular-nums">
-                            <span className="truncate">
-                              {bm.chapterTitle} · {formatDuration(bm.timeSeconds)}
-                            </span>
-                            <div className="flex items-center gap-2.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => onJumpToBookmark(bm)}
-                                className="font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
-                              >
-                                Jump
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteBookmark(bm.id)}
-                                aria-label="Delete note"
-                                className="hover:text-[#9b3a3a] cursor-pointer"
-                              >
-                                <Trash2 className="h-4 w-4" strokeWidth={2.35} />
-                              </button>
-                            </div>
-                          </div>
-                          {bm.excerpt && (
-                            <p className="font-editorial text-sm italic leading-relaxed text-[#434c45] dark:text-[#b2b9b3] line-clamp-2">
-                              “{bm.excerpt}”
-                            </p>
-                          )}
-                          {bm.note && (
-                            <p className="text-sm font-medium text-[#121614] dark:text-[#eae7e0]">
-                              {bm.note}
-                            </p>
-                          )}
-                        </div>
-                      ))
+                      <div className="divide-y divide-[#dad4c6] dark:divide-[#262c28]">
+                        {deskBookmarks.map((bm, idx) => {
+                          const entryNum = String(idx + 1).padStart(2, '0');
+                          const isEditing = editingDeskNoteId === bm.id;
+                          const hasCustomNote = Boolean(bm.note.trim());
+
+                          return (
+                            <article key={bm.id} className="py-4 first:pt-2 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-baseline gap-2 min-w-0">
+                                  <span className="font-magazine text-base font-extrabold tracking-[-0.02em] text-[#8a928b] dark:text-[#737c75] tabular-nums leading-none">
+                                    {entryNum}
+                                  </span>
+                                  <span className="truncate text-[11px] font-semibold uppercase tracking-[0.11em] text-[#5d2833] dark:text-[#d4aeb4] tabular-nums">
+                                    {bm.chapterTitle} · {formatDuration(bm.timeSeconds)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onJumpToBookmark(bm)}
+                                    className="text-xs font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer"
+                                  >
+                                    Jump
+                                  </button>
+                                  {onUpdateBookmarkNote && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingDeskNoteId(bm.id);
+                                        setEditingDeskNoteDraft(bm.note);
+                                      }}
+                                      aria-label="Edit note"
+                                      className="text-[#4f5851] hover:text-[#121614] dark:text-[#9ca59e] dark:hover:text-[#eae7e0] cursor-pointer"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" strokeWidth={2.2} />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteBookmark(bm.id)}
+                                    aria-label="Delete note"
+                                    className="text-[#6c746d] hover:text-[#9b3a3a] dark:text-[#8d968f] cursor-pointer"
+                                  >
+                                    <Trash2 className="h-4 w-4" strokeWidth={2.25} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isEditing ? (
+                                <div className="space-y-2 pt-1">
+                                  <textarea
+                                    rows={2}
+                                    value={editingDeskNoteDraft}
+                                    onChange={(e) => setEditingDeskNoteDraft(e.target.value)}
+                                    autoFocus
+                                    className="w-full rounded-xl border border-[#cfc9bb] bg-[#f7f4ec] px-3 py-2 font-magazine text-[18px] font-extrabold tracking-[-0.025em] leading-snug text-[#121614] focus:border-[#1a3b2b] focus:outline-none dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0]"
+                                  />
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdateBookmarkNote?.(bm.id, editingDeskNoteDraft.trim());
+                                        setEditingDeskNoteId(null);
+                                        onNotice?.('Note updated');
+                                      }}
+                                      className="rounded-lg bg-[#1a3b2b] px-3 py-1 text-xs font-semibold text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingDeskNoteId(null)}
+                                      className="rounded-lg border border-[#cfc9bb] px-2.5 py-1 text-xs font-semibold text-[#4f5851] dark:border-[#353c37] dark:text-[#9ca59e] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  {hasCustomNote ? (
+                                    <h4 className="whitespace-pre-line font-magazine text-[20px] sm:text-[23px] font-extrabold leading-[1.15] tracking-[-0.032em] text-[#121614] dark:text-[#eae7e0]">
+                                      {bm.note}
+                                    </h4>
+                                  ) : bm.excerpt ? (
+                                    <blockquote className="font-magazine text-[19px] sm:text-[22px] font-extrabold leading-[1.18] tracking-[-0.03em] text-[#121614] dark:text-[#eae7e0] line-clamp-3">
+                                      “{bm.excerpt}”
+                                    </blockquote>
+                                  ) : null}
+
+                                  {hasCustomNote && bm.excerpt && (
+                                    <p className="font-editorial text-[13.5px] italic leading-relaxed text-[#434c45] dark:text-[#b2b9b3] line-clamp-2">
+                                      “{bm.excerpt}”
+                                    </p>
+                                  )}
+                                </>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 )}
@@ -1806,9 +1882,6 @@ export function LibraryView({
           <span className="truncate">Add Link</span>
         </button>
       </div>
-
-      {/* Music Library & Mix Player */}
-      <MusicLibrarySection id="music-library-section" />
 
       {/* Listening Rhythm & Goals */}
       <ListeningRhythmCard
@@ -1904,24 +1977,24 @@ export function LibraryView({
             )}
           </div>
 
-          {/* Column 3: Recent Margin Notes */}
+          {/* Column 3: Recent Margin Notes — Editorial Dispatch */}
           <div className="space-y-3.5">
-            <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline justify-between gap-2 border-t-2 border-[#121614] pt-3 dark:border-[#eae7e0]">
               <div>
-                <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+                <h3 className="font-magazine text-[26px] sm:text-[30px] font-extrabold leading-[1.05] tracking-[-0.035em] text-[#121614] dark:text-[#eae7e0]">
                   Recent Notes
                 </h3>
-                <p className="mt-0.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
-                  Saved passages and reflections
+                <p className="mt-0.5 text-xs font-medium uppercase tracking-[0.11em] text-[#5d2833] dark:text-[#d4aeb4]">
+                  Passages &amp; reflections
                 </p>
               </div>
               {bookmarkCount > 0 && (
                 <button
                   type="button"
                   onClick={onOpenBookmarks}
-                  className="text-sm font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                  className="text-xs font-semibold text-[#1a3b2b] hover:underline underline-offset-4 dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
                 >
-                  View all
+                  Open archive →
                 </button>
               )}
             </div>
@@ -1933,34 +2006,44 @@ export function LibraryView({
               </p>
             ) : (
               <div className="divide-y divide-[#dad4c6] dark:divide-[#2c322e]">
-                {recentBookmarks.map((bm) => (
-                  <div key={bm.id} className="py-3 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
-                      <span className="truncate">
-                        {bm.bookTitle ? formatCleanBookTitle(bm.bookTitle, bm.bookAuthor || '') : 'Saved note'}
-                        {' · '}
-                        {formatDuration(bm.timeSeconds)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onJumpToBookmark(bm)}
-                        className="shrink-0 font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
-                      >
-                        Jump
-                      </button>
+                {recentBookmarks.map((bm, idx) => {
+                  const hasNote = Boolean(bm.note.trim());
+                  return (
+                    <div key={bm.id} className="py-3.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#5d2833] dark:text-[#c9a4aa] tabular-nums">
+                        <span className="truncate">
+                          <span className="mr-1.5 font-magazine text-sm font-extrabold tracking-[-0.02em] text-[#8a928b] dark:text-[#737c75]">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          {bm.bookTitle ? formatCleanBookTitle(bm.bookTitle, bm.bookAuthor || '') : 'Saved note'}
+                          {' · '}
+                          {formatDuration(bm.timeSeconds)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onJumpToBookmark(bm)}
+                          className="shrink-0 font-semibold text-[#1a3b2b] hover:underline underline-offset-2 dark:text-[#b8cfc0] cursor-pointer"
+                        >
+                          Jump
+                        </button>
+                      </div>
+                      {hasNote ? (
+                        <p className="font-magazine text-[19px] font-extrabold leading-[1.16] tracking-[-0.028em] text-[#121614] dark:text-[#eae7e0] line-clamp-2">
+                          {bm.note}
+                        </p>
+                      ) : bm.excerpt ? (
+                        <p className="font-magazine text-[18px] font-extrabold leading-[1.2] tracking-[-0.025em] text-[#121614] dark:text-[#eae7e0] line-clamp-2">
+                          “{bm.excerpt}”
+                        </p>
+                      ) : null}
+                      {hasNote && bm.excerpt && (
+                        <p className="font-editorial text-[13px] italic leading-relaxed text-[#49524b] dark:text-[#b8bfb9] line-clamp-1">
+                          “{bm.excerpt}”
+                        </p>
+                      )}
                     </div>
-                    {bm.excerpt && (
-                      <p className="font-editorial text-sm italic leading-relaxed text-[#353d37] dark:text-[#b8bfb9] line-clamp-2">
-                        “{bm.excerpt}”
-                      </p>
-                    )}
-                    {bm.note && (
-                      <p className="text-sm font-medium text-[#121614] dark:text-[#eae7e0] line-clamp-1">
-                        {bm.note}
-                      </p>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

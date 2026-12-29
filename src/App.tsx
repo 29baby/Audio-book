@@ -15,6 +15,7 @@ import { LibraryView } from './components/LibraryView';
 import { LoadingSplash } from './components/LoadingSplash';
 import { MiniPlayer } from './components/MiniPlayer';
 import { MobileNav } from './components/MobileNav';
+import { MusicNowPlayingPage } from './components/MusicNowPlayingPage';
 import { NowPlayingView } from './components/NowPlayingView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileView } from './components/ProfileView';
@@ -198,6 +199,7 @@ function AuthenticatedFolio({
   const [activeView, setActiveView] = useState<AppView>('library');
   const [readerBookId, setReaderBookId] = useState<string | null>(() => loadLastReadBookId(uid));
   const [readerChapterIndex, setReaderChapterIndex] = useState<number | null>(null);
+  const [musicArtistKey, setMusicArtistKey] = useState<string | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [importInitialTab, setImportInitialTab] = useState<ImportTab>('file');
 
@@ -502,6 +504,8 @@ function AuthenticatedFolio({
               ...DEFAULT_PREFERENCES,
               ...snapshot.preferences,
               theme: snapshot.preferences.theme ?? profile.preferredTheme,
+              roomMood:
+                snapshot.preferences.roomMood ?? cachedState.preferences.roomMood ?? 'normal',
               voiceEngine: snapshot.preferences.voiceEngine ?? profile.preferredVoiceEngine,
               dailyGoalMinutes:
                 snapshot.preferences.dailyGoalMinutes || profile.dailyGoalMinutes || 30,
@@ -510,6 +514,7 @@ function AuthenticatedFolio({
               ...DEFAULT_PREFERENCES,
               ...cachedState.preferences,
               theme: profile.preferredTheme,
+              roomMood: cachedState.preferences.roomMood ?? 'normal',
               voiceEngine: profile.preferredVoiceEngine,
               dailyGoalMinutes: profile.dailyGoalMinutes || cachedState.preferences.dailyGoalMinutes,
             };
@@ -975,6 +980,11 @@ function AuthenticatedFolio({
     setActiveView(view);
   }, []);
 
+  const handleOpenMusicPage = useCallback((artistKey?: string) => {
+    setMusicArtistKey(artistKey ?? null);
+    setActiveView('music');
+  }, []);
+
   const handleOpenReader = useCallback(
     (book: Audiobook, chapterIndex?: number) => {
       setReaderBookId(book.id);
@@ -1355,6 +1365,7 @@ function AuthenticatedFolio({
       preferences: {
         ...DEFAULT_PREFERENCES,
         theme: prev.preferences.theme,
+        roomMood: prev.preferences.roomMood ?? 'normal',
         elevenLabsVoiceId: firstEl?.voice_id ?? '',
         elevenLabsVoiceName: firstEl?.name ?? '',
         deepgramVoiceId: firstDg?.voice_id ?? DEFAULT_PREFERENCES.deepgramVoiceId,
@@ -1575,14 +1586,25 @@ function AuthenticatedFolio({
             onCycleSpeed={handleCycleSpeed}
             onPauseBook={engine.pause}
             onAddBookmark={handleAddBookmark}
+            onUpdateBookmarkNote={handleUpdateBookmarkNote}
             onJumpToBookmark={handleJumpToBookmark}
             onDeleteBookmark={handleDeleteBookmark}
             onDeleteBook={handleDeleteBook}
             onOpenImport={openImport}
             onOpenBookmarks={() => setActiveView('bookmarks')}
+            onOpenMusicPage={handleOpenMusicPage}
             onNotice={showToast}
+            roomMood={state.preferences.roomMood ?? 'normal'}
           />
         </div>
+
+        {activeView === 'music' && (
+          <MusicNowPlayingPage
+            initialArtistKey={musicArtistKey}
+            onClearInitialArtistKey={() => setMusicArtistKey(null)}
+            onBackToLibrary={() => setActiveView('library')}
+          />
+        )}
 
         {activeView === 'reader' && (
           <BookReaderView
@@ -1666,6 +1688,7 @@ function AuthenticatedFolio({
               })
             }
             onAddBookmark={handleAddBookmark}
+            onUpdateBookmarkNote={handleUpdateBookmarkNote}
             onJumpToBookmark={handleJumpToBookmark}
             onDeleteBookmark={handleDeleteBookmark}
             onNotice={showToast}
@@ -1734,6 +1757,8 @@ function AuthenticatedFolio({
             onApplySyncedPreferences={({ theme, voiceEngine }) =>
               handleUpdatePrefs({ theme, voiceEngine })
             }
+            roomMood={state.preferences.roomMood ?? 'normal'}
+            onChangeRoomMood={(roomMood) => handleUpdatePrefs({ roomMood })}
             onShowToast={showToast}
           />
         )}

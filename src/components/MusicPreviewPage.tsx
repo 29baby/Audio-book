@@ -624,7 +624,7 @@ export function MusicPreviewPage({
                       {track.title}
                     </p>
                     <p className="truncate text-xs sm:text-sm font-medium text-[#5a635c] dark:text-[#98a19a] tabular-nums">
-                      {track.artist} · {track.genre}
+                      {track.artist}
                       {isSaved && size ? ` · Offline (${formatBytes(size)})` : ''}
                     </p>
                   </div>

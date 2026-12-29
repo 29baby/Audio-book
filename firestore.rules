@@ -527,6 +527,7 @@ service cloud.firestore {
         'ownerId',
         'lastActiveBookId',
         'theme',
+        'roomMood',
         'voiceEngine',
         'elevenLabsVoiceId',
         'elevenLabsVoiceName',
@@ -565,6 +566,7 @@ service cloud.firestore {
       data.lastActiveBookId is string &&
       data.lastActiveBookId.size() <= 128 &&
       data.theme in ['light', 'dark'] &&
+      (!('roomMood' in data) || data.roomMood in ['normal', 'storm']) &&
       data.voiceEngine in ['browser', 'elevenlabs', 'deepgram'] &&
       data.elevenLabsVoiceId is string &&
       data.elevenLabsVoiceId.size() <= 128 &&
@@ -642,6 +644,7 @@ service cloud.firestore {
         'offlineOnly',
         'favoriteIds',
         'savedGenres',
+        'savedArtists',
         'downloadedIds',
         'recentHistory',
         'currentTrackId',
@@ -659,6 +662,7 @@ service cloud.firestore {
       data.offlineOnly is bool &&
       isValidStringList(data.favoriteIds, 500) &&
       isValidStringList(data.savedGenres, 40) &&
+      (!('savedArtists' in data) || isValidStringList(data.savedArtists, 80)) &&
       isValidStringList(data.downloadedIds, 500) &&
       isValidStringList(data.recentHistory, 50) &&
       data.currentTrackId is string &&
@@ -957,6 +961,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'lastActiveBookId',
             'theme',
+            'roomMood',
             'voiceEngine',
             'elevenLabsVoiceId',
             'elevenLabsVoiceName',
@@ -1016,6 +1021,7 @@ service cloud.firestore {
             'offlineOnly',
             'favoriteIds',
             'savedGenres',
+            'savedArtists',
             'downloadedIds',
             'recentHistory',
             'currentTrackId',

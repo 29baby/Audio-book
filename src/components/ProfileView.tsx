@@ -11,6 +11,7 @@ import {
   Check,
   Clock,
   Cloud,
+  CloudLightning,
   Loader2,
   LogOut,
   Mail,
@@ -20,7 +21,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
-  Sparkles,
+  Sun,
   Target,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -32,7 +33,7 @@ import {
   type FavoriteGenre,
   type UserProfileRecord,
 } from '../services/userProfileService';
-import type { DailyListeningLog, VoiceEngine } from '../types/audiobook';
+import type { DailyListeningLog, RoomMood, VoiceEngine } from '../types/audiobook';
 import { formatDuration } from '../utils/textAndTime';
 import { AuthPanel } from './AuthPanel';
 import { ListeningRhythmYearView } from './ListeningRhythmYearView';
@@ -68,8 +69,33 @@ interface ProfileViewProps {
     theme: 'light' | 'dark';
     voiceEngine: VoiceEngine;
   }) => void;
+  roomMood?: RoomMood;
+  onChangeRoomMood?: (mood: RoomMood) => void;
   onShowToast: (message: string) => void;
 }
+
+const ATMOSPHERE_OPTIONS: Array<{
+  id: RoomMood;
+  label: string;
+  description: string;
+  swatch: string;
+  toast: string;
+}> = [
+  {
+    id: 'normal',
+    label: 'Default',
+    description: 'Follows Light / Dark Mode',
+    swatch: 'linear-gradient(135deg, #efe9dc 0%, #cfc6b5 50%, #242926 100%)',
+    toast: 'Fireplace room set to Default',
+  },
+  {
+    id: 'storm',
+    label: 'Storm',
+    description: 'Rain, clouds & lightning flashes',
+    swatch: 'linear-gradient(180deg, #1b2735 0%, #374b5e 54%, #6a8298 100%)',
+    toast: 'Fireplace room set to Storm',
+  },
+];
 
 const GENRE_OPTIONS: FavoriteGenre[] = [
   'Books',
@@ -99,6 +125,8 @@ export function ProfileView({
   onUpdateGoals,
   onProfileUpdated,
   onApplySyncedPreferences,
+  roomMood = 'normal',
+  onChangeRoomMood,
   onShowToast,
 }: ProfileViewProps) {
   const [displayName, setDisplayName] = useState('');
@@ -540,6 +568,85 @@ export function ProfileView({
 
       {/* Vinyl Collection & Custom Uploads */}
       <VinylCollectionCard onShowToast={onShowToast} />
+
+      {/* Fireplace Room Atmosphere Selector (instant, scoped exclusively to the fireplace room) */}
+      <section className="folio-card-sm rounded-2xl bg-[#fcfbf8] p-6 sm:p-7 dark:bg-[#1c201d] space-y-5">
+        <div className="flex items-center gap-3 border-b border-[#cfc9bb] pb-3.5 dark:border-[#2c322e]">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#b0a99b] bg-[#f1ede4] text-[#1a3b2b] dark:border-[#353c37] dark:bg-[#242926] dark:text-[#b8cfc0]">
+            {roomMood === 'storm' ? (
+              <CloudLightning className="h-5 w-5" strokeWidth={2.25} />
+            ) : (
+              <Sun className="h-5 w-5" strokeWidth={2.25} />
+            )}
+          </span>
+          <div>
+            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+              Fireplace Room Atmosphere
+            </h2>
+            <p className="mt-0.5 text-xs sm:text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">
+              Changes the weather and reflective light strictly inside the fireplace room.
+            </p>
+          </div>
+        </div>
+
+        <div
+          role="radiogroup"
+          aria-label="Fireplace room atmosphere"
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+        >
+          {ATMOSPHERE_OPTIONS.map((option) => {
+            const isSelected = roomMood === option.id;
+            const Icon = option.id === 'storm' ? CloudLightning : Sun;
+
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
+                onClick={() => {
+                  if (roomMood === option.id) return;
+                  onChangeRoomMood?.(option.id);
+                  onShowToast(option.toast);
+                }}
+                className={`group flex flex-col overflow-hidden rounded-xl border text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a3b2b]/60 dark:focus-visible:ring-[#b8cfc0]/60 ${
+                  isSelected
+                    ? 'border-[#1a3b2b] bg-[#f1ede4] shadow-sm dark:border-[#b8cfc0] dark:bg-[#232b26]'
+                    : 'border-[#c8c1b4] bg-[#f6f3ec] hover:border-[#8fae9a] hover:bg-[#efeae0] dark:border-[#323934] dark:bg-[#151a17] dark:hover:border-[#495c50] dark:hover:bg-[#1e2521]'
+                }`}
+              >
+                <div
+                  className="relative h-14 w-full"
+                  style={{ background: option.swatch }}
+                >
+                  <span
+                    className={`absolute left-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-lg backdrop-blur-sm ${
+                      option.id === 'normal'
+                        ? 'bg-[#141715]/75 text-[#fcfbf8]'
+                        : 'bg-black/35 text-white'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" strokeWidth={2.2} />
+                  </span>
+                  {isSelected && (
+                    <span className="absolute right-2.5 top-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#1a3b2b] text-[#fcfbf8] shadow-sm dark:bg-[#b8cfc0] dark:text-[#141f19]">
+                      <Check className="h-3.5 w-3.5" strokeWidth={2.8} />
+                    </span>
+                  )}
+                </div>
+                <div className="p-3">
+                  <p className="text-sm font-semibold text-[#121614] dark:text-[#eae7e0]">
+                    {option.label}
+                  </p>
+                  <p className="mt-0.5 text-[11px] sm:text-xs font-medium leading-snug text-[#49524b] dark:text-[#9ca59e]">
+                    {option.description}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Saved Profile Form */}
       <form

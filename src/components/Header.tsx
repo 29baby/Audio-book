@@ -20,6 +20,7 @@ export function Header({
 }: HeaderProps) {
   const navItems: { id: AppView; label: string }[] = [
     { id: 'library', label: 'Library' },
+    { id: 'music', label: 'Music' },
     { id: 'reader', label: 'Reader' },
     { id: 'player', label: 'Player' },
     { id: 'bookmarks', label: 'Bookmarks' },

@@ -16,7 +16,7 @@ import {
   getCachedTrackCoverUrl,
   subscribeTrackCovers,
 } from '../services/musicCoverStore';
-import type { Audiobook, BookProgress } from '../types/audiobook';
+import type { Audiobook, BookProgress, RoomMood } from '../types/audiobook';
 import {
   buildCoverCssBackground,
   buildCoverProxyUrl,
@@ -46,6 +46,318 @@ interface ModernFireplaceRoomProps {
   onOpenImport?: () => void;
   onOpenCompanion?: () => void;
   onFocusNoteInput?: () => void;
+  roomMood?: RoomMood;
+}
+
+const LEFT_WINDOW_CLIP = 'polygon(89.6% 12.8%, 93.0% 10.0%, 93.0% 55.6%, 89.6% 54.5%)';
+const RIGHT_WINDOW_CLIP = 'polygon(98.35% 5.4%, 100% 3.9%, 100% 58.2%, 98.35% 57.2%)';
+
+// Deterministic outdoor rain streaks for both glass panes (natural wind-driven spacing)
+const STORM_RAIN_STREAKS: Array<{
+  left: string;
+  height: string;
+  delay: string;
+  fast: boolean;
+  opacity: number;
+  width: string;
+}> = [
+  { left: '5%', height: '20%', delay: '-0.12s', fast: true, opacity: 0.64, width: '1px' },
+  { left: '12%', height: '24%', delay: '-0.48s', fast: false, opacity: 0.48, width: '1px' },
+  { left: '19%', height: '18%', delay: '-0.29s', fast: true, opacity: 0.68, width: '1.2px' },
+  { left: '26%', height: '23%', delay: '-0.71s', fast: false, opacity: 0.44, width: '1px' },
+  { left: '33%', height: '21%', delay: '-0.05s', fast: true, opacity: 0.62, width: '1px' },
+  { left: '40%', height: '26%', delay: '-0.63s', fast: false, opacity: 0.52, width: '1.2px' },
+  { left: '47%', height: '19%', delay: '-0.37s', fast: true, opacity: 0.6, width: '1px' },
+  { left: '54%', height: '22%', delay: '-0.84s', fast: false, opacity: 0.46, width: '1px' },
+  { left: '61%', height: '25%', delay: '-0.21s', fast: true, opacity: 0.66, width: '1.2px' },
+  { left: '68%', height: '18%', delay: '-0.55s', fast: false, opacity: 0.45, width: '1px' },
+  { left: '75%', height: '22%', delay: '-0.14s', fast: true, opacity: 0.64, width: '1px' },
+  { left: '82%', height: '24%', delay: '-0.67s', fast: false, opacity: 0.5, width: '1.2px' },
+  { left: '89%', height: '19%', delay: '-0.41s', fast: true, opacity: 0.58, width: '1px' },
+  { left: '95%', height: '21%', delay: '-0.25s', fast: false, opacity: 0.46, width: '1px' },
+];
+
+const STORM_GLASS_RIVULETS: Array<{
+  left: string;
+  height: string;
+  delay: string;
+}> = [
+  { left: '20%', height: '16%', delay: '-1.2s' },
+  { left: '52%', height: '20%', delay: '-3.6s' },
+  { left: '80%', height: '14%', delay: '-2.1s' },
+];
+
+const ROOM_IMAGE_FILTER_BY_MOOD: Record<Exclude<RoomMood, 'normal'>, string> = {
+  storm: 'brightness(0.56) contrast(1.13) saturate(0.66) hue-rotate(-6deg)',
+};
+
+const ROOM_VINYL_FILTER_BY_MOOD: Record<Exclude<RoomMood, 'normal'>, string> = {
+  storm: 'brightness(0.62) contrast(1.12) saturate(0.76)',
+};
+
+const ROOM_SHELF_FILTER_BY_MOOD: Record<Exclude<RoomMood, 'normal'>, string> = {
+  storm: 'brightness(0.52) contrast(1.12) saturate(0.72)',
+};
+
+function WindowPaneAtmosphere({
+  mood,
+  pane,
+  clipPath,
+  box,
+}: {
+  mood: Exclude<RoomMood, 'normal'>;
+  pane: 'left' | 'right';
+  clipPath: string;
+  box: { left: string; top: string; width: string; height: string };
+}) {
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-[4] overflow-hidden"
+      style={{ clipPath }}
+    >
+      {/* Keep outdoor trees/fence softly visible by blending atmospheric sky over glass */}
+      {mood === 'storm' && (
+        <>
+          <div
+            className="absolute mix-blend-multiply opacity-90"
+            style={{
+              ...box,
+              background:
+                'linear-gradient(180deg, #1a2531 0%, #2c3c4c 34%, #405364 68%, #526473 100%)',
+            }}
+          />
+          <div
+            className="absolute opacity-75"
+            style={{
+              ...box,
+              background:
+                'linear-gradient(180deg, rgba(22, 33, 45, 0.88) 0%, rgba(44, 59, 73, 0.72) 45%, rgba(78, 95, 110, 0.42) 82%, rgba(92, 108, 122, 0.28) 100%)',
+            }}
+          />
+          {/* Drifting storm cloud banks scoped to the glass pane width */}
+          <div className="absolute overflow-hidden" style={box}>
+            <div className="room-anim-clouds flex h-[78%] w-[240%]">
+              <div
+                className="h-full w-1/2"
+                style={{
+                  background:
+                    'radial-gradient(ellipse 68% 36% at 24% 22%, rgba(16, 24, 34, 0.88) 0%, transparent 72%), radial-gradient(ellipse 62% 30% at 74% 38%, rgba(28, 39, 52, 0.78) 0%, transparent 70%), radial-gradient(ellipse 58% 24% at 45% 58%, rgba(132, 152, 172, 0.28) 0%, transparent 70%)',
+                }}
+              />
+              <div
+                className="h-full w-1/2"
+                style={{
+                  background:
+                    'radial-gradient(ellipse 68% 36% at 24% 22%, rgba(16, 24, 34, 0.88) 0%, transparent 72%), radial-gradient(ellipse 62% 30% at 74% 38%, rgba(28, 39, 52, 0.78) 0%, transparent 70%), radial-gradient(ellipse 58% 24% at 45% 58%, rgba(132, 152, 172, 0.28) 0%, transparent 70%)',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Synchronized frequent lightning sky illumination */}
+          <div
+            className="room-anim-lightning-sky absolute mix-blend-screen"
+            style={{
+              ...box,
+              background:
+                'radial-gradient(ellipse 140% 85% at 62% 28%, rgba(246, 250, 255, 0.98) 0%, rgba(190, 218, 255, 0.82) 38%, rgba(118, 162, 224, 0.45) 75%, transparent 100%)',
+            }}
+          />
+
+          {/* Jagged forked cloud-to-ground lightning bolts */}
+          <div className="absolute overflow-hidden" style={box}>
+            {pane === 'left' ? (
+              <>
+                <svg
+                  viewBox="0 0 60 160"
+                  preserveAspectRatio="none"
+                  className="room-anim-lightning-bolt-a absolute inset-0 h-full w-full"
+                >
+                  <defs>
+                    <filter id="bolt-glow-left-a" x="-40%" y="-10%" width="180%" height="120%">
+                      <feGaussianBlur stdDeviation="2.2" result="blur" />
+                      <feMerge>
+                        <feMergeNode in="blur" />
+                        <feMergeNode in="SourceGraphic" />
+                      </feMerge>
+                    </filter>
+                  </defs>
+                  <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    {/* Wide atmospheric electric glow */}
+                    <path
+                      d="M36 0 L30 22 L39 28 L25 56 L34 62 L21 94 L27 100 L16 146 M30 22 L17 42 L20 53 M25 56 L42 75 L46 92"
+                      stroke="rgba(135, 195, 255, 0.78)"
+                      strokeWidth="4.2"
+                      filter="url(#bolt-glow-left-a)"
+                    />
+                    {/* Incandescent white-blue core */}
+                    <path
+                      d="M36 0 L30 22 L39 28 L25 56 L34 62 L21 94 L27 100 L16 146"
+                      stroke="#f6fbff"
+                      strokeWidth="1.55"
+                    />
+                    <path
+                      d="M30 22 L17 42 L20 53 M25 56 L42 75 L46 92"
+                      stroke="#dceeff"
+                      strokeWidth="0.95"
+                    />
+                  </g>
+                </svg>
+
+                <svg
+                  viewBox="0 0 60 160"
+                  preserveAspectRatio="none"
+                  className="room-anim-lightning-bolt-b absolute inset-0 h-full w-full"
+                >
+                  <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    <path
+                      d="M20 0 L26 24 L18 32 L32 60 L23 68 L36 102 L29 109 L42 150 M26 24 L41 44 M32 60 L14 82 L11 98"
+                      stroke="rgba(148, 204, 255, 0.76)"
+                      strokeWidth="3.8"
+                    />
+                    <path
+                      d="M20 0 L26 24 L18 32 L32 60 L23 68 L36 102 L29 109 L42 150"
+                      stroke="#f6fbff"
+                      strokeWidth="1.5"
+                    />
+                    <path
+                      d="M26 24 L41 44 M32 60 L14 82 L11 98"
+                      stroke="#d7ebff"
+                      strokeWidth="0.9"
+                    />
+                  </g>
+                </svg>
+              </>
+            ) : (
+              <>
+                <svg
+                  viewBox="0 0 40 160"
+                  preserveAspectRatio="none"
+                  className="room-anim-lightning-bolt-b absolute inset-0 h-full w-full"
+                >
+                  <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    <path
+                      d="M24 0 L18 26 L26 35 L14 68 L22 76 L11 114 L17 121 L9 154 M18 26 L8 48 M14 68 L28 91"
+                      stroke="rgba(140, 198, 255, 0.78)"
+                      strokeWidth="3.6"
+                    />
+                    <path
+                      d="M24 0 L18 26 L26 35 L14 68 L22 76 L11 114 L17 121 L9 154"
+                      stroke="#f5faff"
+                      strokeWidth="1.45"
+                    />
+                    <path
+                      d="M18 26 L8 48 M14 68 L28 91"
+                      stroke="#d8ecff"
+                      strokeWidth="0.85"
+                    />
+                  </g>
+                </svg>
+
+                <svg
+                  viewBox="0 0 40 160"
+                  preserveAspectRatio="none"
+                  className="room-anim-lightning-bolt-a absolute inset-0 h-full w-full"
+                >
+                  <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    <path
+                      d="M12 4 L19 30 L11 40 L23 72 L15 84 L26 122 M19 30 L30 52"
+                      stroke="rgba(145, 200, 255, 0.72)"
+                      strokeWidth="3.2"
+                    />
+                    <path
+                      d="M12 4 L19 30 L11 40 L23 72 L15 84 L26 122"
+                      stroke="#f4f9ff"
+                      strokeWidth="1.35"
+                    />
+                    <path d="M19 30 L30 52" stroke="#d8ecff" strokeWidth="0.8" />
+                  </g>
+                </svg>
+              </>
+            )}
+          </div>
+
+          {/* Diagonal wind-driven outdoor rain streaks inside 100%-height lanes so drops reach the ground */}
+          <div className="absolute overflow-hidden" style={box}>
+            {STORM_RAIN_STREAKS.map((drop, i) => (
+              <span
+                key={`${pane}-rain-${i}`}
+                className={drop.fast ? 'room-anim-rain-fast' : 'room-anim-rain-slow'}
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: drop.left,
+                  width: drop.width,
+                  animationDelay: drop.delay,
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: drop.height,
+                    background: `linear-gradient(180deg, rgba(220, 236, 252, 0) 0%, rgba(220, 236, 252, ${drop.opacity}) 62%, rgba(244, 249, 255, ${Math.min(0.96, drop.opacity + 0.18)}) 100%)`,
+                  }}
+                />
+              </span>
+            ))}
+
+            {/* Wet glass water rivulets sliding all the way down to the bottom sill */}
+            {STORM_GLASS_RIVULETS.map((riv, i) => (
+              <span
+                key={`${pane}-riv-${i}`}
+                className="room-anim-rivulet"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: riv.left,
+                  width: '1.5px',
+                  animationDelay: riv.delay,
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: riv.height,
+                    background:
+                      'linear-gradient(180deg, rgba(235, 244, 255, 0) 0%, rgba(226, 238, 250, 0.36) 72%, rgba(255, 255, 255, 0.65) 100%)',
+                    borderRadius: '999px',
+                  }}
+                />
+              </span>
+            ))}
+
+            {/* Subtle rain-impact mist & wet splash shimmer right at ground level */}
+            <div
+              className="room-anim-ground-mist absolute inset-x-0 bottom-0 h-[9%]"
+              style={{
+                background:
+                  'linear-gradient(0deg, rgba(202, 224, 246, 0.32) 0%, rgba(168, 198, 228, 0.12) 48%, transparent 100%)',
+              }}
+            />
+          </div>
+
+          {/* Subtle glass reflection sheen separating storm outside from warm room */}
+          <div
+            className="absolute"
+            style={{
+              ...box,
+              background:
+                'linear-gradient(112deg, rgba(220, 236, 255, 0.12) 0%, transparent 28%, transparent 74%, rgba(18, 26, 36, 0.24) 100%)',
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -129,7 +441,10 @@ export function ModernFireplaceRoom({
   onOpenImport,
   onOpenCompanion,
   onFocusNoteInput,
+  roomMood = 'normal',
 }: ModernFireplaceRoomProps) {
+  const isNormalMood = roomMood === 'normal';
+  const activeMood = roomMood === 'normal' ? null : roomMood;
   const [hoveredBook, setHoveredBook] = useState<{
     title: string;
     pct: number;
@@ -315,36 +630,128 @@ export function ModernFireplaceRoom({
   return (
     <section
       aria-label="Modern Fireplace Living Room"
+      data-room-mood={roomMood}
       className="relative mb-6 sm:mb-8 w-full overflow-hidden rounded-none border-b border-[#b8b1a3] bg-[#0d0d0d] dark:border-[#2c322e]"
     >
       {/* Keep strict 16:9 ratio matching IMG_6258_40a1f191.png (1344x756) so hearth & wall shelf align exactly across mobile and desktop widths */}
       <div className="relative w-full aspect-[16/9] overflow-hidden bg-[#12100e]">
-        {/* Room photograph: crisp daylight in Light Mode, deeply dimmed twilight in Dark Mode */}
+        {/* Room photograph: follows Light/Dark mode in Default, or natural weather/sky lighting when a mood is active */}
         <img
           src="/assets/aistudio/IMG_6258_40a1f191.png"
           alt="Modern living room with glowing fireplace and green velvet sofa"
-          className="absolute inset-0 h-full w-full object-cover object-center select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.36] dark:contrast-[1.16] dark:saturate-[0.82]"
+          className={`absolute inset-0 h-full w-full object-cover object-center select-none pointer-events-none transition-[filter] duration-500 ${
+            isNormalMood ? 'dark:brightness-[0.36] dark:contrast-[1.16] dark:saturate-[0.82]' : ''
+          }`}
+          style={activeMood ? { filter: ROOM_IMAGE_FILTER_BY_MOOD[activeMood] } : undefined}
         />
 
-        {/* Evening shadow & window-cooling vignette in Dark Mode */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
-          style={{
-            background:
-              'radial-gradient(ellipse 52% 48% at 49.3% 62%, rgba(255, 138, 42, 0.14) 0%, rgba(180, 74, 18, 0.06) 36%, rgba(10, 12, 15, 0.56) 72%, rgba(6, 8, 10, 0.78) 100%)',
-          }}
-        />
+        {/* Default mode: evening shadow & warm firelight spill in Dark Mode */}
+        {isNormalMood && (
+          <>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+              style={{
+                background:
+                  'radial-gradient(ellipse 52% 48% at 49.3% 62%, rgba(255, 138, 42, 0.14) 0%, rgba(180, 74, 18, 0.06) 36%, rgba(10, 12, 15, 0.56) 72%, rgba(6, 8, 10, 0.78) 100%)',
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-0 mix-blend-screen transition-opacity duration-300 dark:opacity-100"
+              style={{
+                background:
+                  'radial-gradient(ellipse 36% 24% at 49.3% 69%, rgba(255, 132, 36, 0.24) 0%, rgba(255, 92, 16, 0.09) 55%, transparent 100%)',
+              }}
+            />
+          </>
+        )}
 
-        {/* Warm amber firelight spill across the hearth & center living room in Dark Mode */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-0 mix-blend-screen transition-opacity duration-300 dark:opacity-100"
-          style={{
-            background:
-              'radial-gradient(ellipse 36% 24% at 49.3% 69%, rgba(255, 132, 36, 0.24) 0%, rgba(255, 92, 16, 0.09) 55%, transparent 100%)',
-          }}
-        />
+        {/* Outdoor window weather & sky effects clipped strictly to both perspective glass panes */}
+        {activeMood && (
+          <>
+            <WindowPaneAtmosphere
+              mood={activeMood}
+              pane="left"
+              clipPath={LEFT_WINDOW_CLIP}
+              box={{ left: '89.4%', top: '9.6%', width: '3.9%', height: '46.6%' }}
+            />
+            <WindowPaneAtmosphere
+              mood={activeMood}
+              pane="right"
+              clipPath={RIGHT_WINDOW_CLIP}
+              box={{ left: '98.2%', top: '3.6%', width: '2.1%', height: '55.2%' }}
+            />
+          </>
+        )}
+
+        {/* STORM: Natural overcast shadows, cool window light spill, jamb reflections, lightning bounce, warm hearth contrast */}
+        {activeMood === 'storm' && (
+          <>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[5] transition-opacity duration-500"
+              style={{
+                background:
+                  'radial-gradient(ellipse 68% 64% at 94% 38%, rgba(112, 148, 184, 0.16) 0%, rgba(26, 40, 56, 0.34) 48%, rgba(10, 16, 24, 0.62) 100%)',
+              }}
+            />
+            {/* Cool overcast daylight bouncing leftward across right wall, ceiling, sofa & floor */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[5] mix-blend-screen"
+              style={{
+                background:
+                  'linear-gradient(252deg, rgba(164, 196, 228, 0.24) 0%, rgba(118, 152, 188, 0.10) 24%, transparent 56%), radial-gradient(ellipse 32% 46% at 95% 42%, rgba(168, 202, 236, 0.18) 0%, transparent 72%)',
+              }}
+            />
+            {/* Specular cool bounce along the three inner window jambs/reveals */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute z-[5] mix-blend-screen"
+              style={{
+                left: '86.2%',
+                top: '11%',
+                width: '1.9%',
+                height: '44%',
+                background:
+                  'linear-gradient(90deg, transparent 0%, rgba(182, 212, 240, 0.26) 65%, rgba(208, 228, 248, 0.34) 100%)',
+                filter: 'blur(2px)',
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute z-[5] mix-blend-screen"
+              style={{
+                left: '93.1%',
+                top: '7.5%',
+                width: '3.0%',
+                height: '49%',
+                background:
+                  'linear-gradient(90deg, rgba(190, 218, 244, 0.26) 0%, rgba(152, 184, 214, 0.12) 55%, rgba(206, 228, 250, 0.30) 100%)',
+                filter: 'blur(2px)',
+              }}
+            />
+            {/* Cozy warm fireplace contrast glowing richer against cool storm shadows */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[6] mix-blend-screen"
+              style={{
+                background:
+                  'radial-gradient(ellipse 36% 26% at 49.3% 68%, rgba(255, 134, 38, 0.28) 0%, rgba(255, 92, 16, 0.11) 52%, transparent 100%)',
+              }}
+            />
+            {/* Synchronized rare lightning interior bounce over walls, ceiling, sofa, bookshelf & floor */}
+            <div
+              aria-hidden="true"
+              className="room-anim-lightning-bounce pointer-events-none absolute inset-0 z-[7] mix-blend-screen"
+              style={{
+                background:
+                  'radial-gradient(ellipse 76% 68% at 96% 36%, rgba(226, 240, 255, 0.68) 0%, rgba(164, 202, 246, 0.34) 36%, rgba(108, 152, 212, 0.12) 66%, transparent 90%), linear-gradient(248deg, rgba(212, 232, 255, 0.36) 0%, rgba(146, 188, 238, 0.12) 38%, transparent 72%)',
+              }}
+            />
+          </>
+        )}
 
         {/* ====================================================================
             WALL-MOUNTED REALISTIC PICTURE-DISC VINYL RECORD PLAYER
@@ -392,9 +799,12 @@ export function ModernFireplaceRoom({
                 : 'Play music on vinyl player'
             }
             aria-pressed={vinylActive}
-            className="group/vinyl relative isolate block h-full w-full overflow-hidden rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a3b2b]/70 transition-[filter,transform] duration-200 active:scale-[0.98] dark:brightness-[0.42] dark:contrast-[1.15] dark:saturate-[0.92]"
+            className={`group/vinyl relative isolate block h-full w-full overflow-hidden rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a3b2b]/70 transition-[filter,transform] duration-500 active:scale-[0.98] ${
+              isNormalMood ? 'dark:brightness-[0.42] dark:contrast-[1.15] dark:saturate-[0.92]' : ''
+            }`}
             style={{
               WebkitMaskImage: '-webkit-radial-gradient(white, black)',
+              filter: activeMood ? ROOM_VINYL_FILTER_BY_MOOD[activeMood] : undefined,
               boxShadow:
                 'inset 0 0 0 1.5px rgba(10, 10, 12, 0.85), inset 1.5px -1px 3px rgba(26, 16, 10, 0.45), inset -1.5px 1px 3px rgba(255, 240, 214, 0.28)',
             }}
@@ -595,10 +1005,12 @@ export function ModernFireplaceRoom({
                 />
               </svg>
 
-              {/* Rotating pressed-vinyl bow-tie sheen (subtly dimmed in dark mode so it never glows) */}
+              {/* Rotating pressed-vinyl bow-tie sheen */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-full mix-blend-screen transition-opacity duration-300 dark:opacity-20"
+                className={`pointer-events-none absolute inset-0 rounded-full mix-blend-screen transition-opacity duration-300 ${
+                  isNormalMood ? 'dark:opacity-20' : 'opacity-30'
+                }`}
                 style={{
                   background:
                     'conic-gradient(from 12deg, rgba(255,252,244,0.0) 0deg, rgba(255,252,244,0.24) 28deg, rgba(255,232,196,0.07) 58deg, rgba(255,255,255,0.0) 96deg, rgba(255,255,255,0.0) 172deg, rgba(255,250,238,0.22) 208deg, rgba(255,228,192,0.07) 240deg, rgba(255,255,255,0.0) 282deg, rgba(255,255,255,0.0) 360deg)',
@@ -615,18 +1027,34 @@ export function ModernFireplaceRoom({
               />
             </div>
 
-            {/* Subtle stationary room-light edge wrap: dimmed in dark mode so shadow stays deep */}
+            {/* Subtle stationary room-light edge wrap matched to outdoor mood */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-full mix-blend-screen transition-opacity duration-300 dark:opacity-10"
+              className={`pointer-events-none absolute inset-0 rounded-full mix-blend-screen transition-opacity duration-300 ${
+                isNormalMood ? 'dark:opacity-10' : 'opacity-40'
+              }`}
               style={{
                 background:
-                  'conic-gradient(from 28deg, rgba(255,252,248,0.0) 0deg, rgba(255,252,246,0.15) 36deg, rgba(255,238,210,0.04) 70deg, rgba(255,255,255,0.0) 136deg, rgba(255,255,255,0.0) 204deg, rgba(255,240,218,0.07) 232deg, rgba(255,255,255,0.0) 272deg, rgba(255,255,255,0.0) 360deg)',
+                  activeMood === 'storm'
+                    ? 'conic-gradient(from 28deg, transparent 0deg, rgba(182, 214, 248, 0.24) 36deg, rgba(130, 174, 218, 0.08) 76deg, transparent 142deg, transparent 210deg, rgba(255, 162, 74, 0.14) 242deg, transparent 285deg, transparent 360deg)'
+                    : 'conic-gradient(from 28deg, rgba(255,252,248,0.0) 0deg, rgba(255,252,246,0.15) 36deg, rgba(255,238,210,0.04) 70deg, rgba(255,255,255,0.0) 136deg, rgba(255,255,255,0.0) 204deg, rgba(255,240,218,0.07) 232deg, rgba(255,255,255,0.0) 272deg, rgba(255,255,255,0.0) 360deg)',
               }}
             />
+            {activeMood === 'storm' && (
+              <div
+                aria-hidden="true"
+                className="room-anim-lightning-bounce pointer-events-none absolute inset-0 rounded-full mix-blend-screen"
+                style={{
+                  background:
+                    'linear-gradient(242deg, rgba(232, 244, 255, 0.56) 0%, rgba(168, 206, 250, 0.18) 34%, transparent 66%)',
+                }}
+              />
+            )}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-full transition-opacity duration-300 dark:opacity-0"
+              className={`pointer-events-none absolute inset-0 rounded-full transition-opacity duration-300 ${
+                isNormalMood ? 'dark:opacity-0' : 'opacity-45'
+              }`}
               style={{
                 background:
                   'linear-gradient(232deg, rgba(255,250,238,0.14) 0%, transparent 32%, transparent 66%, rgba(24, 16, 10, 0.24) 100%)',
@@ -637,7 +1065,10 @@ export function ModernFireplaceRoom({
           {/* Minimalist Intelligent Wall Tonearm (rests at 28deg when playing, parks cleanly at -6deg when paused) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -right-[11%] -top-[4%] h-[21%] w-[21%] z-20 transition-[filter] duration-300 dark:brightness-[0.42]"
+            className={`pointer-events-none absolute -right-[11%] -top-[4%] h-[21%] w-[21%] z-20 transition-[filter] duration-500 ${
+              isNormalMood ? 'dark:brightness-[0.42]' : ''
+            }`}
+            style={activeMood ? { filter: ROOM_VINYL_FILTER_BY_MOOD[activeMood] } : undefined}
           >
             {/* Soft cast shadow of the pivot mount down-left */}
             <div
@@ -731,10 +1162,15 @@ export function ModernFireplaceRoom({
 
           {/* Matte white-oak cabinet body — no shiny highlights or harsh borders */}
           <div
-            className="relative flex h-full w-full flex-col overflow-hidden rounded-[1px] brightness-[0.95] contrast-[0.96] saturate-[0.88] transition-[filter] duration-300 dark:brightness-[0.27] dark:contrast-[1.14] dark:saturate-[0.78]"
+            className={`relative flex h-full w-full flex-col overflow-hidden rounded-[1px] transition-[filter] duration-500 ${
+              isNormalMood
+                ? 'brightness-[0.95] contrast-[0.96] saturate-[0.88] dark:brightness-[0.27] dark:contrast-[1.14] dark:saturate-[0.78]'
+                : ''
+            }`}
             style={{
               backgroundColor: '#9c7850',
               border: '1px solid rgba(72, 50, 28, 0.22)',
+              filter: activeMood ? ROOM_SHELF_FILTER_BY_MOOD[activeMood] : undefined,
             }}
           >
             {/* Matte Top Oak Rail (click to jump straight to the full Bookshelf below) */}
@@ -982,16 +1418,42 @@ export function ModernFireplaceRoom({
             />
           </div>
 
-          {/* Gentle evening warm amber firelight bounce cast on the shelf's left chimney-facing edge */}
+          {/* Gentle warm amber firelight bounce cast on the shelf's left chimney-facing edge */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -inset-y-1 -left-2 right-[40%] opacity-0 mix-blend-screen transition-opacity duration-300 dark:opacity-100"
+            className={`pointer-events-none absolute -inset-y-1 -left-2 right-[40%] mix-blend-screen transition-opacity duration-300 ${
+              isNormalMood ? 'opacity-0 dark:opacity-100' : 'opacity-100'
+            }`}
             style={{
               background:
-                'radial-gradient(ellipse 68% 72% at 6% 80%, rgba(255, 136, 42, 0.20) 0%, rgba(220, 92, 24, 0.06) 44%, transparent 76%)',
+                'radial-gradient(ellipse 68% 72% at 6% 80%, rgba(255, 136, 42, 0.28) 0%, rgba(220, 92, 24, 0.10) 46%, transparent 78%)',
               animation: 'fireHearthFlickerGlow 2.4s infinite alternate ease-in-out',
             }}
           />
+
+          {/* Natural outdoor light reflection catching the right window-facing edge of the oak bookshelf */}
+          {activeMood && (
+            <>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-[55%] -right-[2px] mix-blend-screen transition-opacity duration-500"
+                style={{
+                  background:
+                    'linear-gradient(270deg, rgba(168, 204, 240, 0.24) 0%, rgba(122, 160, 198, 0.08) 46%, transparent 100%)',
+                }}
+              />
+              {activeMood === 'storm' && (
+                <div
+                  aria-hidden="true"
+                  className="room-anim-lightning-bounce pointer-events-none absolute inset-0 mix-blend-screen"
+                  style={{
+                    background:
+                      'linear-gradient(270deg, rgba(226, 242, 255, 0.42) 0%, rgba(154, 196, 244, 0.12) 48%, transparent 86%)',
+                  }}
+                />
+              )}
+            </>
+          )}
 
           {/* Crisp non-clipped floating title label */}
           {hoveredBook && (
@@ -1011,7 +1473,9 @@ export function ModernFireplaceRoom({
 
         {/* THE FIREPLACE EFFECT: Positioned right over the fireplace hearth in the image */}
         <div
-          className="absolute pointer-events-none mix-blend-screen opacity-85 dark:opacity-100 overflow-hidden"
+          className={`absolute z-[12] pointer-events-none mix-blend-screen overflow-hidden ${
+            isNormalMood ? 'opacity-85 dark:opacity-100' : 'opacity-100'
+          }`}
           style={{
             left: '49.3%',
             top: '57.5%',
@@ -1090,7 +1554,7 @@ export function ModernFireplaceRoom({
           />
         </div>
 
-        {/* Foreground emerald velvet chair armrest overlay */}
+        {/* Foreground emerald velvet chair armrest overlay (synchronized with active room mood & lightning bounce) */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-[25] select-none"
@@ -1102,15 +1566,38 @@ export function ModernFireplaceRoom({
           <img
             src="/assets/aistudio/IMG_6258_40a1f191.png"
             alt=""
-            className="absolute inset-0 h-full w-full object-cover object-center select-none pointer-events-none transition-[filter] duration-300 dark:brightness-[0.36] dark:contrast-[1.16] dark:saturate-[0.82]"
+            className={`absolute inset-0 h-full w-full object-cover object-center select-none pointer-events-none transition-[filter] duration-500 ${
+              isNormalMood ? 'dark:brightness-[0.36] dark:contrast-[1.16] dark:saturate-[0.82]' : ''
+            }`}
+            style={activeMood ? { filter: ROOM_IMAGE_FILTER_BY_MOOD[activeMood] } : undefined}
           />
-          <div
-            className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
-            style={{
-              background:
-                'radial-gradient(ellipse 52% 48% at 49.3% 62%, rgba(255, 138, 42, 0.14) 0%, rgba(180, 74, 18, 0.06) 36%, rgba(10, 12, 15, 0.56) 72%, rgba(6, 8, 10, 0.78) 100%)',
-            }}
-          />
+          {isNormalMood && (
+            <div
+              className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+              style={{
+                background:
+                  'radial-gradient(ellipse 52% 48% at 49.3% 62%, rgba(255, 138, 42, 0.14) 0%, rgba(180, 74, 18, 0.06) 36%, rgba(10, 12, 15, 0.56) 72%, rgba(6, 8, 10, 0.78) 100%)',
+              }}
+            />
+          )}
+          {activeMood === 'storm' && (
+            <>
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    'radial-gradient(ellipse 68% 64% at 94% 38%, rgba(112, 148, 184, 0.18) 0%, rgba(20, 32, 46, 0.42) 60%, rgba(10, 16, 24, 0.62) 100%)',
+                }}
+              />
+              <div
+                className="room-anim-lightning-bounce pointer-events-none absolute inset-0 mix-blend-screen"
+                style={{
+                  background:
+                    'linear-gradient(246deg, rgba(226, 242, 255, 0.62) 0%, rgba(152, 196, 244, 0.24) 40%, transparent 78%)',
+                }}
+              />
+            </>
+          )}
         </div>
       </div>
     </section>
