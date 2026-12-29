@@ -3,6 +3,7 @@ import { buildCoverProxyUrl } from './coverArt';
 import {
   buildEpicArtworkSvgDataUrl,
   extractBookmarkPalette,
+  type BookmarkPalette,
 } from './bookmarkPalette';
 import {
   countWords,
@@ -16,6 +17,8 @@ export type QuoteCardThemeId = 'adaptive' | 'paper' | 'forest' | 'burgundy' | 'm
 export interface QuoteCardTheme {
   id: QuoteCardThemeId;
   label: string;
+  shortLabel: string;
+  tagline: string;
   bgTop: string;
   bgBottom: string;
   cardBg: string;
@@ -24,74 +27,208 @@ export interface QuoteCardTheme {
   ink: string;
   muted: string;
   accent: string;
+  highlight: string;
   quoteMark: string;
+  swatchGradient: string;
+}
+
+export const ARCHIVAL_PALETTE: BookmarkPalette = {
+  source: 'epic',
+  epicId: 'amber-horizon',
+  coverSrc: null,
+  deep: '#140a04',
+  primary: '#d97706',
+  secondary: '#b45309',
+  accent: '#f59e0b',
+  highlight: '#fef08a',
+  ink: '#fffdfa',
+  muted: 'rgba(255, 253, 250, 0.82)',
+  rule: 'rgba(245, 158, 11, 0.28)',
+  buttonBg: 'rgba(245, 158, 11, 0.16)',
+  buttonBorder: 'rgba(245, 158, 11, 0.35)',
+  buttonHoverBg: 'rgba(245, 158, 11, 0.26)',
+  primaryBtnBg: '#fef08a',
+  primaryBtnInk: '#140a04',
+  scrimTop: 'rgba(20, 10, 4, 0.46)',
+  scrimMid: 'rgba(20, 10, 4, 0.32)',
+  scrimBottom: 'rgba(20, 10, 4, 0.68)',
+};
+
+export const FOREST_PALETTE: BookmarkPalette = {
+  source: 'epic',
+  epicId: 'emerald-conservatory',
+  coverSrc: null,
+  deep: '#02160d',
+  primary: '#059669',
+  secondary: '#15803d',
+  accent: '#84cc16',
+  highlight: '#bef264',
+  ink: '#f7fdf9',
+  muted: 'rgba(247, 253, 249, 0.82)',
+  rule: 'rgba(132, 204, 22, 0.28)',
+  buttonBg: 'rgba(132, 204, 22, 0.16)',
+  buttonBorder: 'rgba(132, 204, 22, 0.35)',
+  buttonHoverBg: 'rgba(132, 204, 22, 0.26)',
+  primaryBtnBg: '#bef264',
+  primaryBtnInk: '#02160d',
+  scrimTop: 'rgba(2, 22, 13, 0.46)',
+  scrimMid: 'rgba(2, 22, 13, 0.32)',
+  scrimBottom: 'rgba(2, 22, 13, 0.68)',
+};
+
+export const BURGUNDY_PALETTE: BookmarkPalette = {
+  source: 'epic',
+  epicId: 'oxblood-monograph',
+  coverSrc: null,
+  deep: '#17020a',
+  primary: '#e11d48',
+  secondary: '#9333ea',
+  accent: '#f43f5e',
+  highlight: '#fbcfe8',
+  ink: '#fffafd',
+  muted: 'rgba(255, 250, 253, 0.82)',
+  rule: 'rgba(244, 63, 94, 0.28)',
+  buttonBg: 'rgba(244, 63, 94, 0.16)',
+  buttonBorder: 'rgba(244, 63, 94, 0.35)',
+  buttonHoverBg: 'rgba(244, 63, 94, 0.26)',
+  primaryBtnBg: '#fbcfe8',
+  primaryBtnInk: '#17020a',
+  scrimTop: 'rgba(23, 2, 10, 0.46)',
+  scrimMid: 'rgba(23, 2, 10, 0.32)',
+  scrimBottom: 'rgba(23, 2, 10, 0.68)',
+};
+
+export const MIDNIGHT_PALETTE: BookmarkPalette = {
+  source: 'epic',
+  epicId: 'cobalt-brutalist',
+  coverSrc: null,
+  deep: '#030717',
+  primary: '#4338ca',
+  secondary: '#7c3aed',
+  accent: '#06b6d4',
+  highlight: '#a5f3fc',
+  ink: '#f8fafc',
+  muted: 'rgba(248, 250, 252, 0.82)',
+  rule: 'rgba(6, 182, 212, 0.28)',
+  buttonBg: 'rgba(6, 182, 212, 0.16)',
+  buttonBorder: 'rgba(6, 182, 212, 0.35)',
+  buttonHoverBg: 'rgba(6, 182, 212, 0.26)',
+  primaryBtnBg: '#a5f3fc',
+  primaryBtnInk: '#030717',
+  scrimTop: 'rgba(3, 7, 23, 0.46)',
+  scrimMid: 'rgba(3, 7, 23, 0.32)',
+  scrimBottom: 'rgba(3, 7, 23, 0.68)',
+};
+
+export function resolveThemeExplosivePalette(
+  themeId: QuoteCardThemeId,
+  dynamicPalette: BookmarkPalette
+): BookmarkPalette {
+  switch (themeId) {
+    case 'paper':
+      return ARCHIVAL_PALETTE;
+    case 'forest':
+      return FOREST_PALETTE;
+    case 'burgundy':
+      return BURGUNDY_PALETTE;
+    case 'midnight':
+      return MIDNIGHT_PALETTE;
+    case 'adaptive':
+    default:
+      return dynamicPalette;
+  }
 }
 
 export const QUOTE_CARD_THEMES: QuoteCardTheme[] = [
   {
     id: 'adaptive',
-    label: 'Match Cover',
+    label: 'Match Dynamic',
+    shortLabel: 'Match',
+    tagline: 'Cover Chromatics · Dynamic Aura',
     bgTop: '#161b26',
     bgBottom: '#0f131b',
     cardBg: '#283f78',
-    cardGlow: 'rgba(229, 169, 60, 0.25)',
-    border: 'rgba(255, 255, 255, 0.22)',
-    ink: '#f9f6f0',
-    muted: 'rgba(249, 246, 240, 0.78)',
+    cardGlow: 'rgba(229, 169, 60, 0.35)',
+    border: 'rgba(255, 255, 255, 0.26)',
+    ink: '#fffdfa',
+    muted: 'rgba(255, 253, 250, 0.82)',
     accent: '#e5a93c',
-    quoteMark: 'rgba(229, 169, 60, 0.55)',
+    highlight: '#fef3c7',
+    quoteMark: '#e5a93c',
+    swatchGradient:
+      'radial-gradient(circle at 30% 25%, #fef3c7 0%, #e5a93c 38%, #283f78 72%, #101426 100%)',
   },
   {
     id: 'paper',
-    label: 'Archival Paper',
-    bgTop: '#ece6da',
-    bgBottom: '#dfd7c8',
-    cardBg: '#fbf9f4',
-    cardGlow: 'rgba(255, 255, 255, 0.7)',
-    border: '#d5cdc0',
-    ink: '#1f2421',
-    muted: '#5e655f',
-    accent: '#254636',
-    quoteMark: 'rgba(37, 70, 54, 0.16)',
+    label: 'Archival Molten',
+    shortLabel: 'Archival',
+    tagline: 'Solar Amber · Molten Gold',
+    bgTop: '#241208',
+    bgBottom: '#140a04',
+    cardBg: '#140a04',
+    cardGlow: 'rgba(245, 158, 11, 0.45)',
+    border: 'rgba(245, 158, 11, 0.35)',
+    ink: '#fffdfa',
+    muted: 'rgba(255, 253, 250, 0.82)',
+    accent: '#f59e0b',
+    highlight: '#fef08a',
+    quoteMark: '#f59e0b',
+    swatchGradient:
+      'radial-gradient(circle at 30% 25%, #fef08a 0%, #f59e0b 38%, #b45309 72%, #140a04 100%)',
   },
   {
     id: 'forest',
-    label: 'Forest Linen',
-    bgTop: '#162c22',
-    bgBottom: '#0f1f18',
-    cardBg: '#213f31',
-    cardGlow: 'rgba(184, 207, 192, 0.08)',
-    border: '#375d4b',
-    ink: '#f6f4ef',
-    muted: '#c5d8cc',
-    accent: '#d8e7dd',
-    quoteMark: 'rgba(216, 231, 221, 0.18)',
+    label: 'Forest Neon',
+    shortLabel: 'Forest',
+    tagline: 'Neon Aurora · Electric Emerald',
+    bgTop: '#082517',
+    bgBottom: '#02160d',
+    cardBg: '#02160d',
+    cardGlow: 'rgba(132, 204, 22, 0.45)',
+    border: 'rgba(132, 204, 22, 0.35)',
+    ink: '#f7fdf9',
+    muted: 'rgba(247, 253, 249, 0.82)',
+    accent: '#84cc16',
+    highlight: '#bef264',
+    quoteMark: '#84cc16',
+    swatchGradient:
+      'radial-gradient(circle at 30% 25%, #bef264 0%, #84cc16 35%, #059669 70%, #02160d 100%)',
   },
   {
     id: 'burgundy',
-    label: 'Burgundy Study',
-    bgTop: '#361b21',
-    bgBottom: '#241014',
-    cardBg: '#4c2830',
-    cardGlow: 'rgba(243, 214, 220, 0.08)',
-    border: '#6d3f49',
-    ink: '#faf5f6',
-    muted: '#e2c7cc',
-    accent: '#f0d5da',
-    quoteMark: 'rgba(240, 213, 218, 0.18)',
+    label: 'Burgundy Magma',
+    shortLabel: 'Burgundy',
+    tagline: 'Volcanic Ruby · Violet Nebula',
+    bgTop: '#2b0514',
+    bgBottom: '#17020a',
+    cardBg: '#17020a',
+    cardGlow: 'rgba(244, 63, 94, 0.45)',
+    border: 'rgba(244, 63, 94, 0.35)',
+    ink: '#fffafd',
+    muted: 'rgba(255, 250, 253, 0.82)',
+    accent: '#f43f5e',
+    highlight: '#fbcfe8',
+    quoteMark: '#f43f5e',
+    swatchGradient:
+      'radial-gradient(circle at 30% 25%, #fbcfe8 0%, #f43f5e 35%, #9333ea 70%, #17020a 100%)',
   },
   {
     id: 'midnight',
-    label: 'Midnight Ink',
-    bgTop: '#0d100e',
-    bgBottom: '#080a09',
-    cardBg: '#161a17',
-    cardGlow: 'rgba(184, 207, 192, 0.06)',
-    border: '#2d3430',
-    ink: '#eae7e0',
-    muted: '#9ca59e',
-    accent: '#b8cfc0',
-    quoteMark: 'rgba(184, 207, 192, 0.16)',
+    label: 'Midnight Supernova',
+    shortLabel: 'Midnight',
+    tagline: 'Cosmic Void · Cyan Aurora',
+    bgTop: '#09102b',
+    bgBottom: '#030717',
+    cardBg: '#030717',
+    cardGlow: 'rgba(6, 182, 212, 0.45)',
+    border: 'rgba(6, 182, 212, 0.35)',
+    ink: '#f8fafc',
+    muted: 'rgba(248, 250, 252, 0.82)',
+    accent: '#06b6d4',
+    highlight: '#a5f3fc',
+    quoteMark: '#06b6d4',
+    swatchGradient:
+      'radial-gradient(circle at 30% 25%, #a5f3fc 0%, #06b6d4 35%, #4338ca 70%, #030717 100%)',
   },
 ];
 
@@ -382,6 +519,28 @@ function renderFlutedBookGradient(
     0.82
   );
 
+  // 4th intense explosive chromatic bloom (creates high-voltage contrast like the reference photo)
+  const burstCx = plateW * (0.82 - normA * 0.14);
+  const burstCy = plateH * (0.28 + normB * 0.12);
+  const burstGrad = bctx.createRadialGradient(
+    burstCx,
+    burstCy,
+    14,
+    burstCx,
+    burstCy,
+    plateW * 0.58
+  );
+  burstGrad.addColorStop(0, palette.highlight);
+  burstGrad.addColorStop(0.28, palette.accent);
+  burstGrad.addColorStop(0.65, `${palette.primary}aa`);
+  burstGrad.addColorStop(1, 'transparent');
+  drawBlurredWave(
+    () => bctx.fillRect(0, 0, plateW, plateH),
+    burstGrad,
+    76,
+    0.85
+  );
+
   // Subtle epic vector weave melted softly into the blurred colors
   if (epicBackdropImg) {
     bctx.save();
@@ -527,7 +686,8 @@ export async function renderQuoteCardToCanvas(
     QUOTE_CARD_THEMES.find((t) => t.id === themeId) ?? QUOTE_CARD_THEMES[0];
   const meta = resolveBookmarkMetadata(bm, book);
   const realCoverImg = await resolveRealCoverImage(book);
-  const palette = await extractBookmarkPalette(book, bm);
+  const dynamicPalette = await extractBookmarkPalette(book, bm);
+  const palette = resolveThemeExplosivePalette(themeId, dynamicPalette);
 
   const epicJacketUrl = !realCoverImg
     ? buildEpicArtworkSvgDataUrl(
@@ -547,23 +707,22 @@ export async function renderQuoteCardToCanvas(
     ? await loadImageWithCors(epicBackdropUrl)
     : null;
 
-  const theme: QuoteCardTheme = isAdaptive
-    ? {
-        ...baseTheme,
-        bgTop: palette.deep,
-        bgBottom: palette.deep,
-        cardBg: palette.deep,
-        cardGlow: palette.primary,
-        border: 'rgba(249, 246, 240, 0.26)',
-        ink: '#f9f6f0',
-        muted: 'rgba(249, 246, 240, 0.84)',
-        accent: palette.accent,
-        quoteMark: palette.accent,
-      }
-    : baseTheme;
+  const theme: QuoteCardTheme = {
+    ...baseTheme,
+    bgTop: palette.deep,
+    bgBottom: palette.deep,
+    cardBg: palette.deep,
+    cardGlow: palette.primary,
+    border: palette.rule || 'rgba(255, 255, 255, 0.24)',
+    ink: palette.ink,
+    muted: palette.muted,
+    accent: palette.accent,
+    highlight: palette.highlight,
+    quoteMark: palette.accent,
+  };
 
   const width = 1080;
-  const outerPad = isAdaptive ? 36 : 48;
+  const outerPad = 36;
   const plateX = outerPad;
   const plateY = outerPad;
   const plateW = width - outerPad * 2;
@@ -579,8 +738,9 @@ export async function renderQuoteCardToCanvas(
   const displayQuote =
     rawExcerpt.length > 560 ? `${rawExcerpt.slice(0, 557).trimEnd()}…` : rawExcerpt;
 
-  const fontSize = isAdaptive
-    ? displayQuote.length > 360
+  // Bold monumental magazine editorial typography across all explosive themes
+  const fontSize =
+    displayQuote.length > 360
       ? 38
       : displayQuote.length > 220
       ? 48
@@ -588,19 +748,9 @@ export async function renderQuoteCardToCanvas(
       ? 60
       : displayQuote.length > 60
       ? 72
-      : 84
-    : displayQuote.length > 380
-    ? 34
-    : displayQuote.length > 220
-    ? 40
-    : displayQuote.length > 100
-    ? 48
-    : 56;
-  const lineHeight = Math.round(fontSize * (isAdaptive ? 1.09 : 1.38));
-
-  const quoteFont = isAdaptive
-    ? `800 ${fontSize}px "Plus Jakarta Sans", "DM Sans", sans-serif`
-    : `italic 500 ${fontSize}px "Source Serif 4", Georgia, serif`;
+      : 84;
+  const lineHeight = Math.round(fontSize * 1.09);
+  const quoteFont = `800 ${fontSize}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
 
   let quoteLines: string[] = [displayQuote];
   let noteLines: string[] = [];
@@ -642,33 +792,31 @@ export async function renderQuoteCardToCanvas(
 
   // Outer canvas backdrop
   const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-  bgGrad.addColorStop(0, theme.bgTop);
-  bgGrad.addColorStop(1, theme.bgBottom);
+  bgGrad.addColorStop(0, palette.deep);
+  bgGrad.addColorStop(1, palette.deep);
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  if (isAdaptive) {
-    const outerOrb = ctx.createRadialGradient(
-      width * 0.25,
-      height * 0.2,
-      40,
-      width * 0.25,
-      height * 0.2,
-      width * 0.85
-    );
-    outerOrb.addColorStop(0, `${palette.primary}99`);
-    outerOrb.addColorStop(1, 'transparent');
-    ctx.fillStyle = outerOrb;
-    ctx.fillRect(0, 0, width, height);
-  }
+  const outerOrb = ctx.createRadialGradient(
+    width * 0.25,
+    height * 0.2,
+    40,
+    width * 0.25,
+    height * 0.2,
+    width * 0.85
+  );
+  outerOrb.addColorStop(0, `${palette.primary}88`);
+  outerOrb.addColorStop(1, 'transparent');
+  ctx.fillStyle = outerOrb;
+  ctx.fillRect(0, 0, width, height);
 
   // Elevated poster plate clip
   ctx.save();
-  ctx.shadowColor = 'rgba(8, 10, 14, 0.34)';
+  ctx.shadowColor = 'rgba(8, 10, 14, 0.44)';
   ctx.shadowBlur = 40;
   ctx.shadowOffsetY = 16;
   traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 30);
-  ctx.fillStyle = theme.cardBg;
+  ctx.fillStyle = palette.deep;
   ctx.fill();
   ctx.restore();
 
@@ -676,27 +824,26 @@ export async function renderQuoteCardToCanvas(
   traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 30);
   ctx.clip();
 
-  if (isAdaptive) {
-    renderFlutedBookGradient(
-      ctx,
-      plateX,
-      plateY,
-      plateW,
-      plateH,
-      bm.bookId || meta.title,
-      palette,
-      realCoverImg,
-      epicBackdropImg
-    );
+  // All themes get the explosive fluted gradient!
+  renderFlutedBookGradient(
+    ctx,
+    plateX,
+    plateY,
+    plateW,
+    plateH,
+    `${bm.bookId || meta.title}-${themeId}`,
+    palette,
+    isAdaptive ? realCoverImg : null,
+    isAdaptive ? epicBackdropImg : null
+  );
 
-    // Subtle editorial contrast scrim keeping light Playfair Display lettering crisp over radiant colors
-    const scrim = ctx.createLinearGradient(plateX, plateY, plateX + plateW, plateY + plateH);
-    scrim.addColorStop(0, 'rgba(9, 12, 11, 0.44)');
-    scrim.addColorStop(0.48, 'rgba(9, 12, 11, 0.32)');
-    scrim.addColorStop(1, 'rgba(9, 12, 11, 0.56)');
-    ctx.fillStyle = scrim;
-    ctx.fillRect(plateX, plateY, plateW, plateH);
-  }
+  // Subtle editorial contrast scrim keeping lettering crisp over radiant colors
+  const scrim = ctx.createLinearGradient(plateX, plateY, plateX + plateW, plateY + plateH);
+  scrim.addColorStop(0, palette.scrimTop || 'rgba(9, 12, 11, 0.44)');
+  scrim.addColorStop(0.48, palette.scrimMid || 'rgba(9, 12, 11, 0.32)');
+  scrim.addColorStop(1, palette.scrimBottom || 'rgba(9, 12, 11, 0.56)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(plateX, plateY, plateW, plateH);
   ctx.restore();
 
   traceRoundedRect(ctx, plateX + 0.75, plateY + 0.75, plateW - 1.5, plateH - 1.5, 30);
@@ -706,28 +853,26 @@ export async function renderQuoteCardToCanvas(
 
   // Quiet top metadata line (small scale, unboxed)
   ctx.textBaseline = 'top';
-  ctx.fillStyle = isAdaptive ? palette.highlight : theme.accent;
-  ctx.font = '500 19px "DM Sans", system-ui, sans-serif';
+  ctx.fillStyle = palette.highlight;
+  ctx.font = '600 19px "DM Sans", system-ui, sans-serif';
   const topLeftLabel = `${meta.kicker}  ·  ${meta.timeLabel}${
     excerptWords > 0 ? `  ·  ${excerptWords} words` : ''
   }`;
   ctx.fillText(topLeftLabel, contentX, plateY + 48);
 
-  ctx.fillStyle = theme.muted;
+  ctx.fillStyle = palette.muted;
   ctx.font = '600 18px "Fraunces", Georgia, serif';
   ctx.textAlign = 'right';
   ctx.fillText('Folio', contentX + contentW, plateY + 48);
   ctx.textAlign = 'left';
 
   // Opening quote mark
-  ctx.fillStyle = theme.quoteMark;
-  ctx.font = isAdaptive
-    ? '800 84px "Plus Jakarta Sans", "DM Sans", sans-serif'
-    : '700 96px "Fraunces", Georgia, serif';
+  ctx.fillStyle = palette.accent;
+  ctx.font = '800 84px "Plus Jakarta Sans", "DM Sans", sans-serif';
   ctx.fillText('“', contentX - 4, plateY + headerZoneH - 22);
 
   // Monumental bold quote
-  ctx.fillStyle = theme.ink;
+  ctx.fillStyle = palette.ink;
   ctx.font = quoteFont;
   let cursorY = plateY + headerZoneH + quoteMarkSpace;
   for (const line of quoteLines) {
@@ -738,17 +883,15 @@ export async function renderQuoteCardToCanvas(
   // Quiet Margin Note
   if (noteLines.length > 0) {
     cursorY += 26;
-    ctx.fillStyle = theme.border;
+    ctx.fillStyle = palette.rule || 'rgba(255, 255, 255, 0.22)';
     ctx.fillRect(contentX, cursorY, contentW, 1);
     cursorY += 20;
-    ctx.fillStyle = isAdaptive ? palette.highlight : theme.muted;
+    ctx.fillStyle = palette.highlight;
     ctx.font = '600 15px "DM Sans", system-ui, sans-serif';
     ctx.fillText('Margin note', contentX, cursorY);
     cursorY += 24;
-    ctx.fillStyle = theme.muted;
-    ctx.font = isAdaptive
-      ? '800 24px "Plus Jakarta Sans", "DM Sans", sans-serif'
-      : '400 22px "DM Sans", system-ui, sans-serif';
+    ctx.fillStyle = palette.muted;
+    ctx.font = '800 24px "Plus Jakarta Sans", "DM Sans", sans-serif';
     for (const nl of noteLines) {
       if (nl) ctx.fillText(nl, contentX, cursorY);
       cursorY += 32;
@@ -757,7 +900,7 @@ export async function renderQuoteCardToCanvas(
 
   // Attribution Footer
   const footerTop = plateY + plateH - footerZoneH;
-  ctx.fillStyle = theme.border;
+  ctx.fillStyle = palette.rule || 'rgba(255, 255, 255, 0.2)';
   ctx.fillRect(contentX, footerTop, contentW, 1);
 
   const thumbW = 68;
@@ -781,7 +924,7 @@ export async function renderQuoteCardToCanvas(
       drawH
     );
   } else {
-    ctx.fillStyle = theme.accent;
+    ctx.fillStyle = palette.accent;
     ctx.fillRect(thumbX, thumbY, thumbW, thumbH);
   }
   ctx.restore();
@@ -794,21 +937,21 @@ export async function renderQuoteCardToCanvas(
   const textStartX = thumbX + thumbW + 24;
   const textMaxW = contentX + contentW - textStartX;
 
-  ctx.fillStyle = theme.ink;
+  ctx.fillStyle = palette.ink;
   ctx.font = '600 26px "Fraunces", Georgia, serif';
   const titleLines = wrapTextLines(ctx, meta.title, textMaxW).slice(0, 1);
   if (titleLines[0]) {
     ctx.fillText(titleLines[0], textStartX, thumbY + 12);
   }
 
-  ctx.fillStyle = theme.muted;
+  ctx.fillStyle = palette.muted;
   ctx.font = '500 20px "DM Sans", system-ui, sans-serif';
   const authorLines = wrapTextLines(ctx, meta.author, textMaxW).slice(0, 1);
   if (authorLines[0]) {
     ctx.fillText(authorLines[0], textStartX, thumbY + 46);
   }
 
-  ctx.fillStyle = isAdaptive ? 'rgba(249, 246, 240, 0.58)' : theme.muted;
+  ctx.fillStyle = 'rgba(255, 253, 250, 0.62)';
   ctx.font = '400 17px "DM Sans", system-ui, sans-serif';
   const savedDate = new Date(bm.createdAt).toLocaleDateString(undefined, {
     month: 'short',

@@ -4,6 +4,7 @@ import {
   Check,
   Download,
   GripVertical,
+  HardDrive,
   Headphones,
   Heart,
   History,
@@ -65,7 +66,7 @@ function formatClock(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-type MusicNavTab = 'home' | 'browse' | 'artists' | 'library' | 'queue';
+type MusicNavTab = 'home' | 'browse' | 'artists' | 'favorites' | 'offline' | 'library' | 'queue';
 type LibrarySubTab = 'favorites' | 'offline' | 'saved';
 type ArtistSort = 'songs' | 'liked' | 'name';
 
@@ -127,6 +128,12 @@ export function MusicNowPlayingPage({
   const [selectedArtistKey, setSelectedArtistKey] = useState<string | null>(
     initialArtistKey ?? null
   );
+  const [favoritesQuery, setFavoritesQuery] = useState('');
+  const [favoritesGenreFilter, setFavoritesGenreFilter] = useState<MusicGenre | 'All'>('All');
+  const [offlineQuery, setOfflineQuery] = useState('');
+  const [offlineGenreFilter, setOfflineGenreFilter] = useState<MusicGenre | 'All'>('All');
+  const [confirmClearOffline, setConfirmClearOffline] = useState(false);
+  const [batchDownloading, setBatchDownloading] = useState(false);
 
   const [showPreviewPage, setShowPreviewPage] = useState(false);
   const [previewInitialTrack, setPreviewInitialTrack] = useState<MusicTrack | null>(null);
@@ -403,6 +410,75 @@ export function MusicNowPlayingPage({
     return out;
   }, [state.downloadedIds, trackById]);
 
+  const offlineGenresPresent = useMemo<MusicGenre[]>(() => {
+    const set = new Set<MusicGenre>();
+    for (const t of offlineTracks) set.add(t.genre);
+    return allMusicGenres.filter((g) => set.has(g));
+  }, [offlineTracks, allMusicGenres]);
+
+  const filteredOfflineTracks = useMemo(() => {
+    const base =
+      offlineGenreFilter === 'All'
+        ? offlineTracks
+        : offlineTracks.filter((t) => t.genre === offlineGenreFilter);
+    const q = offlineQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.genre.toLowerCase().includes(q)
+    );
+  }, [offlineTracks, offlineGenreFilter, offlineQuery]);
+
+  const activeDownloadingTracks = useMemo(() => {
+    return Object.entries(state.downloadingMap)
+      .map(([id, pct]) => {
+        const track = trackById.get(id);
+        return track ? { track, pct } : null;
+      })
+      .filter((item): item is { track: MusicTrack; pct: number } => item !== null);
+  }, [state.downloadingMap, trackById]);
+
+  const recentTracks = useMemo(
+    () => musicEngine.getRecentTracks(10),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state.currentTrack?.id, state.isPlaying]
+  );
+
+  const downloadableFavorites = useMemo(() => {
+    const out: MusicTrack[] = [];
+    for (const id of state.favoriteIds) {
+      if (downloadedIdSet.has(id)) continue;
+      const t = trackById.get(id);
+      if (t && !t.youtubeId) out.push(t);
+    }
+    return out;
+  }, [state.favoriteIds, downloadedIdSet, trackById]);
+
+  const quickDownloadSuggestions = useMemo(() => {
+    const out: MusicTrack[] = [];
+    const seen = new Set<string>();
+    const pushIfReady = (t: MusicTrack | undefined) => {
+      if (!t || t.youtubeId || downloadedIdSet.has(t.id) || seen.has(t.id)) return;
+      seen.add(t.id);
+      out.push(t);
+    };
+    for (const t of downloadableFavorites) {
+      pushIfReady(t);
+      if (out.length >= 8) return out;
+    }
+    for (const t of recentTracks) {
+      pushIfReady(t);
+      if (out.length >= 8) return out;
+    }
+    for (const t of MUSIC_CATALOG) {
+      pushIfReady(t);
+      if (out.length >= 8) return out;
+    }
+    return out;
+  }, [downloadableFavorites, recentTracks, downloadedIdSet]);
+
   const favoriteTracks = useMemo(() => {
     const out: MusicTrack[] = [];
     for (const id of state.favoriteIds) {
@@ -414,6 +490,40 @@ export function MusicNowPlayingPage({
     return out;
   }, [state.favoriteIds, trackById, state.offlineOnly, downloadedIdSet]);
 
+  const filteredFavorites = useMemo(() => {
+    let list = favoriteTracks;
+    if (favoritesGenreFilter !== 'All') {
+      list = list.filter((t) => t.genre === favoritesGenreFilter);
+    }
+    const q = favoritesQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (t) =>
+          t.title.toLowerCase().includes(q) ||
+          t.artist.toLowerCase().includes(q) ||
+          t.genre.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [favoriteTracks, favoritesGenreFilter, favoritesQuery]);
+
+  const totalFavoritesSeconds = useMemo(
+    () => favoriteTracks.reduce((sum, t) => sum + (t.duration || 0), 0),
+    [favoriteTracks]
+  );
+  const totalFavoritesMinutes = Math.round(totalFavoritesSeconds / 60);
+
+  const favoriteGenres = useMemo(() => {
+    const genres = new Set<MusicGenre>();
+    favoriteTracks.forEach((t) => genres.add(t.genre));
+    return Array.from(genres);
+  }, [favoriteTracks]);
+
+  const undownloadedFavorites = useMemo(
+    () => favoriteTracks.filter((t) => !downloadedIdSet.has(t.id)),
+    [favoriteTracks, downloadedIdSet]
+  );
+
   const savedMixTracks = useMemo(() => {
     if (savedGenreSet.size === 0 && savedArtistSet.size === 0) return [];
     return MUSIC_CATALOG.filter(
@@ -422,12 +532,6 @@ export function MusicNowPlayingPage({
         (!state.offlineOnly || downloadedIdSet.has(t.id))
     );
   }, [savedGenreSet, savedArtistSet, state.offlineOnly, downloadedIdSet]);
-
-  const recentTracks = useMemo(
-    () => musicEngine.getRecentTracks(10),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.currentTrack?.id, state.isPlaying]
-  );
 
   const detailedQueue = useMemo(
     () => musicEngine.getDetailedQueue(500),
@@ -693,17 +797,41 @@ export function MusicNowPlayingPage({
     });
   };
 
+  const handleDownloadBatchOffline = async (tracks: MusicTrack[], label?: string) => {
+    const ready = tracks.filter((t) => !t.youtubeId && !downloadedIdSet.has(t.id));
+    if (ready.length === 0 || batchDownloading) return;
+    setBatchDownloading(true);
+    showActionToast(
+      label ?? `Downloading ${ready.length} ${ready.length === 1 ? 'song' : 'songs'} offline...`,
+      'offline'
+    );
+    try {
+      const savedCount = await musicEngine.downloadTracks(ready);
+      if (savedCount > 0) {
+        showActionToast(
+          `Saved ${savedCount} ${savedCount === 1 ? 'song' : 'songs'} for zero-data offline playback`,
+          'offline'
+        );
+      }
+    } finally {
+      setBatchDownloading(false);
+    }
+  };
+
   const renderTrackRow = (
     track: MusicTrack,
     index: number,
     contextList: MusicTrack[],
-    options?: { showGenre?: boolean }
+    options?: { showGenre?: boolean; showFileSize?: boolean; showShare?: boolean }
   ) => {
     const isCurrent = state.currentTrack?.id === track.id;
     const isPlayingRow = isCurrent && state.isPlaying;
     const isLoadingRow = isCurrent && state.isLoading;
     const isFav = favoriteIdSet.has(track.id);
     const isOffline = downloadedIdSet.has(track.id);
+    const offlineSize = state.downloadedSizes[track.id];
+    const dlPct = state.downloadingMap[track.id];
+    const isDownloadingRow = dlPct !== undefined;
     const artistProfile = getPrimaryArtistProfileForTrack(track);
     const sheetOpenForRow = sheetTrack?.id === track.id;
 
@@ -827,8 +955,8 @@ export function MusicNowPlayingPage({
                   <span aria-hidden="true" className="text-[#939c95] dark:text-[#667069]">
                     ·
                   </span>
-                  <span className="text-sm font-medium text-[#1a3b2b] dark:text-[#b8cfc0]">
-                    Offline
+                  <span className="text-sm font-semibold text-[#1a3b2b] dark:text-[#b8cfc0] tabular-nums">
+                    Offline{options?.showFileSize && offlineSize ? ` (${formatBytes(offlineSize)})` : ''}
                   </span>
                 </>
               )}
@@ -842,6 +970,71 @@ export function MusicNowPlayingPage({
             <span className="hidden md:inline-block w-12 text-right text-sm font-medium text-[#646e66] dark:text-[#8f9992] tabular-nums">
               {formatClock(track.duration)}
             </span>
+          )}
+
+          {options?.showShare && isOffline && !track.youtubeId && (
+            <button
+              type="button"
+              data-action-btn="true"
+              disabled={sharingTrackId === track.id}
+              onClick={() => void handleShareOffline(track)}
+              aria-label={`Save or share ${track.title} audio file`}
+              title="Share / Save Audio File"
+              className="hidden sm:flex h-11 w-11 items-center justify-center rounded-xl text-[#1a3b2b] hover:bg-[#e5dfd3] disabled:opacity-60 dark:text-[#b8cfc0] dark:hover:bg-[#272f2a] cursor-pointer transition-colors"
+            >
+              {sharingTrackId === track.id ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <Share className="h-5 w-5" strokeWidth={2.15} />
+              )}
+            </button>
+          )}
+
+          {!track.youtubeId && (
+            <button
+              type="button"
+              data-action-btn="true"
+              disabled={isDownloadingRow}
+              onClick={() => {
+                if (isOffline) {
+                  void musicEngine.removeDownload(track.id);
+                  showActionToast(`Removed offline copy: ${track.title}`);
+                } else {
+                  void musicEngine.downloadTrack(track);
+                  showActionToast(`Downloading "${track.title}" for offline playback`, 'offline');
+                }
+              }}
+              aria-label={
+                isOffline
+                  ? `Remove offline copy of ${track.title}`
+                  : `Download ${track.title} for offline playback`
+              }
+              title={
+                isDownloadingRow
+                  ? 'Downloading offline...'
+                  : isOffline
+                  ? 'Saved offline — click to remove'
+                  : 'Download Offline'
+              }
+              className={`flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-xl px-2 cursor-pointer transition-colors tabular-nums ${
+                isDownloadingRow
+                  ? 'text-[#1a3b2b] bg-[#e5efe8] dark:text-[#d2e7da] dark:bg-[#213328]'
+                  : isOffline
+                  ? 'text-[#1a3b2b] bg-[#e5efe8] hover:bg-[#f2dede] hover:text-[#7c2828] dark:text-[#b8cfc0] dark:bg-[#213328] dark:hover:bg-[#332020] dark:hover:text-[#efb8b8]'
+                  : 'text-[#4c564f] hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:text-[#a2aba4] dark:hover:bg-[#272f2a] dark:hover:text-[#d2e7da]'
+              }`}
+            >
+              {isDownloadingRow ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.25} />
+                  {dlPct >= 0 && <span className="text-xs font-bold">{dlPct}%</span>}
+                </>
+              ) : isOffline ? (
+                <Check className="h-5 w-5" strokeWidth={2.4} />
+              ) : (
+                <Download className="h-5 w-5" strokeWidth={2.15} />
+              )}
+            </button>
           )}
 
           <button
@@ -869,7 +1062,14 @@ export function MusicNowPlayingPage({
           <button
             type="button"
             data-action-btn="true"
-            onClick={() => musicEngine.toggleFavorite(track.id)}
+            onClick={() => {
+              const wasFav = isFav;
+              musicEngine.toggleFavorite(track.id);
+              showActionToast(
+                wasFav ? `Removed "${track.title}" from Favorites` : `Added "${track.title}" to Favorites`,
+                wasFav ? undefined : 'favorites'
+              );
+            }}
             aria-label={isFav ? `Remove ${track.title} from favorites` : `Favorite ${track.title}`}
             aria-pressed={isFav}
             title={isFav ? 'Liked' : 'Add to Favorites'}
@@ -976,52 +1176,93 @@ export function MusicNowPlayingPage({
           </div>
         </div>
 
-        {/* Big Accessible Primary Navigation Tabs */}
+        {/* Big Accessible Primary Navigation Tabs (Stacked Rows) */}
         <nav
           aria-label="Music navigation"
-          className="flex items-center gap-2 overflow-x-auto pb-1"
+          className="flex flex-col gap-2"
         >
-          {(
-            [
-              { id: 'home', label: 'Home', icon: Home },
-              { id: 'browse', label: 'Browse', icon: Search },
-              { id: 'artists', label: `Artists (${artistProfiles.length})`, icon: UserRound },
-              { id: 'library', label: 'Library', icon: Library },
-              {
-                id: 'queue',
-                label: `Queue (${detailedQueue.totalUpcoming})`,
-                icon: ListMusic,
-              },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = navTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setNavTab(item.id);
-                  if (item.id !== 'artists') setSelectedArtistKey(null);
-                  requestAnimationFrame(() => {
-                    workspaceTopRef.current?.scrollIntoView({
-                      behavior: 'smooth',
-                      block: 'start',
+          {/* Top tier: Home · Browse · Artists · Favorites */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {(
+              [
+                { id: 'home', label: 'Home', icon: Home },
+                { id: 'browse', label: 'Browse', icon: Search },
+                { id: 'artists', label: `Artists (${artistProfiles.length})`, icon: UserRound },
+                { id: 'favorites', label: `Favorites (${favoriteTracks.length})`, icon: Heart },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = navTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setNavTab(item.id);
+                    if (item.id !== 'artists') setSelectedArtistKey(null);
+                    requestAnimationFrame(() => {
+                      workspaceTopRef.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'start',
+                      });
                     });
-                  });
-                }}
-                aria-current={active ? 'page' : undefined}
-                className={`inline-flex min-h-[46px] items-center gap-2.5 rounded-xl px-4 sm:px-5 py-2.5 text-base font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors tabular-nums ${
-                  active
-                    ? 'bg-[#1a3b2b] text-[#fcfbf8] shadow-sm dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                    : 'bg-[#f1ede3] text-[#353d37] hover:bg-[#e7e1d4] dark:bg-[#1b211d] dark:text-[#c7cec9] dark:hover:bg-[#252d28]'
-                }`}
-              >
-                <Icon className="h-5 w-5" strokeWidth={2.2} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`inline-flex min-h-[46px] items-center gap-2.5 rounded-xl px-4 sm:px-5 py-2.5 text-base font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                    active
+                      ? 'bg-[#1a3b2b] text-[#fcfbf8] shadow-sm dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                      : 'bg-[#f1ede3] text-[#353d37] hover:bg-[#e7e1d4] dark:bg-[#1b211d] dark:text-[#c7cec9] dark:hover:bg-[#252d28]'
+                  }`}
+                >
+                  <Icon className="h-5 w-5" strokeWidth={2.2} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Bottom tier: Offline · Library · Queue */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {(
+              [
+                { id: 'offline', label: `Offline (${offlineTracks.length})`, icon: HardDrive },
+                { id: 'library', label: 'Library', icon: Library },
+                {
+                  id: 'queue',
+                  label: `Queue (${detailedQueue.totalUpcoming})`,
+                  icon: ListMusic,
+                },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = navTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setNavTab(item.id);
+                    setSelectedArtistKey(null);
+                    requestAnimationFrame(() => {
+                      workspaceTopRef.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'start',
+                      });
+                    });
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`inline-flex min-h-[46px] items-center gap-2.5 rounded-xl px-4 sm:px-5 py-2.5 text-base font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                    active
+                      ? 'bg-[#1a3b2b] text-[#fcfbf8] shadow-sm dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                      : 'bg-[#f1ede3] text-[#353d37] hover:bg-[#e7e1d4] dark:bg-[#1b211d] dark:text-[#c7cec9] dark:hover:bg-[#252d28]'
+                  }`}
+                >
+                  <Icon className="h-5 w-5" strokeWidth={2.2} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
       </header>
 
@@ -1041,7 +1282,7 @@ export function MusicNowPlayingPage({
               }}
               className="rounded-lg bg-[#1a3b2b] px-3.5 py-1.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
             >
-              Open Queue
+              {toastNotice.actionTab === 'offline' ? 'Open Offline' : 'Open Queue'}
             </button>
           )}
         </div>
@@ -1309,7 +1550,16 @@ export function MusicNowPlayingPage({
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => musicEngine.toggleFavorite(stageTrack.id)}
+                  onClick={() => {
+                    const wasFav = isStageFav;
+                    musicEngine.toggleFavorite(stageTrack.id);
+                    showActionToast(
+                      wasFav
+                        ? `Removed "${stageTrack.title}" from Favorites`
+                        : `Added "${stageTrack.title}" to Favorites`,
+                      wasFav ? undefined : 'favorites'
+                    );
+                  }}
                   aria-pressed={isStageFav}
                   className={`inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl border px-3 py-2 text-[15px] font-semibold cursor-pointer transition-colors ${
                     isStageFav
@@ -1648,6 +1898,189 @@ export function MusicNowPlayingPage({
                   </div>
                 </section>
               )}
+
+              {/* Offline Music Showcase Section on Home */}
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <HardDrive className="h-5 w-5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+                    <div>
+                      <h3 className="font-display text-xl sm:text-2xl font-bold text-[#121614] dark:text-[#f0ede6]">
+                        Offline Music
+                      </h3>
+                      <p className="text-sm font-medium text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+                        {offlineTracks.length > 0
+                          ? `${offlineTracks.length} downloaded · ${formatBytes(state.offlineBytes)} on device · Zero mobile data`
+                          : 'Save songs onto your device to listen anywhere with zero data'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNavTab('offline')}
+                    className="text-base font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                  >
+                    {offlineTracks.length > 0 ? 'Manage offline →' : 'Open Offline →'}
+                  </button>
+                </div>
+
+                {offlineTracks.length > 0 ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          musicEngine.playTrackList(offlineTracks, {
+                            shuffle: false,
+                            filter: 'Offline',
+                          })
+                        }
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+                      >
+                        <Play className="h-4 w-4 fill-current" />
+                        <span>Play Offline</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => musicEngine.playShuffleMix('Offline')}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#f8f5ef] px-4 py-2 text-[15px] font-semibold text-[#171c19] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#1d231f] dark:text-[#eae7e0] cursor-pointer"
+                      >
+                        <Shuffle className="h-4 w-4" />
+                        <span>Shuffle Offline</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => musicEngine.setOfflineOnly(!state.offlineOnly)}
+                        aria-pressed={state.offlineOnly}
+                        className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-[15px] font-semibold cursor-pointer transition-colors ${
+                          state.offlineOnly
+                            ? 'border-[#1a3b2b] bg-[#dce8df] text-[#153525] dark:border-[#b8cfc0] dark:bg-[#213328] dark:text-[#cfe6d7]'
+                            : 'border-[#c9c2b2] bg-[#f8f5ef] text-[#353d37] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#1d231f] dark:text-[#cfd5d0]'
+                        }`}
+                      >
+                        <WifiOff className="h-4 w-4" />
+                        <span>{state.offlineOnly ? 'Offline Only: On' : 'Offline Only'}</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {offlineTracks.slice(0, 4).map((track) => {
+                        const isCurrent = state.currentTrack?.id === track.id;
+                        const isPlayingHere = isCurrent && state.isPlaying;
+                        const size = state.downloadedSizes[track.id];
+                        return (
+                          <div
+                            key={`home-offline-${track.id}`}
+                            {...getSongLongPressProps(track, offlineTracks)}
+                            className={`flex select-none items-center gap-3 rounded-2xl border p-3 transition-colors ${
+                              isCurrent
+                                ? 'border-[#8fae9a] bg-[#e6efe9] dark:border-[#3f5948] dark:bg-[#1e2d24]'
+                                : 'border-[#ddd6c7] bg-[#f8f5ef] hover:bg-[#efeae0] dark:border-[#29302b] dark:bg-[#181d1a] dark:hover:bg-[#202723]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onPointerDown={() => musicEngine.warmOfflineTrack(track.id)}
+                              onClick={(e) => {
+                                if (Date.now() < suppressClickUntilRef.current) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  return;
+                                }
+                                handlePlayFromContext(track, offlineTracks);
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                            >
+                              <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl ring-1 ring-black/10 dark:ring-white/10">
+                                <SongCoverThumb track={track} className="h-14 w-14 rounded-xl" />
+                                <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-white">
+                                  {isPlayingHere ? (
+                                    <Pause className="h-5 w-5 fill-current" />
+                                  ) : (
+                                    <Play className="h-5 w-5 fill-current translate-x-[0.5px]" />
+                                  )}
+                                </span>
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-base font-bold text-[#121614] dark:text-[#f0ede6]">
+                                  {track.title}
+                                </p>
+                                <p className="truncate text-sm font-medium text-[#566058] dark:text-[#9ea7a0] tabular-nums">
+                                  {track.artist}
+                                  {size ? ` · ${formatBytes(size)}` : ' · Offline'}
+                                </p>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              data-action-btn="true"
+                              onClick={() => handlePlayNextTrack(track)}
+                              aria-label={`Play ${track.title} next`}
+                              title="Play Next"
+                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e1dad0] hover:text-[#1a3b2b] dark:text-[#a2aba4] dark:hover:bg-[#2b332e] dark:hover:text-[#d2e7da] cursor-pointer"
+                            >
+                              <ListStart className="h-5 w-5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-action-btn="true"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openSongOptions(track, offlineTracks);
+                              }}
+                              aria-label={`More options for ${track.title}`}
+                              title="More options"
+                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e1dad0] hover:text-[#121614] dark:text-[#a2aba4] dark:hover:bg-[#2b332e] dark:hover:text-[#f0ede6] cursor-pointer"
+                            >
+                              <MoreHorizontal className="h-5 w-5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-4 rounded-2xl border border-[#ddd6c7] bg-[#f8f5ef] p-5 sm:flex-row sm:items-center sm:justify-between dark:border-[#29302b] dark:bg-[#181d1a]">
+                    <div className="space-y-1">
+                      <p className="text-base font-bold text-[#121614] dark:text-[#f0ede6]">
+                        No offline music downloaded yet
+                      </p>
+                      <p className="text-sm text-[#5c665f] dark:text-[#98a29b]">
+                        Download favorites or top songs right onto your device so they play instantly without signal.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={batchDownloading || quickDownloadSuggestions.length === 0}
+                        onClick={() =>
+                          void handleDownloadBatchOffline(
+                            quickDownloadSuggestions.slice(0, 5),
+                            'Saving 5 starter songs offline...'
+                          )
+                        }
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-55 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                      >
+                        {batchDownloading ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Download className="h-4 w-4" />
+                        )}
+                        <span>{batchDownloading ? 'Saving...' : 'Save 5 Songs Offline'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNavTab('offline')}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#171c19] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#202723] dark:text-[#eae7e0] cursor-pointer whitespace-nowrap"
+                      >
+                        <HardDrive className="h-4 w-4" />
+                        <span>Browse Offline</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
 
               {/* Genres Showcase Grid */}
               <section className="space-y-4">
@@ -2159,8 +2592,593 @@ export function MusicNowPlayingPage({
             </div>
           )}
 
-          {/* 4. PERSONAL LIBRARY VIEW (Favorites, Offline, Saved Mix) */}
-          {navTab === 'library' && (
+          {/* 4. DEDICATED FAVORITES MUSIC SECTION */}
+          {navTab === 'favorites' && (
+            <div className="space-y-6">
+              {/* Hero Banner with Rich Artwork, Stats & Actions */}
+              <div className="relative overflow-hidden rounded-3xl border border-[#cfc8b9] bg-gradient-to-br from-[#f8f5ee] via-[#efeae0] to-[#e4ded0] p-6 sm:p-8 dark:border-[#2f3731] dark:from-[#1b221e] dark:via-[#161c18] dark:to-[#121613]">
+                {/* Subtle blurred ambient glow */}
+                <div className="pointer-events-none absolute -right-12 -top-12 h-64 w-64 rounded-full bg-[#1a3b2b]/15 blur-3xl dark:bg-[#b8cfc0]/10" />
+                <div className="pointer-events-none absolute -bottom-12 -left-12 h-56 w-56 rounded-full bg-[#d4a373]/15 blur-3xl dark:bg-[#e07a5f]/10" />
+
+                <div className="relative z-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-4 sm:gap-6">
+                    {/* Big Heart Mosaic Badge */}
+                    <div className="flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-2xl bg-[#1a3b2b] text-[#fcfbf8] shadow-md dark:bg-[#b8cfc0] dark:text-[#141f19]">
+                      <Heart className="h-10 w-10 sm:h-12 sm:w-12 fill-current" strokeWidth={1.8} />
+                    </div>
+
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#d4aeb4]">
+                        Curated Collection
+                      </p>
+                      <h1 className="mt-1 font-display text-2xl sm:text-4xl font-extrabold text-[#121614] dark:text-[#f0ede6] truncate">
+                        Favorite Songs
+                      </h1>
+                      <p className="mt-1.5 text-xs sm:text-sm text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+                        <span>
+                          {favoriteTracks.length} {favoriteTracks.length === 1 ? 'song' : 'songs'}
+                        </span>
+                        {totalFavoritesMinutes > 0 && (
+                          <>
+                            <span className="mx-2 opacity-40">·</span>
+                            <span>About {totalFavoritesMinutes} min</span>
+                          </>
+                        )}
+                        {favoriteGenres.length > 0 && (
+                          <>
+                            <span className="mx-2 opacity-40">·</span>
+                            <span>
+                              {favoriteGenres.length}{' '}
+                              {favoriteGenres.length === 1 ? 'genre' : 'genres'}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Primary Hero Actions */}
+                  {favoriteTracks.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          musicEngine.playTrackList(
+                            filteredFavorites.length > 0 ? filteredFavorites : favoriteTracks,
+                            {
+                              shuffle: false,
+                              filter: 'Favorites',
+                            }
+                          )
+                        }
+                        className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 sm:px-5 py-2.5 text-sm sm:text-base font-semibold text-[#fcfbf8] shadow-sm hover:bg-[#132c20] dark:bg-[#b8cfc0] dark:text-[#141f19] dark:hover:bg-[#a5c2ae] cursor-pointer transition-colors"
+                      >
+                        <Play className="h-4 w-4 fill-current" />
+                        <span>Play All</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          musicEngine.playTrackList(
+                            filteredFavorites.length > 0 ? filteredFavorites : favoriteTracks,
+                            {
+                              shuffle: true,
+                              filter: 'Favorites',
+                            }
+                          )
+                        }
+                        className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[#cfc8b9] bg-[#fcfbf8] px-4 py-2.5 text-sm sm:text-base font-semibold text-[#171c19] hover:bg-[#eae4d7] dark:border-[#343c36] dark:bg-[#1f2622] dark:text-[#eae7e0] dark:hover:bg-[#27302b] cursor-pointer transition-colors"
+                      >
+                        <Shuffle className="h-4 w-4" strokeWidth={2.3} />
+                        <span>Shuffle</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target =
+                            filteredFavorites.length > 0 ? filteredFavorites : favoriteTracks;
+                          musicEngine.addManyToQueue(target);
+                          showActionToast(
+                            `Added ${target.length} songs to queue`,
+                            'queue'
+                          );
+                        }}
+                        className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[#cfc8b9] bg-[#fcfbf8] px-3.5 py-2.5 text-sm font-semibold text-[#171c19] hover:bg-[#eae4d7] dark:border-[#343c36] dark:bg-[#1f2622] dark:text-[#eae7e0] dark:hover:bg-[#27302b] cursor-pointer transition-colors"
+                        title="Add all favorites to Queue"
+                      >
+                        <ListPlus className="h-4 w-4" strokeWidth={2.3} />
+                        <span className="hidden sm:inline">Add to Queue</span>
+                      </button>
+
+                      {undownloadedFavorites.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            undownloadedFavorites.forEach((t) =>
+                              musicEngine.downloadTrack(t)
+                            );
+                            showActionToast(
+                              `Downloading ${undownloadedFavorites.length} favorites for offline playback`,
+                              'offline'
+                            );
+                          }}
+                          className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[#cfc8b9] bg-[#fcfbf8] px-3.5 py-2.5 text-sm font-semibold text-[#171c19] hover:bg-[#eae4d7] dark:border-[#343c36] dark:bg-[#1f2622] dark:text-[#eae7e0] dark:hover:bg-[#27302b] cursor-pointer transition-colors"
+                          title="Save all favorites for offline listening"
+                        >
+                          <Download className="h-4 w-4" strokeWidth={2.3} />
+                          <span className="hidden sm:inline">Download All</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Search & Genre Filters when favorites exist */}
+              {favoriteTracks.length > 0 && (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="relative flex-1 max-w-md">
+                      <Search className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-[#636c65] dark:text-[#8f9992]" />
+                      <input
+                        type="search"
+                        value={favoritesQuery}
+                        onChange={(e) => setFavoritesQuery(e.target.value)}
+                        placeholder="Search favorites by title, artist, or genre..."
+                        className="w-full rounded-2xl border border-[#cfc8b9] bg-[#fcfbf8] py-2.5 pr-4 pl-12 text-base text-[#121614] placeholder:text-[#6a746d] focus:border-[#1a3b2b] focus:outline-none dark:border-[#343c36] dark:bg-[#171c19] dark:text-[#eae7e0]"
+                      />
+                      {favoritesQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setFavoritesQuery('')}
+                          className="absolute top-1/2 right-3 -translate-y-1/2 text-xs text-[#5c665f] hover:text-[#121614] dark:text-[#98a29b] dark:hover:text-[#eae7e0] cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-sm text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+                      Showing {filteredFavorites.length} of {favoriteTracks.length}
+                    </p>
+                  </div>
+
+                  {/* Genre Filter Chips */}
+                  {favoriteGenres.length > 1 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                      <button
+                        type="button"
+                        onClick={() => setFavoritesGenreFilter('All')}
+                        className={`rounded-xl px-3 py-1.5 text-xs sm:text-sm font-semibold cursor-pointer transition-colors shrink-0 ${
+                          favoritesGenreFilter === 'All'
+                            ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                            : 'border border-[#d6cfc0] bg-[#fcfbf8] text-[#353d37] hover:bg-[#f0ece2] dark:border-[#2a312c] dark:bg-[#1a201c] dark:text-[#c7cec9]'
+                        }`}
+                      >
+                        All Genres
+                      </button>
+                      {favoriteGenres.map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setFavoritesGenreFilter(g)}
+                          className={`rounded-xl px-3 py-1.5 text-xs sm:text-sm font-semibold cursor-pointer transition-colors shrink-0 ${
+                            favoritesGenreFilter === g
+                              ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                              : 'border border-[#d6cfc0] bg-[#fcfbf8] text-[#353d37] hover:bg-[#f0ece2] dark:border-[#2a312c] dark:bg-[#1a201c] dark:text-[#c7cec9]'
+                          }`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Track list or Empty State */}
+              {favoriteTracks.length === 0 ? (
+                <div className="rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] px-6 py-16 text-center dark:border-[#2a312c] dark:bg-[#171c19]">
+                  <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#f4efe5] text-[#5d2833] dark:bg-[#232b26] dark:text-[#d4aeb4]">
+                    <Heart className="h-8 w-8 stroke-[1.8]" />
+                  </div>
+                  <h2 className="mt-4 font-display text-2xl font-bold text-[#121614] dark:text-[#eae7e0]">
+                    No favorite songs yet
+                  </h2>
+                  <p className="mx-auto mt-2 max-w-md text-base text-[#5c665f] dark:text-[#98a29b]">
+                    Tap the heart icon on any song or long-press to add it to your Favorites. All your loved songs will be collected right here.
+                  </p>
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setNavTab('browse')}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-5 py-2.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#132c20] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+                    >
+                      <Search className="h-4 w-4" />
+                      <span>Browse Songs</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNavTab('artists')}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#cfc8b9] bg-[#fcfbf8] px-5 py-2.5 text-sm font-semibold text-[#171c19] hover:bg-[#eae4d7] dark:border-[#343c36] dark:bg-[#202723] dark:text-[#eae7e0] cursor-pointer"
+                    >
+                      <UserRound className="h-4 w-4" />
+                      <span>Explore Artists</span>
+                    </button>
+                  </div>
+                </div>
+              ) : filteredFavorites.length === 0 ? (
+                <div className="rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] px-6 py-14 text-center dark:border-[#2a312c] dark:bg-[#171c19]">
+                  <p className="text-base text-[#5c665f] dark:text-[#98a29b]">
+                    No favorites match &ldquo;{favoritesQuery}&rdquo;
+                    {favoritesGenreFilter !== 'All' ? ` in ${favoritesGenreFilter}` : ''}.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFavoritesQuery('');
+                      setFavoritesGenreFilter('All');
+                    }}
+                    className="mt-3 text-sm font-semibold text-[#1a3b2b] underline dark:text-[#b8cfc0] cursor-pointer"
+                  >
+                    Reset filter
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19] overflow-hidden">
+                  {filteredFavorites.map((track, idx) =>
+                    renderTrackRow(track, idx, filteredFavorites, {
+                      showGenre: true,
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. DEDICATED OFFLINE MUSIC SECTION (Also shared inside Library -> Offline) */}
+          {(navTab === 'offline' || (navTab === 'library' && libraryTab === 'offline')) && (
+            <div className="space-y-6">
+              {navTab === 'library' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      {
+                        id: 'favorites',
+                        label: `Favorites (${favoriteTracks.length})`,
+                      },
+                      {
+                        id: 'offline',
+                        label: `Offline (${offlineTracks.length})`,
+                      },
+                      {
+                        id: 'saved',
+                        label: `Saved Mix (${savedMixTracks.length})`,
+                      },
+                    ] as const
+                  ).map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setLibraryTab(sub.id)}
+                      className={`min-h-[46px] rounded-xl px-5 py-2 text-base font-semibold cursor-pointer whitespace-nowrap tabular-nums transition-colors ${
+                        libraryTab === sub.id
+                          ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                          : 'bg-[#efeae0] text-[#353d37] hover:bg-[#e4ddd0] dark:bg-[#1d231f] dark:text-[#c7cec9]'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Offline Control Deck */}
+              <div className="rounded-2xl border border-[#ded7c8] bg-[#f4efe5] p-5 dark:border-[#2a312c] dark:bg-[#191f1b] space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-2xl font-bold text-[#121614] dark:text-[#f0ede6]">
+                      Offline Music
+                    </h2>
+                    <p className="text-sm sm:text-base font-medium text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+                      {offlineTracks.length} {offlineTracks.length === 1 ? 'song' : 'songs'} downloaded ·{' '}
+                      {formatBytes(state.offlineBytes)} stored locally · Zero mobile data playback
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => musicEngine.setOfflineOnly(!state.offlineOnly)}
+                    aria-pressed={state.offlineOnly}
+                    className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-[15px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                      state.offlineOnly
+                        ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                        : 'border-[#c9c2b2] bg-[#fcfbf8] text-[#2b342e] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#202723] dark:text-[#d5dbd7]'
+                    }`}
+                  >
+                    <WifiOff className="h-4 w-4" />
+                    <span>{state.offlineOnly ? 'Offline Only: On' : 'Turn Offline Only On'}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={offlineTracks.length === 0}
+                    onClick={() =>
+                      musicEngine.playTrackList(
+                        filteredOfflineTracks.length > 0 ? filteredOfflineTracks : offlineTracks,
+                        { shuffle: false, filter: 'Offline' }
+                      )
+                    }
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    <span>Play Offline</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={offlineTracks.length === 0}
+                    onClick={() => musicEngine.playShuffleMix('Offline')}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#171c19] disabled:opacity-45 dark:border-[#343c36] dark:bg-[#202723] dark:text-[#eae7e0] cursor-pointer whitespace-nowrap"
+                  >
+                    <Shuffle className="h-4 w-4" />
+                    <span>Shuffle</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={offlineTracks.length === 0}
+                    onClick={() => {
+                      const pool =
+                        filteredOfflineTracks.length > 0 ? filteredOfflineTracks : offlineTracks;
+                      musicEngine.addManyToQueue(pool);
+                      showActionToast(
+                        `Added ${pool.length} offline ${pool.length === 1 ? 'song' : 'songs'} to queue`,
+                        'queue'
+                      );
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#171c19] disabled:opacity-45 dark:border-[#343c36] dark:bg-[#202723] dark:text-[#eae7e0] cursor-pointer whitespace-nowrap"
+                  >
+                    <ListPlus className="h-4 w-4" />
+                    <span>Add to Queue</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewInitialTrack(stageTrack);
+                      setShowPreviewPage(true);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#1a3b2b] dark:border-[#343c36] dark:bg-[#202723] dark:text-[#b8cfc0] cursor-pointer whitespace-nowrap"
+                  >
+                    <Headphones className="h-4 w-4" />
+                    <span>22s Preview &amp; Batch Manager</span>
+                  </button>
+
+                  {offlineTracks.length > 0 && (
+                    confirmClearOffline ? (
+                      <div className="flex items-center gap-2 ml-auto">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await musicEngine.clearAllDownloads();
+                            setConfirmClearOffline(false);
+                            showActionToast('Cleared all offline music downloads');
+                          }}
+                          className="min-h-[44px] rounded-xl bg-[#7c2828] px-4 py-2 text-sm font-semibold text-white cursor-pointer whitespace-nowrap"
+                        >
+                          Confirm Clear All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearOffline(false)}
+                          className="min-h-[44px] rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-3.5 py-2 text-sm font-semibold text-[#49524b] dark:border-[#343c36] dark:bg-[#202723] dark:text-[#a4aba5] cursor-pointer whitespace-nowrap"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearOffline(true)}
+                        className="ml-auto inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#d6b8b8] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#7c2828] hover:bg-[#f6e6e6] dark:border-[#4c3434] dark:bg-[#202723] dark:text-[#efb8b8] cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>Clear All</span>
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+
+              {/* Active Downloads Banner */}
+              {activeDownloadingTracks.length > 0 && (
+                <div className="rounded-2xl border border-[#8fae9a] bg-[#e6efe9] p-4 dark:border-[#3c5746] dark:bg-[#1d2e24] space-y-2.5">
+                  <p className="text-sm font-bold uppercase tracking-wider text-[#153525] dark:text-[#d5eadc]">
+                    Downloading ({activeDownloadingTracks.length})
+                  </p>
+                  <div className="space-y-2">
+                    {activeDownloadingTracks.map(({ track, pct }) => (
+                      <div key={`dl-${track.id}`} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-sm font-semibold text-[#153525] dark:text-[#e1f1e6] tabular-nums">
+                          <span className="truncate">
+                            {track.title} · {track.artist}
+                          </span>
+                          <span>{pct >= 0 ? `${pct}%` : 'Saving...'}</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#c9dcd0] dark:bg-[#2c4435]">
+                          <div
+                            className="h-full rounded-full bg-[#1a3b2b] transition-all duration-150 dark:bg-[#b8cfc0]"
+                            style={{ width: `${Math.max(8, pct >= 0 ? pct : 35)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Search & Genre Filters inside Offline Songs */}
+              {offlineTracks.length > 0 && (
+                <div className="space-y-3">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-[#636c65] dark:text-[#8f9992]" />
+                    <input
+                      type="search"
+                      value={offlineQuery}
+                      onChange={(e) => setOfflineQuery(e.target.value)}
+                      placeholder="Search downloaded songs..."
+                      aria-label="Search offline music"
+                      className="w-full min-h-[48px] rounded-2xl border border-[#cfc8b9] bg-[#f8f5ef] py-2.5 pr-11 pl-12 text-base font-medium text-[#121614] placeholder:text-[#747d76] focus:border-[#1a3b2b] focus:outline-none dark:border-[#343c36] dark:bg-[#181d1a] dark:text-[#f0ede6]"
+                    />
+                    {offlineQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setOfflineQuery('')}
+                        aria-label="Clear offline search"
+                        className="absolute top-1/2 right-3 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-xl text-[#636c65] hover:bg-[#e7e0d2] dark:text-[#98a29b] cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  {offlineGenresPresent.length > 1 && (
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      <button
+                        type="button"
+                        onClick={() => setOfflineGenreFilter('All')}
+                        className={`min-h-[40px] rounded-xl px-3.5 py-1.5 text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                          offlineGenreFilter === 'All'
+                            ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                            : 'bg-[#efeae0] text-[#353d37] hover:bg-[#e4ddd0] dark:bg-[#1d231f] dark:text-[#c7cec9]'
+                        }`}
+                      >
+                        All ({offlineTracks.length})
+                      </button>
+                      {offlineGenresPresent.map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setOfflineGenreFilter(g)}
+                          className={`min-h-[40px] rounded-xl px-3.5 py-1.5 text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                            offlineGenreFilter === g
+                              ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                              : 'bg-[#efeae0] text-[#353d37] hover:bg-[#e4ddd0] dark:bg-[#1d231f] dark:text-[#c7cec9]'
+                          }`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Saved Offline Tracklist */}
+              <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19]">
+                {offlineTracks.length === 0 ? (
+                  <div className="px-6 py-12 text-center space-y-2.5">
+                    <HardDrive
+                      className="mx-auto h-9 w-9 text-[#1a3b2b] dark:text-[#b8cfc0]"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    <p className="text-lg font-semibold text-[#121614] dark:text-[#f0ede6]">
+                      Your offline shelf is empty
+                    </p>
+                    <p className="mx-auto max-w-md text-base text-[#5c665f] dark:text-[#98a29b]">
+                      Tap the Download icon on any song below or while browsing to keep full audio ready with zero mobile data.
+                    </p>
+                  </div>
+                ) : filteredOfflineTracks.length === 0 ? (
+                  <p className="px-6 py-12 text-center text-base text-[#5c665f] dark:text-[#98a29b]">
+                    No downloaded songs match your search or genre filter.
+                  </p>
+                ) : (
+                  filteredOfflineTracks.map((track, idx) =>
+                    renderTrackRow(track, idx, filteredOfflineTracks, {
+                      showGenre: true,
+                      showFileSize: true,
+                      showShare: true,
+                    })
+                  )
+                )}
+              </div>
+
+              {/* Ready to Save Offline Suggestions Shelf */}
+              {quickDownloadSuggestions.length > 0 && (
+                <div className="space-y-3 pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-lg sm:text-xl font-bold text-[#121614] dark:text-[#f0ede6]">
+                        {downloadableFavorites.length > 0
+                          ? 'Save Your Favorites & Top Picks Offline'
+                          : 'Ready to Save Offline'}
+                      </h3>
+                      <p className="text-sm text-[#5c665f] dark:text-[#98a29b]">
+                        Tap download on any song to store it cleanly in offline storage.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {downloadableFavorites.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={batchDownloading}
+                          onClick={() =>
+                            void handleDownloadBatchOffline(
+                              downloadableFavorites.slice(0, 10),
+                              `Downloading ${Math.min(10, downloadableFavorites.length)} favorite songs offline...`
+                            )
+                          }
+                          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-55 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="h-4 w-4" />
+                          <span>
+                            Download Favorites ({Math.min(10, downloadableFavorites.length)})
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={batchDownloading}
+                        onClick={() =>
+                          void handleDownloadBatchOffline(
+                            quickDownloadSuggestions.slice(0, 5),
+                            'Saving 5 suggested songs offline...'
+                          )
+                        }
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#f8f5ef] px-4 py-2 text-sm font-semibold text-[#171c19] hover:bg-[#eae3d4] disabled:opacity-55 dark:border-[#343c36] dark:bg-[#1d231f] dark:text-[#eae7e0] cursor-pointer whitespace-nowrap"
+                      >
+                        {batchDownloading ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Download className="h-4 w-4" />
+                        )}
+                        <span>Save 5 Shown</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19]">
+                    {quickDownloadSuggestions.map((track, idx) =>
+                      renderTrackRow(track, idx, quickDownloadSuggestions, {
+                        showGenre: true,
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. PERSONAL LIBRARY VIEW (Favorites, Offline, Saved Mix) */}
+          {navTab === 'library' && libraryTab !== 'offline' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center gap-2">
                 {(
@@ -2256,70 +3274,6 @@ export function MusicNowPlayingPage({
                     ) : (
                       favoriteTracks.map((track, idx) =>
                         renderTrackRow(track, idx, favoriteTracks, { showGenre: true })
-                      )
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Offline Downloads Subtab */}
-              {libraryTab === 'offline' && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#ded7c8] bg-[#f4efe5] px-4 py-3.5 dark:border-[#2a312c] dark:bg-[#191f1b]">
-                    <div>
-                      <h2 className="font-display text-xl font-bold text-[#121614] dark:text-[#f0ede6]">
-                        Offline Downloads
-                      </h2>
-                      <p className="text-sm text-[#5c665f] dark:text-[#98a29b] tabular-nums">
-                        {offlineTracks.length} saved · {formatBytes(state.offlineBytes)} · Zero mobile data
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={offlineTracks.length === 0}
-                        onClick={() =>
-                          musicEngine.playTrackList(offlineTracks, {
-                            shuffle: false,
-                            filter: 'Offline',
-                          })
-                        }
-                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
-                      >
-                        <Play className="h-4 w-4 fill-current" />
-                        <span>Play Offline</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={offlineTracks.length === 0}
-                        onClick={() => musicEngine.playShuffleMix('Offline')}
-                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#171c19] disabled:opacity-45 dark:border-[#343c36] dark:bg-[#202723] dark:text-[#eae7e0] cursor-pointer"
-                      >
-                        <Shuffle className="h-4 w-4" />
-                        <span>Shuffle</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPreviewInitialTrack(stageTrack);
-                          setShowPreviewPage(true);
-                        }}
-                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#1a3b2b] dark:border-[#343c36] dark:bg-[#202723] dark:text-[#b8cfc0] cursor-pointer"
-                      >
-                        <Download className="h-4 w-4" />
-                        <span>Download Manager</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19]">
-                    {offlineTracks.length === 0 ? (
-                      <p className="px-6 py-14 text-center text-base text-[#5c665f] dark:text-[#98a29b]">
-                        No songs downloaded yet. Tap Download on any track to listen anywhere with zero mobile data.
-                      </p>
-                    ) : (
-                      offlineTracks.map((track, idx) =>
-                        renderTrackRow(track, idx, offlineTracks, { showGenre: true })
                       )
                     )}
                   </div>
@@ -2823,7 +3777,14 @@ export function MusicNowPlayingPage({
         onPlayNow={(t) => handlePlayFromContext(t, sheetContextTracks)}
         onPlayNext={(t) => handlePlayNextTrack(t)}
         onAddToQueue={(t) => handleAddToQueueTrack(t)}
-        onToggleFavorite={(t) => musicEngine.toggleFavorite(t.id)}
+        onToggleFavorite={(t) => {
+          const wasFav = favoriteIdSet.has(t.id);
+          musicEngine.toggleFavorite(t.id);
+          showActionToast(
+            wasFav ? `Removed "${t.title}" from Favorites` : `Added "${t.title}" to Favorites`,
+            wasFav ? undefined : 'favorites'
+          );
+        }}
         onTogglePreview={(t) => void musicEngine.togglePreview(t)}
         onToggleDownload={(t) => {
           if (downloadedIdSet.has(t.id)) {

@@ -7,8 +7,10 @@ import {
 import type { Audiobook, Bookmark } from '../types/audiobook';
 import { countWords } from '../utils/textAndTime';
 import {
+  QUOTE_CARD_THEMES,
   formatBookmarkCitationText,
   resolveBookmarkMetadata,
+  type QuoteCardThemeId,
 } from '../utils/bookmarkShare';
 import { EPIC_DESIGNS, type BookmarkPalette } from '../utils/bookmarkPalette';
 import { BookmarkShareModal } from './BookmarkShareModal';
@@ -72,6 +74,7 @@ export function BookmarksView({
   const [query, setQuery] = useState('');
   const [filterBookId, setFilterBookId] = useState<string>('all');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
+  const [galleryTheme, setGalleryTheme] = useState<QuoteCardThemeId>('adaptive');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -276,6 +279,41 @@ export function BookmarksView({
         </div>
       )}
 
+      {/* Explosive Edition Switcher Ribbon */}
+      {bookmarks.length > 0 && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-[#cfc9bb] bg-[#f7f5ef] px-3.5 py-2.5 dark:border-[#2c322e] dark:bg-[#161a18]">
+          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none py-0.5">
+            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#59625b] dark:text-[#9ea6a0] shrink-0 mr-1">
+              Edition:
+            </span>
+            {QUOTE_CARD_THEMES.map((t) => {
+              const active = galleryTheme === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setGalleryTheme(t.id)}
+                  className={`group flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-all shrink-0 ${
+                    active
+                      ? 'border-[#121614] bg-[#121614] text-[#fcfbf8] shadow-sm ring-1 ring-black/20 dark:border-white/50 dark:bg-white dark:text-[#121614]'
+                      : 'border-[#b0a99b] bg-[#fcfbf8] text-[#353d37] hover:bg-[#ede8dd] dark:border-[#353c37] dark:bg-[#1f2420] dark:text-[#a4aba5] dark:hover:bg-[#29302b]'
+                  }`}
+                >
+                  <span
+                    className="h-3 w-3 shrink-0 rounded-full shadow-xs ring-1 ring-white/30 transition-transform group-hover:scale-110"
+                    style={{ backgroundImage: t.swatchGradient }}
+                  />
+                  <span>{t.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-[11px] font-medium text-[#59625b] dark:text-[#9ea6a0] sm:text-right shrink-0">
+            {QUOTE_CARD_THEMES.find((t) => t.id === galleryTheme)?.tagline}
+          </span>
+        </div>
+      )}
+
       {/* Poster Gallery Grid */}
       {filtered.length === 0 ? (
         <div className="relative overflow-hidden rounded-[24px] bg-[#14191b] px-6 py-14 text-center shadow-[0_14px_40px_-14px_rgba(12,15,13,0.45)] sm:px-12 sm:py-20">
@@ -345,6 +383,7 @@ export function BookmarksView({
                   book={book}
                   entryNumber={entryNumber}
                   featuredWide={isWide}
+                  themeId={galleryTheme}
                   isEditing={editingId === bm.id}
                   editDraft={editDraft}
                   isExpanded={Boolean(expandedIds[bm.id])}

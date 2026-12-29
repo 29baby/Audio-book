@@ -174,32 +174,44 @@ export function BookmarkShareModal({
         </div>
 
         {/* Compact Edition Picker & Note Toggle */}
-        <div className="mt-4 space-y-3">
-          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+        <div className="mt-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#59625b] dark:text-[#9ea6a0]">
+              Card Edition
+            </span>
+            <span className="text-[11px] font-semibold text-[#1a3b2b] dark:text-[#b8cfc0] truncate max-w-[260px]">
+              {QUOTE_CARD_THEMES.find((t) => t.id === themeId)?.tagline}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {QUOTE_CARD_THEMES.map((t) => {
               const active = themeId === t.id;
+              const swatchStyle =
+                t.id === 'adaptive'
+                  ? {
+                      backgroundImage: `radial-gradient(circle at 30% 25%, ${palette.highlight} 0%, ${palette.accent} 35%, ${palette.primary} 70%, ${palette.deep} 100%)`,
+                    }
+                  : {
+                      backgroundImage: t.swatchGradient,
+                    };
+
               return (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setThemeId(t.id)}
-                  className={`flex min-h-[40px] items-center justify-center sm:justify-start gap-1.5 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`group relative flex min-h-[44px] items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-all ${
                     active
-                      ? 'border-[#1a3b2b] bg-[#dce8df] text-[#121614] dark:border-[#b8cfc0] dark:bg-[#1f2b24] dark:text-[#eae7e0]'
-                      : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#a4aba5]'
+                      ? 'border-[#121614] bg-[#121614] text-[#fcfbf8] shadow-md ring-2 ring-black/20 dark:border-white/50 dark:bg-white dark:text-[#121614] dark:ring-white/30'
+                      : 'border-[#b0a99b] bg-[#f1ede4] text-[#353d37] hover:bg-[#e6e0d3] hover:border-[#8e8778] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#a4aba5] dark:hover:bg-[#1f2420]'
                   }`}
                 >
                   <span
-                    className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/25"
-                    style={
-                      t.id === 'adaptive'
-                        ? {
-                            backgroundImage: `radial-gradient(circle at 28% 28%, ${palette.accent} 0%, ${palette.primary} 55%, ${palette.deep} 100%)`,
-                          }
-                        : { backgroundColor: t.cardBg }
-                    }
+                    className="h-4 w-4 shrink-0 rounded-full shadow-[0_0_8px_rgba(0,0,0,0.35)] ring-1 ring-white/30 transition-transform duration-200 group-hover:scale-110"
+                    style={swatchStyle}
                   />
-                  <span className="truncate">{t.label.split(' ')[0]}</span>
+                  <span className="truncate">{t.shortLabel}</span>
                 </button>
               );
             })}

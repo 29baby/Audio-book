@@ -10,7 +10,11 @@ import {
   X,
 } from 'lucide-react';
 import type { Audiobook, Bookmark } from '../types/audiobook';
-import { resolveBookmarkMetadata } from '../utils/bookmarkShare';
+import {
+  resolveBookmarkMetadata,
+  resolveThemeExplosivePalette,
+  type QuoteCardThemeId,
+} from '../utils/bookmarkShare';
 import { useBookmarkPalette } from '../utils/bookmarkPalette';
 import { countWords } from '../utils/textAndTime';
 import { BookmarkEpicArt } from './BookmarkEpicArt';
@@ -20,6 +24,7 @@ interface BookmarkPosterCardProps {
   book?: Audiobook;
   entryNumber: string;
   featuredWide?: boolean;
+  themeId?: QuoteCardThemeId;
   isEditing: boolean;
   editDraft: string;
   isExpanded: boolean;
@@ -72,6 +77,7 @@ export function BookmarkPosterCard({
   book,
   entryNumber,
   featuredWide = false,
+  themeId = 'adaptive',
   isEditing,
   editDraft,
   isExpanded,
@@ -86,9 +92,11 @@ export function BookmarkPosterCard({
 }: BookmarkPosterCardProps) {
   const [coverFailed, setCoverFailed] = useState(false);
   const meta = resolveBookmarkMetadata(bookmark, book);
-  const palette = useBookmarkPalette(book, bookmark);
+  const basePalette = useBookmarkPalette(book, bookmark);
+  const palette = resolveThemeExplosivePalette(themeId, basePalette);
 
-  const hasCoverImage = Boolean(palette.coverSrc && !coverFailed);
+  const isAdaptiveTheme = themeId === 'adaptive';
+  const hasCoverImage = Boolean(isAdaptiveTheme && palette.coverSrc && !coverFailed);
   const excerpt = bookmark.excerpt.trim();
   const excerptWords = countWords(excerpt);
   const isLongExcerpt = excerpt.length > 320;
@@ -128,6 +136,11 @@ export function BookmarkPosterCard({
         <div
           className="absolute right-[14%] top-[12%] h-[240px] w-[240px] rounded-full opacity-45 blur-[88px]"
           style={{ backgroundColor: palette.accent }}
+        />
+        {/* Explosive 4th radiant chromatic bloom with luminous highlight */}
+        <div
+          className="absolute left-[36%] top-[20%] h-[260px] w-[260px] rounded-full opacity-55 blur-[84px] transition-transform duration-700 ease-out group-hover:scale-110"
+          style={{ backgroundColor: palette.highlight }}
         />
 
         {/* Bespoke epic motif dissolved softly behind no-cover books */}
