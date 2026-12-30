@@ -179,7 +179,6 @@ export function LibraryView({
   const deskBookAbortRef = useRef<AbortController | null>(null);
   const bookcaseRef = useRef<HTMLDivElement | null>(null);
   const [shelfRowOffset, setShelfRowOffset] = useState(0);
-  const [shelfReturnCycle, setShelfReturnCycle] = useState(0);
   const deskRef = useRef<HTMLElement | null>(null);
   const noteInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -277,6 +276,7 @@ export function LibraryView({
   const maxShelfOffset = hasShelfOverflow ? shelfRows.length - 3 : 0;
   const clampedShelfOffset = Math.min(shelfRowOffset, maxShelfOffset);
   const isAtShelfBottom = hasShelfOverflow && clampedShelfOffset >= maxShelfOffset;
+  const isShelfScrolled = hasShelfOverflow && clampedShelfOffset > 0;
 
   // Reset shelf slide position whenever filters, layout, or capacity change
   useEffect(() => {
@@ -290,23 +290,23 @@ export function LibraryView({
     }
   }, [shelfRowOffset, maxShelfOffset]);
 
-  // Automatically glide back to the main 4 rows 10 seconds after reaching the bottom
+  // Automatically glide back to the main 4 rows 10 seconds after stepping down any row;
+  // restarts whenever the user advances to another row.
   useEffect(() => {
-    if (!isAtShelfBottom) return;
-    setShelfReturnCycle((c) => c + 1);
+    if (!isShelfScrolled) return;
     const timer = window.setTimeout(() => {
       setShelfRowOffset(0);
     }, 10_000);
     return () => window.clearTimeout(timer);
-  }, [isAtShelfBottom]);
+  }, [isShelfScrolled, clampedShelfOffset]);
 
   const handleShelfAction = () => {
-    if (!hasShelfOverflow) return;
-    if (isAtShelfBottom) {
-      setShelfRowOffset(0);
-      return;
-    }
+    if (!hasShelfOverflow || isAtShelfBottom) return;
     setShelfRowOffset((prev) => Math.min(maxShelfOffset, prev + 1));
+  };
+
+  const handleShelfBackToTop = () => {
+    setShelfRowOffset(0);
   };
 
   const shelfTrackTransform = !hasShelfOverflow || clampedShelfOffset === 0
@@ -1060,6 +1060,13 @@ export function LibraryView({
                       ))}
                     </span>
                   )}
+                  {isShelfScrolled && (
+                    <span
+                      key={`shelf-timer-${clampedShelfOffset}`}
+                      aria-hidden="true"
+                      className="folio-shelf-countdown-line pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
+                    />
+                  )}
                 </button>
               </div>
             )}
@@ -1067,12 +1074,12 @@ export function LibraryView({
           <div className="folio-bookcase-stile-right" aria-hidden="true" />
         </div>
 
-        {/* Integrated bottom oak plinth return bar when at the final row (keeps bottom books 100% uncovered) */}
+        {/* Integrated bottom oak plinth return bar only at the final row (never two buttons at once) */}
         {isAtShelfBottom ? (
           <div className="folio-shelf-plinth-bar">
             <button
               type="button"
-              onClick={handleShelfAction}
+              onClick={handleShelfBackToTop}
               aria-label="Return shelf to the main 4 rows"
               className="folio-shelf-actuator-btn"
             >
@@ -1097,7 +1104,7 @@ export function LibraryView({
                 </span>
               )}
               <span
-                key={shelfReturnCycle}
+                key={`shelf-timer-${clampedShelfOffset}`}
                 aria-hidden="true"
                 className="folio-shelf-countdown-line pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
               />
@@ -1908,7 +1915,7 @@ export function LibraryView({
           {/* Column 1: Up Next Queue */}
           <div className="space-y-3.5">
             <div>
-              <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+              <h3 className="font-magazine text-[34px] sm:text-[46px] font-extrabold leading-[1.0] tracking-[-0.038em] text-[#121614] dark:text-[#eae7e0]">
                 Up Next
               </h3>
               <p className="mt-0.5 text-sm font-medium text-[#49524b] dark:text-[#a4aba5]">

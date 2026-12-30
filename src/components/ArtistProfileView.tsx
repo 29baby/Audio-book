@@ -6,9 +6,7 @@ import {
   Headphones,
   Heart,
   ListPlus,
-  ListStart,
   Loader2,
-  MoreHorizontal,
   Music,
   Pause,
   Play,
@@ -284,10 +282,10 @@ export function ArtistProfileView({
 
           <div className="min-w-0 flex-1">
             <p
-              className={`truncate text-base ${
+              className={`truncate font-magazine text-[16px] sm:text-[17px] font-extrabold tracking-[-0.025em] ${
                 isCurrent || isRowPreviewPlaying
-                  ? 'font-bold text-[#163626] dark:text-[#cde3d5]'
-                  : 'font-semibold text-[#171c19] dark:text-[#eae7e0]'
+                  ? 'text-[#163626] dark:text-[#cde3d5]'
+                  : 'text-[#171c19] dark:text-[#eae7e0]'
               }`}
             >
               {track.title}
@@ -300,34 +298,6 @@ export function ArtistProfileView({
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            data-action-btn="true"
-            onClick={() => {
-              musicEngine.playNext(track);
-              showNotice(`Playing next: ${track.title}`);
-            }}
-            aria-label={`Play ${track.title} next`}
-            title="Play Next"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5e6860] hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:text-[#9aa49d] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0] cursor-pointer transition-colors"
-          >
-            <ListStart className="h-4 w-4" strokeWidth={2.2} />
-          </button>
-
-          <button
-            type="button"
-            data-action-btn="true"
-            onClick={() => {
-              musicEngine.addToQueue(track);
-              showNotice(`Added to queue: ${track.title}`);
-            }}
-            aria-label={`Add ${track.title} to queue`}
-            title="Add to Queue"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5e6860] hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:text-[#9aa49d] dark:hover:bg-[#2a322d] dark:hover:text-[#b8cfc0] cursor-pointer transition-colors"
-          >
-            <ListPlus className="h-4 w-4" strokeWidth={2.2} />
-          </button>
-
           {!track.youtubeId && (
             <>
               <button
@@ -424,17 +394,6 @@ export function ArtistProfileView({
               className={`h-4 w-4 ${isFav ? 'fill-current' : ''}`}
               strokeWidth={2.1}
             />
-          </button>
-
-          <button
-            type="button"
-            data-action-btn="true"
-            onClick={() => setSheetTrack(track)}
-            aria-label={`More options for ${track.title}`}
-            title="More options"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5e6860] hover:bg-[#e5dfd3] hover:text-[#121614] dark:text-[#9aa49d] dark:hover:bg-[#2a322d] dark:hover:text-[#f0ede6] cursor-pointer transition-colors"
-          >
-            <MoreHorizontal className="h-4 w-4" strokeWidth={2.2} />
           </button>
         </div>
       </div>

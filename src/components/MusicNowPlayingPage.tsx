@@ -1,20 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   Check,
   Download,
   GripVertical,
   HardDrive,
   Headphones,
   Heart,
-  History,
   Home,
   Library,
   ListMusic,
   ListPlus,
   ListStart,
   Loader2,
-  MoreHorizontal,
   Music,
   Pause,
   Play,
@@ -112,7 +109,6 @@ interface MusicNowPlayingPageProps {
 export function MusicNowPlayingPage({
   initialArtistKey,
   onClearInitialArtistKey,
-  onBackToLibrary,
 }: MusicNowPlayingPageProps) {
   const [state, setState] = useState<MusicPlayerState>(() => musicEngine.getState());
   const [coverVersion, setCoverVersion] = useState(0);
@@ -160,6 +156,12 @@ export function MusicNowPlayingPage({
   useEffect(() => {
     return subscribeTrackCovers(() => setCoverVersion((v) => v + 1));
   }, []);
+
+  useEffect(() => {
+    if (navTab === 'offline' || (navTab === 'library' && libraryTab === 'offline')) {
+      void musicEngine.refreshOfflineIndex();
+    }
+  }, [navTab, libraryTab]);
 
   useEffect(() => {
     if (initialArtistKey) {
@@ -400,15 +402,76 @@ export function MusicNowPlayingPage({
     [state.savedArtists]
   );
 
-  // Catalog subsets
+  const trackByTitleArtist = useMemo(() => {
+    const map = new Map<string, MusicTrack>();
+    for (const t of MUSIC_CATALOG) {
+      const key = `${t.title.trim().toLowerCase()}::${t.artist.trim().toLowerCase()}`;
+      if (!map.has(key)) map.set(key, t);
+    }
+    return map;
+  }, []);
+
+  const offlineMetaById = useMemo(
+    () => new Map(state.offlineMeta.map((m) => [m.id, m])),
+    [state.offlineMeta]
+  );
+
+  // Catalog subsets (includes legacy v1 offline tracks via title+artist or metadata fallback)
   const offlineTracks = useMemo(() => {
     const out: MusicTrack[] = [];
-    for (const id of state.downloadedIds) {
-      const t = trackById.get(id);
-      if (t) out.push(t);
+    const seen = new Set<string>();
+    const candidateIds: string[] = [];
+    for (const id of state.downloadedIds) candidateIds.push(id);
+    for (const m of state.offlineMeta) candidateIds.push(m.id);
+
+    for (const id of candidateIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const exact = trackById.get(id);
+      if (exact) {
+        out.push(exact);
+        continue;
+      }
+      const meta = offlineMetaById.get(id);
+      if (!meta) continue;
+      const key = `${meta.title.trim().toLowerCase()}::${meta.artist.trim().toLowerCase()}`;
+      const matched = trackByTitleArtist.get(key);
+      if (matched) {
+        out.push({
+          ...matched,
+          id: meta.id,
+        });
+        continue;
+      }
+      out.push({
+        id: meta.id,
+        title: meta.title || 'Untitled Track',
+        artist: meta.artist || 'Unknown Artist',
+        genre: (meta.genre || 'Hits') as MusicGenre,
+        streamUrl: `/api/music/stream/${encodeURIComponent(meta.id)}`,
+      });
     }
     return out;
-  }, [state.downloadedIds, trackById]);
+  }, [state.downloadedIds, state.offlineMeta, offlineMetaById, trackById, trackByTitleArtist]);
+
+  const localOfflineIdSet = useMemo(
+    () => new Set(offlineTracks.map((t) => t.id)),
+    [offlineTracks]
+  );
+
+  const cloudOnlyOfflineTracks = useMemo(() => {
+    const out: MusicTrack[] = [];
+    const seen = new Set<string>();
+    for (const id of state.cloudDownloadedIds) {
+      if (localOfflineIdSet.has(id) || seen.has(id)) continue;
+      const t = trackById.get(id);
+      if (t) {
+        seen.add(id);
+        out.push(t);
+      }
+    }
+    return out;
+  }, [state.cloudDownloadedIds, localOfflineIdSet, trackById]);
 
   const offlineGenresPresent = useMemo<MusicGenre[]>(() => {
     const set = new Set<MusicGenre>();
@@ -631,6 +694,14 @@ export function MusicNowPlayingPage({
       .filter((p): p is ArtistProfile => Boolean(p));
   }, [state.savedArtists]);
 
+  const savedGenreSummaries = useMemo(
+    () => genreSummaries.filter((g) => savedGenreSet.has(g.genre)),
+    [genreSummaries, savedGenreSet]
+  );
+
+  const hasSavedPlaylists =
+    savedArtistProfiles.length > 0 || savedGenreSummaries.length > 0;
+
   // Active stage track (Now Playing or sensible fallback track so deck is always alive)
   const stageTrack =
     state.currentTrack ??
@@ -833,7 +904,6 @@ export function MusicNowPlayingPage({
     const dlPct = state.downloadingMap[track.id];
     const isDownloadingRow = dlPct !== undefined;
     const artistProfile = getPrimaryArtistProfileForTrack(track);
-    const sheetOpenForRow = sheetTrack?.id === track.id;
 
     return (
       <div
@@ -897,10 +967,10 @@ export function MusicNowPlayingPage({
                 }
                 handlePlayFromContext(track, contextList);
               }}
-              className={`block w-full truncate text-left text-base sm:text-[17px] leading-snug cursor-pointer ${
+              className={`block w-full truncate text-left font-magazine text-[16px] sm:text-[18px] font-extrabold tracking-[-0.025em] leading-snug cursor-pointer ${
                 isCurrent
-                  ? 'font-bold text-[#143324] dark:text-[#d2e7da]'
-                  : 'font-semibold text-[#121614] dark:text-[#f0ede6]'
+                  ? 'text-[#143324] dark:text-[#d2e7da]'
+                  : 'text-[#121614] dark:text-[#f0ede6]'
               }`}
             >
               {track.title}
@@ -1040,28 +1110,6 @@ export function MusicNowPlayingPage({
           <button
             type="button"
             data-action-btn="true"
-            onClick={() => handlePlayNextTrack(track)}
-            aria-label={`Play ${track.title} next`}
-            title="Play Next"
-            className="flex h-11 w-11 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:text-[#a2aba4] dark:hover:bg-[#272f2a] dark:hover:text-[#d2e7da] cursor-pointer transition-colors"
-          >
-            <ListStart className="h-5 w-5" strokeWidth={2.15} />
-          </button>
-
-          <button
-            type="button"
-            data-action-btn="true"
-            onClick={() => handleAddToQueueTrack(track)}
-            aria-label={`Add ${track.title} to queue`}
-            title="Add to Queue"
-            className="flex h-11 w-11 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e5dfd3] hover:text-[#1a3b2b] dark:text-[#a2aba4] dark:hover:bg-[#272f2a] dark:hover:text-[#d2e7da] cursor-pointer transition-colors"
-          >
-            <ListPlus className="h-5 w-5" strokeWidth={2.15} />
-          </button>
-
-          <button
-            type="button"
-            data-action-btn="true"
             onClick={() => {
               const wasFav = isFav;
               musicEngine.toggleFavorite(track.id);
@@ -1080,24 +1128,6 @@ export function MusicNowPlayingPage({
             }`}
           >
             <Heart className={`h-5 w-5 ${isFav ? 'fill-current' : ''}`} strokeWidth={2.15} />
-          </button>
-
-          <button
-            type="button"
-            data-action-btn="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              openSongOptions(track, contextList);
-            }}
-            aria-label={`More actions for ${track.title}`}
-            title="More options"
-            className={`flex h-11 w-11 items-center justify-center rounded-xl cursor-pointer transition-colors ${
-              sheetOpenForRow
-                ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                : 'text-[#4c564f] hover:bg-[#e5dfd3] hover:text-[#121614] dark:text-[#a2aba4] dark:hover:bg-[#272f2a] dark:hover:text-[#f0ede6]'
-            }`}
-          >
-            <MoreHorizontal className="h-5 w-5" strokeWidth={2.2} />
           </button>
         </div>
       </div>
@@ -1124,56 +1154,32 @@ export function MusicNowPlayingPage({
       className="mx-auto max-w-[1380px] px-4 pt-5 pb-32 sm:px-6 lg:px-8 sm:pt-7 space-y-6"
     >
       {/* Top Easy Streaming Navigation Bar */}
-      <header className="flex flex-col gap-4 border-b border-[#ded7c8] pb-4 dark:border-[#272e29]">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onBackToLibrary}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#cfc8b9] bg-[#f4f0e6] px-4 py-2 text-[15px] font-semibold text-[#171c19] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#1c221e] dark:text-[#eae7e0] dark:hover:bg-[#252d28] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            >
-              <ArrowLeft className="h-4 w-4" strokeWidth={2.3} />
-              <span>Audiobooks</span>
-            </button>
-            <div>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#121614] dark:text-[#f2efe9]">
-                Music
-              </h1>
-              <p className="text-sm font-medium text-[#5c665f] dark:text-[#98a29b] tabular-nums">
-                {MUSIC_CATALOG.length} songs · {allMusicGenres.length} genres
-                {state.downloadedIds.length > 0 &&
-                  ` · ${state.downloadedIds.length} offline (${formatBytes(state.offlineBytes)})`}
-              </p>
-            </div>
+      <header className="flex flex-col gap-5 border-b border-[#ded7c8] pb-5 dark:border-[#272e29]">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0 space-y-1.5">
+            <h1 className="font-magazine text-[48px] sm:text-[64px] font-extrabold leading-[0.95] tracking-[-0.04em] text-[#121614] dark:text-[#f2efe9]">
+              Music
+            </h1>
+            <p className="text-sm font-medium text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+              {MUSIC_CATALOG.length} songs · {allMusicGenres.length} genres
+              {state.downloadedIds.length > 0 &&
+                ` · ${state.downloadedIds.length} offline (${formatBytes(state.offlineBytes)})`}
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => musicEngine.setOfflineOnly(!state.offlineOnly)}
-              aria-pressed={state.offlineOnly}
-              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-[15px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                state.offlineOnly
-                  ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                  : 'border-[#cfc8b9] bg-[#f4f0e6] text-[#353e38] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#1c221e] dark:text-[#cfd5d0] dark:hover:bg-[#252d28]'
-              }`}
-            >
-              <WifiOff className="h-4 w-4" strokeWidth={2.3} />
-              <span>{state.offlineOnly ? 'Offline Only: On' : 'Offline Only'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setPreviewInitialTrack(stageTrack);
-                setShowPreviewPage(true);
-              }}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#cfc8b9] bg-[#f4f0e6] px-4 py-2 text-[15px] font-semibold text-[#1a3b2b] hover:bg-[#e5eee8] dark:border-[#343c36] dark:bg-[#1c221e] dark:text-[#b8cfc0] dark:hover:bg-[#233128] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Headphones className="h-4 w-4" strokeWidth={2.3} />
-              <span>22s Previews</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => musicEngine.setOfflineOnly(!state.offlineOnly)}
+            aria-pressed={state.offlineOnly}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-[15px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors self-end ${
+              state.offlineOnly
+                ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                : 'border-[#cfc8b9] bg-[#f4f0e6] text-[#353e38] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#1c221e] dark:text-[#cfd5d0] dark:hover:bg-[#252d28]'
+            }`}
+          >
+            <WifiOff className="h-4 w-4" strokeWidth={2.3} />
+            <span>{state.offlineOnly ? 'Offline Only: On' : 'Offline Only'}</span>
+          </button>
         </div>
 
         {/* Big Accessible Primary Navigation Tabs (Stacked Rows) */}
@@ -1181,14 +1187,13 @@ export function MusicNowPlayingPage({
           aria-label="Music navigation"
           className="flex flex-col gap-2"
         >
-          {/* Top tier: Home · Browse · Artists · Favorites */}
+          {/* Top tier: Home · Browse · Artists */}
           <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
             {(
               [
                 { id: 'home', label: 'Home', icon: Home },
                 { id: 'browse', label: 'Browse', icon: Search },
                 { id: 'artists', label: `Artists (${artistProfiles.length})`, icon: UserRound },
-                { id: 'favorites', label: `Favorites (${favoriteTracks.length})`, icon: Heart },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -1221,7 +1226,7 @@ export function MusicNowPlayingPage({
             })}
           </div>
 
-          {/* Bottom tier: Offline · Library · Queue */}
+          {/* Middle tier: Offline · Library · Queue */}
           <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
             {(
               [
@@ -1262,6 +1267,32 @@ export function MusicNowPlayingPage({
                 </button>
               );
             })}
+          </div>
+
+          {/* Bottom tier: Favorites alone on its own line */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setNavTab('favorites');
+                setSelectedArtistKey(null);
+                requestAnimationFrame(() => {
+                  workspaceTopRef.current?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start',
+                  });
+                });
+              }}
+              aria-current={navTab === 'favorites' ? 'page' : undefined}
+              className={`inline-flex min-h-[46px] items-center gap-2.5 rounded-xl px-4 sm:px-5 py-2.5 text-base font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                navTab === 'favorites'
+                  ? 'bg-[#1a3b2b] text-[#fcfbf8] shadow-sm dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                  : 'bg-[#f1ede3] text-[#353d37] hover:bg-[#e7e1d4] dark:bg-[#1b211d] dark:text-[#c7cec9] dark:hover:bg-[#252d28]'
+              }`}
+            >
+              <Heart className="h-5 w-5" strokeWidth={2.2} />
+              <span>{`Favorites (${favoriteTracks.length})`}</span>
+            </button>
           </div>
         </nav>
       </header>
@@ -1324,21 +1355,9 @@ export function MusicNowPlayingPage({
 
                 {/* Clean Song Title & Clean Artist Name (NO genre attached to artist name) */}
                 <div className="space-y-1.5 text-center sm:text-left">
-                  <div className="flex items-start justify-between gap-2">
-                    <h2 className="min-w-0 flex-1 font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[#121614] dark:text-[#f5f2eb] leading-tight">
-                      {stageTrack.title}
-                    </h2>
-                    <button
-                      type="button"
-                      data-action-btn="true"
-                      onClick={() => openSongOptions(stageTrack)}
-                      aria-label={`More options for ${stageTrack.title}`}
-                      title="Song options"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#5a645d] hover:bg-[#ebe4d6] dark:text-[#9ea7a0] dark:hover:bg-[#252d28] cursor-pointer"
-                    >
-                      <MoreHorizontal className="h-5 w-5" />
-                    </button>
-                  </div>
+                  <h2 className="font-magazine text-[26px] sm:text-[34px] font-extrabold tracking-[-0.035em] text-[#121614] dark:text-[#f5f2eb] leading-[1.06]">
+                    {stageTrack.title}
+                  </h2>
 
                   {stageArtistProfile ? (
                     <button
@@ -1655,15 +1674,15 @@ export function MusicNowPlayingPage({
                         musicEngine.toggleSavedArtist(stageArtistProfile.key);
                         showActionToast(
                           stageArtistSaved
-                            ? `Removed ${stageArtistProfile.name} from Saved Mix`
-                            : `Saved ${stageArtistProfile.name} to Saved Mix`
+                            ? `Removed ${stageArtistProfile.name} from Saved Playlists`
+                            : `Saved ${stageArtistProfile.name} to Saved Playlists`
                         );
                       } else {
                         musicEngine.toggleSavedGenre(stageTrack.genre);
                         showActionToast(
                           stageGenreSaved
-                            ? `Removed ${stageTrack.genre} from Saved Mix`
-                            : `Saved ${stageTrack.genre} to Saved Mix`
+                            ? `Removed ${stageTrack.genre} from Saved Playlists`
+                            : `Saved ${stageTrack.genre} to Saved Playlists`
                         );
                       }
                     }}
@@ -1694,7 +1713,7 @@ export function MusicNowPlayingPage({
               {/* Compact Live Up Next Preview in Deck */}
               <div className="border-t border-[#e2dbcc] pt-4 dark:border-[#28302b] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold uppercase tracking-wider text-[#5b655e] dark:text-[#96a099]">
+                  <span className="font-magazine text-[24px] sm:text-[28px] font-extrabold leading-[1.05] tracking-[-0.032em] text-[#121614] dark:text-[#f2efe9]">
                     Up Next · {detailedQueue.totalUpcoming}
                   </span>
                   <button
@@ -1738,7 +1757,7 @@ export function MusicNowPlayingPage({
                             className="h-10 w-10 rounded-lg ring-1 ring-black/10 dark:ring-white/10"
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-semibold text-[#121614] dark:text-[#f0ede6]">
+                            <p className="truncate font-magazine text-sm font-extrabold tracking-[-0.022em] text-[#121614] dark:text-[#f0ede6]">
                               {track.title}
                             </p>
                             <p className="truncate text-xs font-medium text-[#5c665f] dark:text-[#9aa49d]">
@@ -1802,102 +1821,224 @@ export function MusicNowPlayingPage({
                 </div>
               </div>
 
-              {/* Recently Played */}
-              {recentTracks.length > 0 && (
-                <section className="space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <History className="h-5 w-5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
-                      <h3 className="font-display text-xl sm:text-2xl font-bold text-[#121614] dark:text-[#f0ede6]">
-                        Recently Played
+              {/* Saved Playlists (Saved Artists & Genres playable in order or shuffle) */}
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <ListMusic className="h-5 w-5 text-[#1a3b2b] dark:text-[#b8cfc0]" />
+                    <div>
+                      <h3 className="font-magazine text-xl sm:text-2xl font-extrabold tracking-[-0.025em] text-[#121614] dark:text-[#f0ede6]">
+                        Saved Playlists
                       </h3>
+                      <p className="text-sm font-medium text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+                        {hasSavedPlaylists
+                          ? `${savedArtistProfiles.length} ${savedArtistProfiles.length === 1 ? 'artist' : 'artists'} · ${savedGenreSummaries.length} ${savedGenreSummaries.length === 1 ? 'genre' : 'genres'} · ${savedMixTracks.length} songs`
+                          : 'Save any artist or genre to play them here in order or shuffled'}
+                      </p>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {recentTracks.slice(0, 6).map((track) => {
-                      const isCurrent = state.currentTrack?.id === track.id;
-                      const isPlayingHere = isCurrent && state.isPlaying;
-                      return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLibraryTab('saved');
+                      setNavTab('library');
+                    }}
+                    className="text-base font-semibold text-[#1a3b2b] hover:underline dark:text-[#b8cfc0] cursor-pointer"
+                  >
+                    Manage playlists →
+                  </button>
+                </div>
+
+                {hasSavedPlaylists ? (
+                  <div className="space-y-3.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={savedMixTracks.length === 0}
+                        onClick={() => musicEngine.playSavedGenresMix(false)}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+                      >
+                        <Play className="h-4 w-4 fill-current" />
+                        <span>Play All In Order</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savedMixTracks.length === 0}
+                        onClick={() => musicEngine.playSavedGenresMix(true)}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#f8f5ef] px-4 py-2 text-[15px] font-semibold text-[#171c19] hover:bg-[#eae3d4] disabled:opacity-45 dark:border-[#343c36] dark:bg-[#1d231f] dark:text-[#eae7e0] cursor-pointer"
+                      >
+                        <Shuffle className="h-4 w-4" />
+                        <span>Shuffle All</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {savedArtistProfiles.map((profile) => {
+                        const usableTracks = state.offlineOnly
+                          ? profile.tracks.filter((t) => downloadedIdSet.has(t.id))
+                          : profile.tracks;
+                        return (
+                          <div
+                            key={`home-saved-artist-${profile.key}`}
+                            className="flex flex-col justify-between gap-3 rounded-2xl border border-[#ddd6c7] bg-[#f8f5ef] p-4 dark:border-[#29302b] dark:bg-[#181d1a]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleOpenArtist(profile.key)}
+                              className="flex items-center gap-3 text-left cursor-pointer group"
+                            >
+                              <SongCoverThumb
+                                track={profile.tracks[0]}
+                                className="h-12 w-12 shrink-0 rounded-xl ring-1 ring-black/10 dark:ring-white/10"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-magazine text-base font-extrabold tracking-[-0.025em] text-[#121614] group-hover:text-[#1a3b2b] dark:text-[#f0ede6] dark:group-hover:text-[#b8cfc0]">
+                                  {profile.name}
+                                </p>
+                                <p className="truncate text-sm font-medium text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+                                  Artist playlist · {usableTracks.length}{' '}
+                                  {usableTracks.length === 1 ? 'song' : 'songs'}
+                                </p>
+                              </div>
+                            </button>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={usableTracks.length === 0}
+                                onClick={() =>
+                                  musicEngine.playArtistMix(profile.key, { shuffle: false })
+                                }
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1a3b2b] px-3.5 py-1.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+                              >
+                                <Play className="h-4 w-4 fill-current" />
+                                <span>Play</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={usableTracks.length === 0}
+                                onClick={() =>
+                                  musicEngine.playArtistMix(profile.key, { shuffle: true })
+                                }
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#ece7db] px-3.5 py-1.5 text-sm font-semibold text-[#232b26] hover:bg-[#e1dad0] disabled:opacity-45 dark:bg-[#232a25] dark:text-[#d5dbd7] cursor-pointer"
+                              >
+                                <Shuffle className="h-4 w-4" />
+                                <span>Shuffle</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => musicEngine.toggleSavedArtist(profile.key)}
+                                aria-label={`Remove ${profile.name} from Saved Playlists`}
+                                title="Remove from Saved Playlists"
+                                className="ml-auto flex h-10 w-10 items-center justify-center rounded-xl text-[#606a62] hover:bg-[#e6dfd2] hover:text-[#7c2828] dark:text-[#98a29b] dark:hover:bg-[#2a312c] dark:hover:text-[#efb8b8] cursor-pointer"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {savedGenreSummaries.map(({ genre, count, coverTracks }) => (
                         <div
-                          key={`recent-${track.id}`}
-                          {...getSongLongPressProps(track, recentTracks)}
-                          className={`flex select-none items-center gap-3 rounded-2xl border p-3 transition-colors ${
-                            isCurrent
-                              ? 'border-[#8fae9a] bg-[#e6efe9] dark:border-[#3f5948] dark:bg-[#1e2d24]'
-                              : 'border-[#ddd6c7] bg-[#f8f5ef] hover:bg-[#efeae0] dark:border-[#29302b] dark:bg-[#181d1a] dark:hover:bg-[#202723]'
-                          }`}
+                          key={`home-saved-genre-${genre}`}
+                          className="flex flex-col justify-between gap-3 rounded-2xl border border-[#ddd6c7] bg-[#f8f5ef] p-4 dark:border-[#29302b] dark:bg-[#181d1a]"
                         >
                           <button
                             type="button"
-                            onClick={(e) => {
-                              if (Date.now() < suppressClickUntilRef.current) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                return;
-                              }
-                              handlePlayFromContext(track, recentTracks);
-                            }}
-                            className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                            onClick={() => handleOpenGenre(genre)}
+                            className="flex items-center gap-3 text-left cursor-pointer group"
                           >
-                            <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl ring-1 ring-black/10 dark:ring-white/10">
-                              <SongCoverThumb track={track} className="h-14 w-14 rounded-xl" />
-                              <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-white">
-                                {isPlayingHere ? (
-                                  <Pause className="h-5 w-5 fill-current" />
-                                ) : (
-                                  <Play className="h-5 w-5 fill-current translate-x-[0.5px]" />
-                                )}
+                            {coverTracks[0] ? (
+                              <SongCoverThumb
+                                track={coverTracks[0]}
+                                className="h-12 w-12 shrink-0 rounded-xl ring-1 ring-black/10 dark:ring-white/10"
+                              />
+                            ) : (
+                              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#e6dfd1] text-[#667068] dark:bg-[#222925] dark:text-[#8e9891]">
+                                <Music className="h-5 w-5" />
                               </span>
-                            </div>
+                            )}
                             <div className="min-w-0 flex-1">
-                              <p className="truncate text-base font-bold text-[#121614] dark:text-[#f0ede6]">
-                                {track.title}
+                              <p className="truncate font-magazine text-base font-extrabold tracking-[-0.025em] text-[#121614] group-hover:text-[#1a3b2b] dark:text-[#f0ede6] dark:group-hover:text-[#b8cfc0]">
+                                {genre}
                               </p>
-                              <p className="truncate text-sm font-medium text-[#566058] dark:text-[#9ea7a0]">
-                                {track.artist}
+                              <p className="truncate text-sm font-medium text-[#5c665f] dark:text-[#98a29b] tabular-nums">
+                                Genre playlist · {count} {count === 1 ? 'song' : 'songs'}
                               </p>
                             </div>
                           </button>
-
-                          <button
-                            type="button"
-                            data-action-btn="true"
-                            onClick={() => handlePlayNextTrack(track)}
-                            aria-label={`Play ${track.title} next`}
-                            title="Play Next"
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e1dad0] hover:text-[#1a3b2b] dark:text-[#a2aba4] dark:hover:bg-[#2b332e] dark:hover:text-[#d2e7da] cursor-pointer"
-                          >
-                            <ListStart className="h-5 w-5" />
-                          </button>
-                          <button
-                            type="button"
-                            data-action-btn="true"
-                            onClick={() => handleAddToQueueTrack(track)}
-                            aria-label={`Add ${track.title} to queue`}
-                            title="Add to Queue"
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e1dad0] hover:text-[#1a3b2b] dark:text-[#a2aba4] dark:hover:bg-[#2b332e] dark:hover:text-[#d2e7da] cursor-pointer"
-                          >
-                            <ListPlus className="h-5 w-5" />
-                          </button>
-                          <button
-                            type="button"
-                            data-action-btn="true"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openSongOptions(track, recentTracks);
-                            }}
-                            aria-label={`More options for ${track.title}`}
-                            title="More options"
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e1dad0] hover:text-[#121614] dark:text-[#a2aba4] dark:hover:bg-[#2b332e] dark:hover:text-[#f0ede6] cursor-pointer"
-                          >
-                            <MoreHorizontal className="h-5 w-5" />
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={count === 0}
+                              onClick={() =>
+                                musicEngine.playTrackList(
+                                  MUSIC_CATALOG.filter((t) => t.genre === genre),
+                                  { shuffle: false, filter: genre }
+                                )
+                              }
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1a3b2b] px-3.5 py-1.5 text-sm font-semibold text-[#fcfbf8] hover:bg-[#122a1e] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
+                            >
+                              <Play className="h-4 w-4 fill-current" />
+                              <span>Play</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={count === 0}
+                              onClick={() => musicEngine.playShuffleMix(genre)}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#ece7db] px-3.5 py-1.5 text-sm font-semibold text-[#232b26] hover:bg-[#e1dad0] disabled:opacity-45 dark:bg-[#232a25] dark:text-[#d5dbd7] cursor-pointer"
+                            >
+                              <Shuffle className="h-4 w-4" />
+                              <span>Shuffle</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => musicEngine.toggleSavedGenre(genre)}
+                              aria-label={`Remove ${genre} from Saved Playlists`}
+                              title="Remove from Saved Playlists"
+                              className="ml-auto flex h-10 w-10 items-center justify-center rounded-xl text-[#606a62] hover:bg-[#e6dfd2] hover:text-[#7c2828] dark:text-[#98a29b] dark:hover:bg-[#2a312c] dark:hover:text-[#efb8b8] cursor-pointer"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
                         </div>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
-                </section>
-              )}
+                ) : (
+                  <div className="flex flex-col gap-4 rounded-2xl border border-[#ddd6c7] bg-[#f8f5ef] p-5 sm:flex-row sm:items-center sm:justify-between dark:border-[#29302b] dark:bg-[#181d1a]">
+                    <div className="space-y-1">
+                      <p className="text-base font-bold text-[#121614] dark:text-[#f0ede6]">
+                        No saved artists or genres yet
+                      </p>
+                      <p className="text-sm text-[#5c665f] dark:text-[#98a29b]">
+                        Tap Save on any artist or genre and it appears right here as a playlist you can play in order or shuffle.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setNavTab('artists')}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                      >
+                        <UserRound className="h-4 w-4" />
+                        <span>Browse Artists</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLibraryTab('saved');
+                          setNavTab('library');
+                        }}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#171c19] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#202723] dark:text-[#eae7e0] cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="h-4 w-4" />
+                        <span>Pick Genres</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
 
               {/* Offline Music Showcase Section on Home */}
               <section className="space-y-4">
@@ -2002,7 +2143,7 @@ export function MusicNowPlayingPage({
                                 </span>
                               </div>
                               <div className="min-w-0 flex-1">
-                                <p className="truncate text-base font-bold text-[#121614] dark:text-[#f0ede6]">
+                                <p className="truncate font-magazine text-base sm:text-[17px] font-extrabold tracking-[-0.025em] text-[#121614] dark:text-[#f0ede6]">
                                   {track.title}
                                 </p>
                                 <p className="truncate text-sm font-medium text-[#566058] dark:text-[#9ea7a0] tabular-nums">
@@ -2010,30 +2151,6 @@ export function MusicNowPlayingPage({
                                   {size ? ` · ${formatBytes(size)}` : ' · Offline'}
                                 </p>
                               </div>
-                            </button>
-
-                            <button
-                              type="button"
-                              data-action-btn="true"
-                              onClick={() => handlePlayNextTrack(track)}
-                              aria-label={`Play ${track.title} next`}
-                              title="Play Next"
-                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e1dad0] hover:text-[#1a3b2b] dark:text-[#a2aba4] dark:hover:bg-[#2b332e] dark:hover:text-[#d2e7da] cursor-pointer"
-                            >
-                              <ListStart className="h-5 w-5" />
-                            </button>
-                            <button
-                              type="button"
-                              data-action-btn="true"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openSongOptions(track, offlineTracks);
-                              }}
-                              aria-label={`More options for ${track.title}`}
-                              title="More options"
-                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e1dad0] hover:text-[#121614] dark:text-[#a2aba4] dark:hover:bg-[#2b332e] dark:hover:text-[#f0ede6] cursor-pointer"
-                            >
-                              <MoreHorizontal className="h-5 w-5" />
                             </button>
                           </div>
                         );
@@ -2182,13 +2299,13 @@ export function MusicNowPlayingPage({
                               musicEngine.toggleSavedGenre(genre);
                               showActionToast(
                                 isGenreSaved
-                                  ? `Removed ${genre} from Saved Mix`
-                                  : `Saved ${genre} to Saved Mix`
+                                  ? `Removed ${genre} from Saved Playlists`
+                                  : `Saved ${genre} to Saved Playlists`
                               );
                             }}
                             aria-pressed={isGenreSaved}
-                            aria-label={isGenreSaved ? `Remove ${genre} from Saved Mix` : `Save ${genre} to mix`}
-                            title={isGenreSaved ? 'Saved in mix' : 'Save to Mix'}
+                            aria-label={isGenreSaved ? `Remove ${genre} from Saved Playlists` : `Save ${genre} to Playlists`}
+                            title={isGenreSaved ? 'Saved Playlist' : 'Save to Playlists'}
                             className={`flex h-10 w-10 items-center justify-center rounded-xl cursor-pointer ${
                               isGenreSaved
                                 ? 'bg-[#dce8df] text-[#1a3b2b] dark:bg-[#233529] dark:text-[#b8cfc0]'
@@ -2401,8 +2518,8 @@ export function MusicNowPlayingPage({
                         musicEngine.toggleSavedGenre(selectedGenre);
                         showActionToast(
                           already
-                            ? `Removed ${selectedGenre} from Saved Mix`
-                            : `Saved ${selectedGenre} to Saved Mix`
+                            ? `Removed ${selectedGenre} from Saved Playlists`
+                            : `Saved ${selectedGenre} to Saved Playlists`
                         );
                       }}
                       className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-[15px] font-semibold cursor-pointer whitespace-nowrap ${
@@ -2417,7 +2534,7 @@ export function MusicNowPlayingPage({
                         <Plus className="h-4 w-4" />
                       )}
                       <span>
-                        {savedGenreSet.has(selectedGenre) ? 'Saved in Mix' : 'Save Genre'}
+                        {savedGenreSet.has(selectedGenre) ? 'Saved Playlist' : 'Save Genre'}
                       </span>
                     </button>
                   )}
@@ -2856,7 +2973,7 @@ export function MusicNowPlayingPage({
                       },
                       {
                         id: 'saved',
-                        label: `Saved Mix (${savedMixTracks.length})`,
+                        label: `Playlists (${savedArtistProfiles.length + savedGenreSummaries.length})`,
                       },
                     ] as const
                   ).map((sub) => (
@@ -3082,7 +3199,17 @@ export function MusicNowPlayingPage({
 
               {/* Saved Offline Tracklist */}
               <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19]">
-                {offlineTracks.length === 0 ? (
+                {offlineTracks.length === 0 && !state.offlineHydrated ? (
+                  <div className="px-6 py-12 text-center space-y-2.5">
+                    <Loader2
+                      className="mx-auto h-7 w-7 animate-spin text-[#1a3b2b] dark:text-[#b8cfc0]"
+                      aria-hidden="true"
+                    />
+                    <p className="text-base font-medium text-[#5c665f] dark:text-[#98a29b]">
+                      Checking this device for saved offline songs...
+                    </p>
+                  </div>
+                ) : offlineTracks.length === 0 ? (
                   <div className="px-6 py-12 text-center space-y-2.5">
                     <HardDrive
                       className="mx-auto h-9 w-9 text-[#1a3b2b] dark:text-[#b8cfc0]"
@@ -3110,6 +3237,47 @@ export function MusicNowPlayingPage({
                   )
                 )}
               </div>
+
+              {/* Account-remembered offline songs not currently stored on this device/origin */}
+              {cloudOnlyOfflineTracks.length > 0 && (
+                <div className="space-y-3 pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#d6cfc0] bg-[#f4efe5] p-4 dark:border-[#2a312c] dark:bg-[#191f1b]">
+                    <div className="space-y-0.5">
+                      <h3 className="font-display text-lg sm:text-xl font-bold text-[#121614] dark:text-[#f0ede6]">
+                        Previously Saved on Your Account ({cloudOnlyOfflineTracks.length})
+                      </h3>
+                      <p className="text-sm text-[#5c665f] dark:text-[#98a29b]">
+                        These songs were saved offline on another device or earlier browser session. Restore them to play with zero mobile data here.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={batchDownloading}
+                      onClick={() =>
+                        void handleDownloadBatchOffline(
+                          cloudOnlyOfflineTracks,
+                          `Restoring ${cloudOnlyOfflineTracks.length} offline ${cloudOnlyOfflineTracks.length === 1 ? 'song' : 'songs'}...`
+                        )
+                      }
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
+                    >
+                      {batchDownloading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                      <span>Restore All Offline</span>
+                    </button>
+                  </div>
+                  <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19]">
+                    {cloudOnlyOfflineTracks.map((track, idx) =>
+                      renderTrackRow(track, idx, cloudOnlyOfflineTracks, {
+                        showGenre: true,
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Ready to Save Offline Suggestions Shelf */}
               {quickDownloadSuggestions.length > 0 && (
@@ -3193,7 +3361,7 @@ export function MusicNowPlayingPage({
                     },
                     {
                       id: 'saved',
-                      label: `Saved Mix (${savedMixTracks.length})`,
+                      label: `Playlists (${savedArtistProfiles.length + savedGenreSummaries.length})`,
                     },
                   ] as const
                 ).map((sub) => (
@@ -3280,16 +3448,16 @@ export function MusicNowPlayingPage({
                 </div>
               )}
 
-              {/* Saved Mix (Genres & Artists combined) Subtab */}
+              {/* Saved Playlists (Saved Artists & Genres playable in order or shuffle) */}
               {libraryTab === 'saved' && (
                 <div className="space-y-6">
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#ded7c8] bg-[#f4efe5] px-4 py-3.5 dark:border-[#2a312c] dark:bg-[#191f1b]">
                     <div>
-                      <h2 className="font-display text-xl font-bold text-[#121614] dark:text-[#f0ede6]">
-                        Custom Saved Mix
+                      <h2 className="font-magazine text-xl sm:text-2xl font-extrabold tracking-[-0.025em] text-[#121614] dark:text-[#f0ede6]">
+                        Saved Playlists
                       </h2>
                       <p className="text-sm text-[#5c665f] dark:text-[#98a29b] tabular-nums">
-                        {state.savedGenres.length} genres · {savedArtistProfiles.length} artists · {savedMixTracks.length} songs
+                        {savedArtistProfiles.length} {savedArtistProfiles.length === 1 ? 'artist' : 'artists'} · {savedGenreSummaries.length} {savedGenreSummaries.length === 1 ? 'genre' : 'genres'} · {savedMixTracks.length} songs combined
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -3300,7 +3468,7 @@ export function MusicNowPlayingPage({
                         className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1a3b2b] px-4 py-2 text-[15px] font-semibold text-[#fcfbf8] disabled:opacity-45 dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer"
                       >
                         <Play className="h-4 w-4 fill-current" />
-                        <span>Play Mix</span>
+                        <span>Play All In Order</span>
                       </button>
                       <button
                         type="button"
@@ -3309,25 +3477,25 @@ export function MusicNowPlayingPage({
                         className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#c9c2b2] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#171c19] disabled:opacity-45 dark:border-[#343c36] dark:bg-[#202723] dark:text-[#eae7e0] cursor-pointer"
                       >
                         <Shuffle className="h-4 w-4" />
-                        <span>Shuffle Mix</span>
+                        <span>Shuffle All</span>
                       </button>
-                      {(state.savedGenres.length > 0 || savedArtistProfiles.length > 0) && (
+                      {hasSavedPlaylists && (
                         <button
                           type="button"
                           onClick={() => musicEngine.clearAllSavedMix()}
                           className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#d6b8b8] bg-[#fcfbf8] px-4 py-2 text-[15px] font-semibold text-[#7c2828] hover:bg-[#f6e6e6] dark:border-[#4c3434] dark:bg-[#202723] dark:text-[#efb8b8] cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
-                          <span>Clear Mix</span>
+                          <span>Clear All</span>
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Genre Picker */}
+                  {/* Genre Picker (directly under Saved Playlists summary) */}
                   <div className="space-y-2.5">
                     <h3 className="text-base font-bold text-[#121614] dark:text-[#f0ede6]">
-                      Toggle Saved Genres
+                      Add or Remove Genres
                     </h3>
                     <div className="flex flex-wrap gap-2">
                       {allMusicGenres.map((genre) => {
@@ -3352,32 +3520,44 @@ export function MusicNowPlayingPage({
                     </div>
                   </div>
 
-                  {savedArtistProfiles.length > 0 && (
-                    <div className="space-y-2.5">
-                      <h3 className="text-base font-bold text-[#121614] dark:text-[#f0ede6]">
-                        Saved Artists
-                      </h3>
-                      <div className="flex flex-wrap gap-2">
-                        {savedArtistProfiles.map((p) => (
+                  {/* Artist Picker (just under the genres) */}
+                  <div className="space-y-2.5">
+                    <h3 className="text-base font-bold text-[#121614] dark:text-[#f0ede6]">
+                      Add or Remove Artists
+                    </h3>
+                    <div className="flex flex-wrap gap-2">
+                      {artistProfiles.map((profile) => {
+                        const active = savedArtistSet.has(profile.key);
+                        return (
                           <button
-                            key={p.key}
+                            key={`picker-artist-${profile.key}`}
                             type="button"
-                            onClick={() => musicEngine.toggleSavedArtist(p.key)}
-                            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#1a3b2b] bg-[#dce8df] px-4 py-2 text-[15px] font-semibold text-[#153525] dark:border-[#b8cfc0] dark:bg-[#213328] dark:text-[#cfe6d7] cursor-pointer"
+                            onClick={() => musicEngine.toggleSavedArtist(profile.key)}
+                            aria-pressed={active}
+                            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2 text-sm sm:text-[15px] font-semibold cursor-pointer transition-colors ${
+                              active
+                                ? 'border-[#1a3b2b] bg-[#1a3b2b] text-[#fcfbf8] dark:border-[#b8cfc0] dark:bg-[#b8cfc0] dark:text-[#141f19]'
+                                : 'border-[#cfc8b9] bg-[#f8f5ef] text-[#2b342e] hover:bg-[#eae3d4] dark:border-[#343c36] dark:bg-[#181d1a] dark:text-[#d5dbd7]'
+                            }`}
                           >
-                            <span>{p.name}</span>
-                            <X className="h-4 w-4" />
+                            {active ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                            <span>{profile.name}</span>
                           </button>
-                        ))}
-                      </div>
+                        );
+                      })}
                     </div>
-                  )}
+                  </div>
 
                   {savedMixTracks.length > 0 && (
-                    <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19]">
-                      {savedMixTracks.map((track, idx) =>
-                        renderTrackRow(track, idx, savedMixTracks, { showGenre: true })
-                      )}
+                    <div className="space-y-3">
+                      <h3 className="text-base font-bold text-[#121614] dark:text-[#f0ede6]">
+                        All Songs in Saved Playlists ({savedMixTracks.length})
+                      </h3>
+                      <div className="divide-y divide-[#e7e0d2] rounded-3xl border border-[#d6cfc0] bg-[#fcfbf8] dark:divide-[#252c27] dark:border-[#2a312c] dark:bg-[#171c19]">
+                        {savedMixTracks.map((track, idx) =>
+                          renderTrackRow(track, idx, savedMixTracks, { showGenre: true })
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -3710,7 +3890,7 @@ export function MusicNowPlayingPage({
                               className="h-12 w-12 shrink-0 rounded-xl ring-1 ring-black/10 dark:ring-white/10"
                             />
                             <div className="min-w-0 flex-1">
-                              <p className="truncate text-base sm:text-[17px] font-semibold text-[#121614] dark:text-[#f0ede6]">
+                              <p className="truncate font-magazine text-[16px] sm:text-[18px] font-extrabold tracking-[-0.025em] text-[#121614] dark:text-[#f0ede6]">
                                 {track.title}
                               </p>
                               <p className="truncate text-sm sm:text-[15px] font-medium text-[#566058] dark:text-[#9ea7a0]">
@@ -3734,17 +3914,6 @@ export function MusicNowPlayingPage({
                                 <ListStart className="h-5 w-5" />
                               </button>
                             )}
-
-                            <button
-                              type="button"
-                              data-action-btn="true"
-                              onClick={() => openSongOptions(track)}
-                              aria-label={`Options for ${track.title}`}
-                              title="Song options"
-                              className="flex h-11 w-11 items-center justify-center rounded-xl text-[#4c564f] hover:bg-[#e5dfd3] dark:text-[#a2aba4] dark:hover:bg-[#272f2a] cursor-pointer"
-                            >
-                              <MoreHorizontal className="h-5 w-5" />
-                            </button>
 
                             <button
                               type="button"
@@ -3804,16 +3973,16 @@ export function MusicNowPlayingPage({
             musicEngine.toggleSavedArtist(ap.key);
             showActionToast(
               wasSaved
-                ? `Removed ${ap.name} from Saved Mix`
-                : `Saved ${ap.name} to Saved Mix`
+                ? `Removed ${ap.name} from Saved Playlists`
+                : `Saved ${ap.name} to Saved Playlists`
             );
           } else {
             const wasSaved = savedGenreSet.has(t.genre);
             musicEngine.toggleSavedGenre(t.genre);
             showActionToast(
               wasSaved
-                ? `Removed ${t.genre} from Saved Mix`
-                : `Saved ${t.genre} to Saved Mix`
+                ? `Removed ${t.genre} from Saved Playlists`
+                : `Saved ${t.genre} to Saved Playlists`
             );
           }
         }}

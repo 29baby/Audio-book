@@ -100,7 +100,7 @@ export function SongOptionsSheet({
             className="h-14 w-14 shrink-0 rounded-xl ring-1 ring-black/10 dark:ring-white/10"
           />
           <div className="min-w-0 flex-1">
-            <h3 className="truncate font-display text-lg sm:text-xl font-bold text-[#121614] dark:text-[#f2efe9]">
+            <h3 className="truncate font-magazine text-xl sm:text-2xl font-extrabold tracking-[-0.028em] text-[#121614] dark:text-[#f2efe9]">
               {track.title}
             </h3>
             <p className="truncate text-sm sm:text-base font-medium text-[#525c55] dark:text-[#a2aba4]">

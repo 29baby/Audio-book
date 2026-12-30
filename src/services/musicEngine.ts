@@ -7,8 +7,9 @@ import {
   clearAllOfflineTracks,
   deleteOfflineTrack,
   getOfflineTrackBlob,
-  listOfflineTrackMeta,
+  listOfflineTrackMetaDetailed,
   saveOfflineTrack,
+  type OfflineTrackMeta,
 } from './musicOfflineStore';
 import {
   clearStoredTrackCovers,
@@ -39,6 +40,9 @@ export interface MusicPlayerState {
   downloadedSizes: Record<string, number>;
   downloadingMap: Record<string, number>;
   offlineBytes: number;
+  offlineHydrated: boolean;
+  offlineMeta: OfflineTrackMeta[];
+  cloudDownloadedIds: string[];
   offlineOnly: boolean;
   isPlayingOffline: boolean;
   isPlaying: boolean;
@@ -441,6 +445,9 @@ class MusicPlayerEngine {
   private savedArtists = new Set<string>();
   private downloadedIds = new Set<string>();
   private downloadedSizes = new Map<string, number>();
+  private offlineMetaMap = new Map<string, OfflineTrackMeta>();
+  private offlineHydrated = false;
+  private offlineHydratePromise: Promise<void> | null = null;
   private downloadingMap = new Map<string, number>();
   private downloadInFlight = new Map<string, Promise<boolean>>();
   private offlineBytes = 0;
@@ -607,7 +614,7 @@ class MusicPlayerEngine {
       });
       window.setTimeout(() => {
         void this.hydrateOfflineIndex();
-      }, 150);
+      }, 0);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
           if (this.currentTrack) {
@@ -615,13 +622,17 @@ class MusicPlayerEngine {
           }
           return;
         }
-        if (
-          document.visibilityState === 'visible' &&
-          this.audioCtx &&
-          this.audioCtx.state !== 'running' &&
-          (this.isPlaying || this.previewPlaying)
-        ) {
-          void this.audioCtx.resume().catch(() => {});
+        if (document.visibilityState === 'visible') {
+          if (!this.offlineHydrated || this.downloadedIds.size === 0) {
+            void this.refreshOfflineIndex();
+          }
+          if (
+            this.audioCtx &&
+            this.audioCtx.state !== 'running' &&
+            (this.isPlaying || this.previewPlaying)
+          ) {
+            void this.audioCtx.resume().catch(() => {});
+          }
         }
       });
       window.addEventListener('pagehide', () => {
@@ -1092,44 +1103,69 @@ class MusicPlayerEngine {
     });
   }
 
+  public refreshOfflineIndex(): Promise<void> {
+    return this.hydrateOfflineIndex();
+  }
+
   private async hydrateOfflineIndex(): Promise<void> {
-    const metaList = await listOfflineTrackMeta();
-    this.downloadedIds.clear();
-    this.downloadedSizes.clear();
-    let total = 0;
-    for (const item of metaList) {
-      this.downloadedIds.add(item.id);
-      this.downloadedSizes.set(item.id, item.sizeBytes);
-      total += item.sizeBytes;
-    }
-    this.offlineBytes = total;
-    if (this.genreFilter === 'Offline') {
-      this.rebuildQueue(this.currentTrack?.id, true);
-    }
-    // Pre-warm at most the current track (if offline) and the most recent saved track
-    const warmIds: string[] = [];
-    if (this.currentTrack?.id && this.downloadedIds.has(this.currentTrack.id)) {
-      warmIds.push(this.currentTrack.id);
-    }
-    for (const item of metaList) {
-      if (warmIds.length >= 2) break;
-      if (!warmIds.includes(item.id)) warmIds.push(item.id);
-    }
-    for (const id of warmIds) {
-      this.warmOfflineTrack(id);
-    }
-    // Hydrate cached album covers from IndexedDB and gently backfill missing covers (capped per session)
-    void hydrateTrackCoversFromIdb().then(async () => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      let fetched = 0;
-      for (const item of metaList) {
-        if (fetched >= 10) break;
-        if (getCachedTrackCoverUrl(item.id)) continue;
-        fetched += 1;
-        await ensureTrackCover(item.id);
+    if (this.offlineHydratePromise) return this.offlineHydratePromise;
+
+    const task = (async () => {
+      try {
+        const res = await listOfflineTrackMetaDetailed();
+        if (!res.ok) {
+          // Keep any previously loaded downloads intact if IndexedDB timed out or was busy
+          this.offlineHydrated = true;
+          this.emit();
+          return;
+        }
+        const metaList = res.items;
+        this.downloadedIds.clear();
+        this.downloadedSizes.clear();
+        this.offlineMetaMap.clear();
+        let total = 0;
+        for (const item of metaList) {
+          this.downloadedIds.add(item.id);
+          this.downloadedSizes.set(item.id, item.sizeBytes);
+          this.offlineMetaMap.set(item.id, item);
+          total += item.sizeBytes;
+        }
+        this.offlineBytes = total;
+        this.offlineHydrated = true;
+        if (this.genreFilter === 'Offline') {
+          this.rebuildQueue(this.currentTrack?.id, true);
+        }
+        // Pre-warm at most the current track (if offline) and the most recent saved track
+        const warmIds: string[] = [];
+        if (this.currentTrack?.id && this.downloadedIds.has(this.currentTrack.id)) {
+          warmIds.push(this.currentTrack.id);
+        }
+        for (const item of metaList) {
+          if (warmIds.length >= 2) break;
+          if (!warmIds.includes(item.id)) warmIds.push(item.id);
+        }
+        for (const id of warmIds) {
+          this.warmOfflineTrack(id);
+        }
+        // Hydrate cached album covers from IndexedDB and gently backfill missing covers (capped per session)
+        void hydrateTrackCoversFromIdb().then(async () => {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          let fetched = 0;
+          for (const item of metaList) {
+            if (fetched >= 10) break;
+            if (getCachedTrackCoverUrl(item.id)) continue;
+            fetched += 1;
+            await ensureTrackCover(item.id);
+          }
+        });
+        this.emit();
+      } finally {
+        this.offlineHydratePromise = null;
       }
-    });
-    this.emit();
+    })();
+
+    this.offlineHydratePromise = task;
+    return task;
   }
 
   private savePositionLocally(): void {
@@ -1333,6 +1369,7 @@ class MusicPlayerEngine {
         uid
       );
       this.emit();
+      void this.refreshOfflineIndex();
     } finally {
       this.cloudEmitSuppressed = false;
     }
@@ -1421,10 +1458,9 @@ class MusicPlayerEngine {
       );
     }
     if (genre === 'Offline') {
-      const byId = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
       const ordered: MusicTrack[] = [];
       for (const id of this.downloadedIds) {
-        const track = byId.get(id);
+        const track = this.findTrackById(id);
         if (track) ordered.push(track);
       }
       return ordered;
@@ -1433,7 +1469,30 @@ class MusicPlayerEngine {
   }
 
   private findTrackById(id: string): MusicTrack | null {
-    return MUSIC_CATALOG.find((t) => t.id === id) ?? null;
+    const exact = MUSIC_CATALOG.find((t) => t.id === id);
+    if (exact) return exact;
+    const meta = this.offlineMetaMap.get(id);
+    if (!meta) return null;
+    const normTitle = meta.title.trim().toLowerCase();
+    const normArtist = meta.artist.trim().toLowerCase();
+    const byName = MUSIC_CATALOG.find(
+      (t) =>
+        t.title.trim().toLowerCase() === normTitle &&
+        t.artist.trim().toLowerCase() === normArtist
+    );
+    if (byName) {
+      return {
+        ...byName,
+        id: meta.id,
+      };
+    }
+    return {
+      id: meta.id,
+      title: meta.title || 'Untitled Track',
+      artist: meta.artist || 'Unknown Artist',
+      genre: (meta.genre || 'Hits') as MusicGenre,
+      streamUrl: `/api/music/stream/${encodeURIComponent(meta.id)}`,
+    };
   }
 
   private recordHistory(trackId: string): void {
@@ -1877,6 +1936,9 @@ class MusicPlayerEngine {
       downloadedSizes: sizesObj,
       downloadingMap: downloadingObj,
       offlineBytes: this.offlineBytes,
+      offlineHydrated: this.offlineHydrated,
+      offlineMeta: Array.from(this.offlineMetaMap.values()).sort((a, b) => b.savedAt - a.savedAt),
+      cloudDownloadedIds: Array.from(this.cloudSavedOfflineIds),
       offlineOnly: this.offlineOnly,
       isPlayingOffline: this.isPlayingOffline,
       isPlaying: this.isPlaying,
@@ -2828,6 +2890,7 @@ class MusicPlayerEngine {
         // Prepend so newly downloaded songs appear at the top (newest first)
         this.downloadedIds = new Set([track.id, ...this.downloadedIds]);
         this.downloadedSizes.set(track.id, meta.sizeBytes);
+        this.offlineMetaMap.set(track.id, meta);
         this.offlineBytes = Math.max(0, this.offlineBytes - prevSize + meta.sizeBytes);
         this.cloudSavedOfflineIds = new Set([track.id, ...this.cloudSavedOfflineIds]);
         if (this.genreFilter === 'Offline') {
@@ -2872,6 +2935,7 @@ class MusicPlayerEngine {
     this.downloadedIds.delete(trackId);
     this.cloudSavedOfflineIds.delete(trackId);
     this.downloadedSizes.delete(trackId);
+    this.offlineMetaMap.delete(trackId);
     this.offlineBytes = Math.max(0, this.offlineBytes - prevSize);
     if (this.currentTrack?.id === trackId && this.isPlayingOffline) {
       this.isPlayingOffline = false;
@@ -2891,6 +2955,7 @@ class MusicPlayerEngine {
     this.downloadedIds.clear();
     this.cloudSavedOfflineIds.clear();
     this.downloadedSizes.clear();
+    this.offlineMetaMap.clear();
     this.offlineBytes = 0;
     this.isPlayingOffline = false;
     if (this.genreFilter === 'Offline') {

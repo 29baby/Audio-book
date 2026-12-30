@@ -990,10 +990,10 @@ export function MusicLibrarySection({ id, onOpenMusicPage }: MusicLibrarySection
 
                     <div className="min-w-0 flex-1">
                       <p
-                        className={`truncate text-sm ${
+                        className={`truncate font-magazine text-[15px] font-extrabold tracking-[-0.022em] ${
                           isCurrent || isRowPreviewPlaying
-                            ? 'font-semibold text-[#163626] dark:text-[#cde3d5]'
-                            : 'font-medium text-[#171c19] dark:text-[#eae7e0]'
+                            ? 'text-[#163626] dark:text-[#cde3d5]'
+                            : 'text-[#171c19] dark:text-[#eae7e0]'
                         }`}
                       >
                         {track.title}

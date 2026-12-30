@@ -40,7 +40,7 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
     const timer = window.setTimeout(() => {
       dbPromise = null;
       finish(null);
-    }, 3500);
+    }, 10000);
 
     try {
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
@@ -95,52 +95,120 @@ function extractMeta(row: Partial<StoredOfflineTrack> | undefined): OfflineTrack
   };
 }
 
-export async function listOfflineTrackMeta(): Promise<OfflineTrackMeta[]> {
-  const db = await openOfflineDb();
-  if (!db) return [];
+function hasStoredBlob(row: Partial<StoredOfflineTrack> | undefined): boolean {
+  if (!row) return false;
+  if (row.blob instanceof Blob && row.blob.size > 0) return true;
+  if (row.blob) {
+    const byteLength = (row.blob as unknown as { byteLength?: number }).byteLength;
+    if (typeof byteLength === 'number') return byteLength > 0;
+  }
+  return false;
+}
 
-  // Fast path: read lightweight metadata-only store without loading audio Blobs
-  if (db.objectStoreNames.contains(META_STORE_NAME)) {
-    const fastMeta = await new Promise<OfflineTrackMeta[] | null>((resolve) => {
+export async function listOfflineTrackMetaDetailed(): Promise<{
+  ok: boolean;
+  items: OfflineTrackMeta[];
+}> {
+  const db = await openOfflineDb();
+  if (!db) return { ok: false, items: [] };
+
+  const hasMetaStore = db.objectStoreNames.contains(META_STORE_NAME);
+  const hasTrackStore = db.objectStoreNames.contains(STORE_NAME);
+  if (!hasTrackStore) return { ok: true, items: [] };
+
+  // Fast path: verify track_meta IDs match tracks store keys exactly (loads zero Blobs!)
+  if (hasMetaStore) {
+    const fastCheck = await new Promise<{
+      meta: OfflineTrackMeta[];
+      trackKeys: string[];
+    } | null>((resolve) => {
       try {
-        const tx = db.transaction(META_STORE_NAME, 'readonly');
-        const req = tx.objectStore(META_STORE_NAME).getAll();
-        req.onsuccess = () => {
-          const rows = Array.isArray(req.result) ? req.result : [];
-          const parsed = rows
-            .map((r) => extractMeta(r as Partial<StoredOfflineTrack>))
-            .filter((m): m is OfflineTrackMeta => Boolean(m))
-            .sort((a, b) => b.savedAt - a.savedAt);
-          resolve(parsed);
+        const tx = db.transaction([META_STORE_NAME, STORE_NAME], 'readonly');
+        let meta: OfflineTrackMeta[] = [];
+        let trackKeys: string[] = [];
+        let doneCount = 0;
+
+        const maybeFinish = () => {
+          doneCount += 1;
+          if (doneCount === 2) resolve({ meta, trackKeys });
         };
-        req.onerror = () => resolve(null);
+
+        const metaReq = tx.objectStore(META_STORE_NAME).getAll();
+        metaReq.onsuccess = () => {
+          const rows = Array.isArray(metaReq.result) ? metaReq.result : [];
+          meta = rows
+            .map((r) => extractMeta(r as Partial<StoredOfflineTrack>))
+            .filter((m): m is OfflineTrackMeta => Boolean(m));
+          maybeFinish();
+        };
+        metaReq.onerror = () => resolve(null);
+
+        const keysReq = tx.objectStore(STORE_NAME).getAllKeys();
+        keysReq.onsuccess = () => {
+          trackKeys = Array.isArray(keysReq.result)
+            ? keysReq.result.filter((k): k is string => typeof k === 'string')
+            : [];
+          maybeFinish();
+        };
+        keysReq.onerror = () => resolve(null);
       } catch {
         resolve(null);
       }
     });
-    if (fastMeta && fastMeta.length > 0) {
-      return fastMeta;
+
+    if (fastCheck) {
+      const metaIdSet = new Set(fastCheck.meta.map((m) => m.id));
+      const trackKeySet = new Set(fastCheck.trackKeys);
+      const exactMatch =
+        metaIdSet.size === trackKeySet.size &&
+        fastCheck.trackKeys.every((k) => metaIdSet.has(k));
+
+      if (exactMatch) {
+        const sorted = [...fastCheck.meta].sort((a, b) => b.savedAt - a.savedAt);
+        return { ok: true, items: sorted };
+      }
     }
   }
 
-  // First-time upgrade or empty meta store: stream tracks via cursor without retaining Blobs in an array
-  return new Promise<OfflineTrackMeta[]>((resolve) => {
+  // Upgrade, partial meta store, or legacy v1 downloads: stream tracks via cursor and backfill track_meta
+  return new Promise<{ ok: boolean; items: OfflineTrackMeta[] }>((resolve) => {
     try {
-      const hasMetaStore = db.objectStoreNames.contains(META_STORE_NAME);
       const stores = hasMetaStore ? [STORE_NAME, META_STORE_NAME] : [STORE_NAME];
       const tx = db.transaction(stores, hasMetaStore ? 'readwrite' : 'readonly');
       const tracksStore = tx.objectStore(STORE_NAME);
       const metaStore = hasMetaStore ? tx.objectStore(META_STORE_NAME) : null;
       const metaList: OfflineTrackMeta[] = [];
+      const seenIds = new Set<string>();
 
       const req = tracksStore.openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
-        if (!cursor) return;
+        if (!cursor) {
+          if (metaStore) {
+            const pruneReq = metaStore.getAllKeys();
+            pruneReq.onsuccess = () => {
+              const keys = Array.isArray(pruneReq.result) ? pruneReq.result : [];
+              for (const k of keys) {
+                if (typeof k === 'string' && !seenIds.has(k)) {
+                  try {
+                    metaStore.delete(k);
+                  } catch {
+                    // ignore stale prune errors
+                  }
+                }
+              }
+            };
+          }
+          return;
+        }
         const row = cursor.value as StoredOfflineTrack | undefined;
-        if (row && typeof row.id === 'string' && row.blob instanceof Blob) {
+        if (row && typeof row.id === 'string' && hasStoredBlob(row)) {
           const meta = extractMeta(row);
           if (meta) {
+            if (meta.sizeBytes <= 0 && row.blob instanceof Blob) {
+              meta.sizeBytes = row.blob.size;
+            }
+            seenIds.add(meta.id);
             metaList.push(meta);
             try {
               metaStore?.put(meta);
@@ -153,13 +221,18 @@ export async function listOfflineTrackMeta(): Promise<OfflineTrackMeta[]> {
       };
       tx.oncomplete = () => {
         metaList.sort((a, b) => b.savedAt - a.savedAt);
-        resolve(metaList);
+        resolve({ ok: true, items: metaList });
       };
-      tx.onerror = () => resolve([]);
+      tx.onerror = () => resolve({ ok: false, items: [] });
     } catch {
-      resolve([]);
+      resolve({ ok: false, items: [] });
     }
   });
+}
+
+export async function listOfflineTrackMeta(): Promise<OfflineTrackMeta[]> {
+  const result = await listOfflineTrackMetaDetailed();
+  return result.items;
 }
 
 export async function getOfflineTrackBlob(id: string): Promise<Blob | null> {

@@ -288,7 +288,7 @@ export function ListeningRhythmCard({
             <Target className="h-6 w-6" strokeWidth={2.35} />
           </span>
           <div className="min-w-0">
-            <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#121614] dark:text-[#eae7e0]">
+            <h2 className="font-magazine text-[34px] sm:text-[46px] font-extrabold leading-[1.0] tracking-[-0.038em] text-[#121614] dark:text-[#eae7e0]">
               Listening Rhythm
             </h2>
             <p className="text-sm font-medium text-[#49524b] dark:text-[#9ca59e] tabular-nums">

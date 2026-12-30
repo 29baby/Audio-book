@@ -293,7 +293,7 @@ export function MusicPreviewPage({
                     })`
                   : ' · ~22s low-data teaser (~130 KB)'}
               </p>
-              <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#121614] dark:text-[#f2efe9] leading-tight">
+              <h3 className="font-magazine text-2xl sm:text-3xl font-extrabold tracking-[-0.032em] text-[#121614] dark:text-[#f2efe9] leading-[1.08]">
                 {selectedTrack.title}
               </h3>
               <p className="text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5]">
@@ -615,10 +615,10 @@ export function MusicPreviewPage({
                   </span>
                   <div className="min-w-0 flex-1">
                     <p
-                      className={`truncate text-sm sm:text-base ${
+                      className={`truncate font-magazine text-[15px] sm:text-base font-extrabold tracking-[-0.022em] ${
                         isSelected
-                          ? 'font-bold text-[#163626] dark:text-[#c7dfd0]'
-                          : 'font-semibold text-[#121614] dark:text-[#eae7e0]'
+                          ? 'text-[#163626] dark:text-[#c7dfd0]'
+                          : 'text-[#121614] dark:text-[#eae7e0]'
                       }`}
                     >
                       {track.title}

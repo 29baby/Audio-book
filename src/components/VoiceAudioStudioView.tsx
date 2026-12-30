@@ -840,7 +840,7 @@ export function VoiceAudioStudioView({
       {/* Section Heading */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-[#cfc9bb] pb-6 dark:border-[#2c322e]">
         <div>
-          <h1 className="font-display text-3xl font-semibold tracking-tight text-[#121614] dark:text-[#eae7e0] sm:text-4xl">
+          <h1 className="font-magazine text-[40px] sm:text-[58px] font-extrabold leading-[0.98] tracking-[-0.04em] text-[#121614] dark:text-[#eae7e0]">
             Voice &amp; Audio Studio
           </h1>
           <p className="mt-2 max-w-2xl text-sm sm:text-base font-medium text-[#49524b] dark:text-[#a4aba5]">

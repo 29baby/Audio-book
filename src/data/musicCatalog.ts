@@ -125,7 +125,12 @@ export const MUSIC_CATALOG: MusicTrack[] = [
   { id: "cl-43", title: "The Barber Of Seville - Overture", artist: "Rossini", genre: "Classical", streamUrl: "/api/music/stream/cl-43", duration: 467 },
   { id: "cl-44", title: "Symphony No.8 in B minor, \"Unfinished\"", artist: "Schubert", genre: "Classical", streamUrl: "/api/music/stream/cl-44", duration: 626 },
 
-  // --- Opera & Vocals (24) ---
+  // --- Opera & Vocals (29) ---
+  { id: "op-andrea-bocelli-if-only", title: "If Only", artist: "Andrea Bocelli", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-andrea-bocelli-if-only", duration: 218 },
+  { id: "op-andrea-bocelli-per-amore", title: "Per Amore", artist: "Andrea Bocelli", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-andrea-bocelli-per-amore", duration: 284 },
+  { id: "op-andrea-bocelli-romanza", title: "Romanza", artist: "Andrea Bocelli", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-andrea-bocelli-romanza", duration: 226 },
+  { id: "op-caruso-e-lucevan-le-stelle", title: "E Lucevan Le Stelle (From 'Tosca', Act III)", artist: "Enrico Caruso", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-caruso-e-lucevan-le-stelle", duration: 177 },
+  { id: "op-bjorling-e-lucevan-le-stelle", title: "E Lucevan Le Stelle (From 'Tosca')", artist: "Jussi Björling", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-bjorling-e-lucevan-le-stelle", duration: 180 },
   { id: "op-josh-groban-bring-him-home", title: "Bring Him Home (From 'Les Misérables')", artist: "Josh Groban", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-josh-groban-bring-him-home", duration: 204 },
   { id: "op-1", title: "La donna è mobile (Live 1964)", artist: "Luciano Pavarotti", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-1", duration: 150 },
   { id: "op-2", title: "Verdi - Atilla - Liberamente or piangi...Oh! nel fuggente nuvolo", artist: "Maria Callas", genre: "Opera & Vocals", streamUrl: "/api/music/stream/op-2", duration: 323 },
@@ -455,6 +460,11 @@ export const MUSIC_STREAM_URLS: Record<string, { url: string; label: string }> =
   "cl-44": { url: "https://archive.org/download/100ClassicalMusicMasterpieces/1822%20Schubert%20-%20Symphony%20No.8%20in%20B%20minor%2C%20'Unfinished'.mp3", label: "Symphony No.8 in B minor, \"Unfinished\"" },
 
   // Opera & Vocals
+  "op-andrea-bocelli-if-only": { url: "https://archive.org/download/AndreaBocelliS/04.%20If%20Only.mp3", label: "If Only" },
+  "op-andrea-bocelli-per-amore": { url: "https://archive.org/download/bocelli-romanza20th/03%20Per%20Amore.mp3", label: "Per Amore" },
+  "op-andrea-bocelli-romanza": { url: "https://archive.org/download/bocelli-romanza20th/09%20Romanza.mp3", label: "Romanza" },
+  "op-caruso-e-lucevan-le-stelle": { url: "https://archive.org/download/78_tosca-e-lucevan-le-stelle-the-stars-were-shining-act-3_enrico-caruso-puccini_gbia0288925a/Tosca%20-%20E%20lucevan%20le%20stelle%20(The%20Stars%20Wer%20-%20Enrico%20Caruso.mp3", label: "E Lucevan Le Stelle (From 'Tosca', Act III)" },
+  "op-bjorling-e-lucevan-le-stelle": { url: "https://archive.org/download/78_e-lucevan-le-stelle-the-stars-were-shining_jussi-bjrling-illica-giacosa-puccin_gbia7017706b/E%20LUCEVAN%20LE%20STELLE%20(The%20stars%20were%20shini%20-%20JUSSI%20BJ%C3%96RLING.mp3", label: "E Lucevan Le Stelle (From 'Tosca')" },
   "op-josh-groban-bring-him-home": { url: "https://archive.org/download/02.WhatIDidForLoveFromAChorusLine/03.%20Bring%20Him%20Home%20(From%20%27%27Les%20Mis%C3%A9rables%27%27).mp3", label: "Bring Him Home (From 'Les Misérables')" },
   "op-1": { url: "https://archive.org/download/luciano-pavarotti-la-donna-e-mobile-live-1964/Luciano%20Pavarotti%20-%20La%20donna%20e%CC%80%20mobile%20(Live%201964).mp3", label: "La donna è mobile (Live 1964)" },
   "op-2": { url: "https://archive.org/download/callas-by-request/02-Verdi%20-%20Atilla%20-%20Liberamente%20or%20piangi...Oh!%20nel%20fuggente%20nuvolo.mp3", label: "Verdi - Atilla - Liberamente or piangi...Oh! nel fuggente nuvolo" },
