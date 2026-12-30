@@ -43,9 +43,9 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
 
 /**
  * Curated non-YouTube music library spanning 11 genres with clean artist names and zero duplicates.
- * Streamed via /api/music/stream/:id with HTTP Range support & cached gain attenuation.
+ * Streams directly from public CORS-enabled HTTPS audio URLs with zero backend proxy required.
  */
-export const MUSIC_CATALOG: MusicTrack[] = [
+const RAW_MUSIC_CATALOG: MusicTrack[] = [
   // --- Hits (100) ---
   ...HITS_SONGS_DATA.map((t) => ({
     id: t.id,
@@ -741,6 +741,26 @@ export const MUSIC_STREAM_URLS: Record<string, { url: string; label: string }> =
   "pdub-bj-rk-glingglo1990-08-30-soundboard-master-t-4": { url: "https://archive.org/download/Bjork-1990-08-30/Bjo%CC%88rk%201990-08-30%20Gling%20Glo%2C%20Hotel%20Borg%2C%20Reykjavik/GlingGlo1990-08-30_Soundboard_Master_t04.mp3", label: "GlingGlo1990-08-30 Soundboard Master t04" },
   "pdub-bj-rk-glingglo1990-08-30-soundboard-master-t-5": { url: "https://archive.org/download/Bjork-1990-08-30/Bjo%CC%88rk%201990-08-30%20Gling%20Glo%2C%20Hotel%20Borg%2C%20Reykjavik/GlingGlo1990-08-30_Soundboard_Master_t05.mp3", label: "GlingGlo1990-08-30 Soundboard Master t05" },
 };
+
+export const MUSIC_CATALOG: MusicTrack[] = RAW_MUSIC_CATALOG.map((track) => {
+  const direct = MUSIC_STREAM_URLS[track.id]?.url;
+  return direct && /^https?:\/\//i.test(direct)
+    ? { ...track, streamUrl: direct }
+    : track;
+});
+
+/**
+ * Resolves a direct public HTTPS audio URL for a track id (migrating any legacy /api/music/stream/:id URLs).
+ */
+export function resolveDirectMusicStreamUrl(
+  trackId: string,
+  fallbackUrl?: string
+): string {
+  const direct = MUSIC_STREAM_URLS[trackId]?.url;
+  if (direct && /^https?:\/\//i.test(direct)) return direct;
+  if (fallbackUrl && /^https?:\/\//i.test(fallbackUrl)) return fallbackUrl;
+  return '';
+}
 
 export const MUSIC_ARTWORK_URLS: Record<string, string> = Object.fromEntries(
   [...HITS_SONGS_DATA, ...POPULAR_SONGS_DATA, ...TRENDING_SONGS_DATA]

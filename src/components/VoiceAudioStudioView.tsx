@@ -31,15 +31,17 @@ import {
   type AmbientPlaybackState,
 } from '../services/ambientAudio';
 import {
+  isBrowserTtsSupported,
+  pickBestBrowserVoice,
+  speakWithBrowserTts,
+  type BrowserTtsController,
+} from '../services/browserTts';
+import {
   buildFreeVoiceClipKey,
   clearAllOfflineVoiceData,
   deleteOfflineVoiceClip,
-  downloadFreeVoiceSample,
   formatVoiceBytes,
-  getOfflineVoiceClip,
   getOfflineVoiceSummary,
-  getWarmOfflineVoiceClipSync,
-  isFreeVoiceOfflineOnly,
   normalizeFreePitch,
   setFreeVoiceOfflineOnly,
   subscribeFreeVoiceOffline,
@@ -192,6 +194,7 @@ export function VoiceAudioStudioView({
   }, []);
 
   const previewUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const browserTtsRef = useRef<BrowserTtsController | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewBlobUrlRef = useRef<string | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
@@ -205,6 +208,10 @@ export function VoiceAudioStudioView({
     setPreviewingId(null);
     setPreviewLoadingId(null);
     previewUtteranceRef.current = null;
+    if (browserTtsRef.current) {
+      browserTtsRef.current.cancel();
+      browserTtsRef.current = null;
+    }
     if (previewAbortRef.current) {
       previewAbortRef.current.abort();
       previewAbortRef.current = null;
@@ -273,86 +280,16 @@ export function VoiceAudioStudioView({
       setOfflineStatusNotice(`Removed offline sample for ${profile.name}.`);
       return;
     }
-
-    setDownloadingVoiceIds((prev) => ({ ...prev, [profile.id]: true }));
-    try {
-      const { blob, fromOffline } = await downloadFreeVoiceSample(
-        profile,
-        getSampleTextForProfile(profile),
-        profile.defaultPitch
-      );
-      setOfflineStatusNotice(
-        fromOffline
-          ? `${profile.name} is already saved offline (${formatVoiceBytes(blob.size)}).`
-          : `Saved ${profile.name} offline (${formatVoiceBytes(blob.size)}) — 0 data to replay.`
-      );
-    } catch (err) {
-      setPreviewError(
-        err instanceof Error ? err.message : `Could not download ${profile.name} sample.`
-      );
-    } finally {
-      setDownloadingVoiceIds((prev) => {
-        const next = { ...prev };
-        delete next[profile.id];
-        return next;
-      });
-    }
+    setOfflineStatusNotice(
+      `${profile.name} uses your device's built-in browser voice — it already works offline with no download needed.`
+    );
   };
 
   const handleSaveAllSamples = async () => {
-    if (batchSaveProgress) {
-      batchSaveAbortRef.current?.abort();
-      batchSaveAbortRef.current = null;
-      setBatchSaveProgress(null);
-      return;
-    }
     setPreviewError(null);
-    setOfflineStatusNotice(null);
-    const controller = new AbortController();
-    batchSaveAbortRef.current = controller;
-    const total = VOICE_PROFILES.length;
-    let savedBytes = 0;
-    setBatchSaveProgress({ completed: 0, total });
-
-    try {
-      for (let i = 0; i < total; i++) {
-        if (controller.signal.aborted) break;
-        const profile = VOICE_PROFILES[i];
-        setDownloadingVoiceIds((prev) => ({ ...prev, [profile.id]: true }));
-        try {
-          const { blob } = await downloadFreeVoiceSample(
-            profile,
-            getSampleTextForProfile(profile),
-            profile.defaultPitch,
-            controller.signal
-          );
-          savedBytes += blob.size;
-        } finally {
-          setDownloadingVoiceIds((prev) => {
-            const next = { ...prev };
-            delete next[profile.id];
-            return next;
-          });
-        }
-        setBatchSaveProgress({ completed: i + 1, total });
-      }
-      if (!controller.signal.aborted) {
-        setOfflineStatusNotice(
-          `All ${total} free voice samples saved offline (${formatVoiceBytes(savedBytes)}) — 0 data to replay.`
-        );
-      }
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setPreviewError(
-          err instanceof Error ? err.message : 'Could not save all voice samples right now.'
-        );
-      }
-    } finally {
-      if (batchSaveAbortRef.current === controller) {
-        batchSaveAbortRef.current = null;
-        setBatchSaveProgress(null);
-      }
-    }
+    setOfflineStatusNotice(
+      'All built-in browser voices are already stored on your device and work offline with zero downloads needed.'
+    );
   };
 
   const handleClearAllOffline = async () => {
@@ -369,7 +306,10 @@ export function VoiceAudioStudioView({
       stopPreview();
       return;
     }
-    // Always pause the main player unconditionally so React state lag never causes overlap
+    if (!isBrowserTtsSupported()) {
+      setPreviewError('Your browser does not support built-in text-to-speech playback.');
+      return;
+    }
     onPauseBook();
     stopPreview();
     const myToken = previewTokenRef.current;
@@ -378,122 +318,45 @@ export function VoiceAudioStudioView({
     const targetPitch = normalizeFreePitch(
       useCurrentTuning ? preferences.voicePitch : profile.defaultPitch
     );
-    const defaultPitch = normalizeFreePitch(profile.defaultPitch);
     const targetRate = useCurrentTuning ? preferences.playbackRate : profile.defaultRate;
+    const matchedVoice = pickBestBrowserVoice(
+      profile,
+      preferences.voiceProfileId === profile.id ? preferences.voiceURI : undefined
+    );
 
-    const audio = previewAudioRef.current;
-    if (!audio) {
-      setPreviewError('Audio player is not ready. Please try again.');
-      return;
+    setPreviewingId(profile.id);
+    if (useCurrentTuning && preferences.ambientSound !== 'off') {
+      ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
     }
 
-    const startBlobPlayback = (blob: Blob, fromOffline: boolean) => {
-      if (previewTokenRef.current !== myToken) return Promise.resolve();
-      const blobUrl = URL.createObjectURL(blob);
-      previewBlobUrlRef.current = blobUrl;
-      const clampedRate = Math.max(0.5, Math.min(2.2, targetRate));
-      audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
-      audio.defaultPlaybackRate = clampedRate;
-      audio.src = blobUrl;
-      audio.playbackRate = clampedRate;
-
-      audio.onplaying = () => {
-        if (previewTokenRef.current !== myToken) {
-          audio.pause();
-          return;
-        }
+    const controller = speakWithBrowserTts({
+      text,
+      voice: matchedVoice,
+      rate: targetRate,
+      pitch: targetPitch,
+      volume: preferences.audioVolume,
+      onStart: () => {
+        if (previewTokenRef.current !== myToken) return;
         setPreviewLoadingId(null);
         setPreviewingId(profile.id);
-        if (fromOffline) {
-          setOfflineStatusNotice(`Playing ${profile.name} from device storage — 0 data used.`);
-        }
-        if (useCurrentTuning && preferences.ambientSound !== 'off') {
-          ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
-        }
-      };
-      audio.onended = () => {
+      },
+      onEnd: () => {
         if (previewTokenRef.current !== myToken) return;
+        browserTtsRef.current = null;
         setPreviewLoadingId(null);
         setPreviewingId(null);
         if (!isBookPlaying) ambientEngine.stopFromBook();
-      };
-      audio.onerror = () => {
+      },
+      onError: (msg) => {
         if (previewTokenRef.current !== myToken) return;
+        browserTtsRef.current = null;
         setPreviewLoadingId(null);
         setPreviewingId(null);
         if (!isBookPlaying) ambientEngine.stopFromBook();
-        setPreviewError('Unable to play the saved free voice preview. Please try again.');
-      };
-
-      return audio.play();
-    };
-
-    try {
-      const clipKey = buildFreeVoiceClipKey(profile.id, targetPitch, text);
-      const defaultClipKey =
-        targetPitch !== defaultPitch
-          ? buildFreeVoiceClipKey(profile.id, defaultPitch, text)
-          : '';
-
-      // Synchronous RAM check first so mobile browsers keep the original tap gesture alive
-      let blob: Blob | null = getWarmOfflineVoiceClipSync(clipKey);
-      let fromOffline = Boolean(blob);
-      if (!blob && defaultClipKey && isFreeVoiceOfflineOnly()) {
-        blob = getWarmOfflineVoiceClipSync(defaultClipKey);
-        fromOffline = Boolean(blob);
-      }
-
-      if (blob) {
-        setPreviewingId(profile.id);
-        await startBlobPlayback(blob, fromOffline);
-        return;
-      }
-
-      setPreviewLoadingId(profile.id);
-
-      blob = await getOfflineVoiceClip(clipKey);
-      fromOffline = Boolean(blob);
-
-      if (!blob && defaultClipKey && isFreeVoiceOfflineOnly()) {
-        blob = await getOfflineVoiceClip(defaultClipKey);
-        fromOffline = Boolean(blob);
-      }
-
-      if (!blob) {
-        if (isFreeVoiceOfflineOnly()) {
-          if (previewTokenRef.current !== myToken) return;
-          setPreviewLoadingId(null);
-          setPreviewError(
-            'Offline Only is on — download this voice sample first or turn off Offline Only to stream.'
-          );
-          return;
-        }
-        const controller = new AbortController();
-        previewAbortRef.current = controller;
-        const downloaded = await downloadFreeVoiceSample(
-          profile,
-          text,
-          targetPitch,
-          controller.signal
-        );
-        blob = downloaded.blob;
-        fromOffline = downloaded.fromOffline;
-      }
-
-      if (previewTokenRef.current !== myToken) return;
-      await startBlobPlayback(blob, fromOffline);
-    } catch (err) {
-      if (previewTokenRef.current !== myToken) return;
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setPreviewLoadingId(null);
-      setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stopFromBook();
-      setPreviewError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to play the voice preview. Tap Hear again to retry.'
-      );
-    }
+        setPreviewError(msg);
+      },
+    });
+    browserTtsRef.current = controller;
   };
 
   const previewElevenLabsVoice = async (
@@ -541,94 +404,36 @@ export function VoiceAudioStudioView({
       return;
     }
 
-    // Custom test script or missing preview_url -> synthesize via server proxy
-    const text = (sampleText.trim() || `Hello, I am ${voice.name}.`).slice(0, 400);
-    const controller = new AbortController();
-    previewAbortRef.current = controller;
-    setPreviewLoadingId(key);
-
-    try {
-      const apiSpeed = Math.max(0.7, Math.min(1.2, preferences.playbackRate));
-      const res = await fetch('/api/elevenlabs/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          text,
-          voiceId: voice.voice_id,
-          modelId: preferences.elevenLabsModelId,
-          speed: apiSpeed,
-          stability: preferences.elevenLabsStability,
-          similarityBoost: preferences.elevenLabsSimilarity,
-          style: preferences.elevenLabsStyle,
-        }),
-      });
-      if (!res.ok) {
-        let msg = 'Could not generate preview audio.';
-        try {
-          const data = (await res.json()) as { error?: string };
-          if (data?.error) msg = data.error;
-        } catch {
-          // Ignore
-        }
-        throw new Error(msg);
-      }
-      const blob = await res.blob();
-      if (previewTokenRef.current !== myToken || controller.signal.aborted) return;
-
-      const url = URL.createObjectURL(blob);
-      previewBlobUrlRef.current = url;
-
-      const audio = previewAudioRef.current;
-      if (!audio) {
-        setPreviewLoadingId(null);
-        if (previewBlobUrlRef.current === url) {
-          URL.revokeObjectURL(url);
-          previewBlobUrlRef.current = null;
-        }
-        setPreviewError('Audio player is not ready. Please try again.');
-        return;
-      }
-      audio.src = url;
-      audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
-      audio.playbackRate = Math.max(
-        0.5,
-        Math.min(2.2, preferences.playbackRate / apiSpeed)
-      );
-
-      if (useCustomScript && preferences.ambientSound !== 'off') {
-        ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
-      }
-
-      audio.onended = () => {
-        if (previewTokenRef.current !== myToken) return;
-        setPreviewingId(null);
-        if (previewBlobUrlRef.current) {
-          URL.revokeObjectURL(previewBlobUrlRef.current);
-          previewBlobUrlRef.current = null;
-        }
-        if (!isBookPlaying) ambientEngine.stopFromBook();
-      };
-      audio.onerror = () => {
-        if (previewTokenRef.current !== myToken) return;
-        setPreviewingId(null);
-        if (!isBookPlaying) ambientEngine.stopFromBook();
-        setPreviewError('Unable to play the generated preview audio.');
-      };
-
-      setPreviewLoadingId(null);
-      setPreviewingId(key);
-      await audio.play();
-    } catch (err) {
-      if (previewTokenRef.current !== myToken) return;
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setPreviewLoadingId(null);
-      setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stopFromBook();
-      setPreviewError(
-        err instanceof Error ? err.message : 'Unable to generate voice preview.'
-      );
+    // Cloud TTS requires a backend server; preview using the built-in browser voice instead.
+    if (!isBrowserTtsSupported()) {
+      setPreviewError('Cloud voice previews require a backend server. Switch to Browser Voices.');
+      return;
     }
+    const text = (sampleText.trim() || `Hello, I am ${voice.name}.`).slice(0, 400);
+    setPreviewingId(key);
+    if (useCustomScript && preferences.ambientSound !== 'off') {
+      ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
+    }
+    browserTtsRef.current = speakWithBrowserTts({
+      text,
+      voice: pickBestBrowserVoice(null, preferences.voiceURI),
+      rate: preferences.playbackRate,
+      pitch: preferences.voicePitch,
+      volume: preferences.audioVolume,
+      onEnd: () => {
+        if (previewTokenRef.current !== myToken) return;
+        browserTtsRef.current = null;
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stopFromBook();
+      },
+      onError: (msg) => {
+        if (previewTokenRef.current !== myToken) return;
+        browserTtsRef.current = null;
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stopFromBook();
+        setPreviewError(msg);
+      },
+    });
   };
 
   const previewDeepgramVoice = async (
@@ -645,91 +450,35 @@ export function VoiceAudioStudioView({
     stopPreview();
     const myToken = previewTokenRef.current;
 
-    if (deepgramConfigured === false) {
-      setPreviewError(
-        'Add DEEPGRAM_API_KEY in Settings → Secrets and click Check Connection to preview Deepgram voices.'
-      );
+    if (!isBrowserTtsSupported()) {
+      setPreviewError('Deepgram voice previews require a backend server. Switch to Browser Voices.');
       return;
     }
-
     const text = (sampleText.trim() || `Hello, I am ${voice.name}.`).slice(0, 400);
-    const controller = new AbortController();
-    previewAbortRef.current = controller;
-    setPreviewLoadingId(key);
-
-    try {
-      const res = await fetch('/api/deepgram/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          text,
-          voiceId: voice.voice_id,
-        }),
-      });
-      if (!res.ok) {
-        let msg = 'Could not generate Deepgram preview audio.';
-        try {
-          const data = (await res.json()) as { error?: string };
-          if (data?.error) msg = data.error;
-        } catch {
-          // Ignore
-        }
-        throw new Error(msg);
-      }
-      const blob = await res.blob();
-      if (previewTokenRef.current !== myToken || controller.signal.aborted) return;
-
-      const url = URL.createObjectURL(blob);
-      previewBlobUrlRef.current = url;
-
-      const audio = previewAudioRef.current;
-      if (!audio) {
-        setPreviewLoadingId(null);
-        if (previewBlobUrlRef.current === url) {
-          URL.revokeObjectURL(url);
-          previewBlobUrlRef.current = null;
-        }
-        setPreviewError('Audio player is not ready. Please try again.');
-        return;
-      }
-      audio.src = url;
-      audio.volume = Math.max(0, Math.min(1, preferences.audioVolume));
-      audio.playbackRate = Math.max(0.5, Math.min(2.2, preferences.playbackRate));
-
-      if (useCustomScript && preferences.ambientSound !== 'off') {
-        ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
-      }
-
-      audio.onended = () => {
-        if (previewTokenRef.current !== myToken) return;
-        setPreviewingId(null);
-        if (previewBlobUrlRef.current) {
-          URL.revokeObjectURL(previewBlobUrlRef.current);
-          previewBlobUrlRef.current = null;
-        }
-        if (!isBookPlaying) ambientEngine.stopFromBook();
-      };
-      audio.onerror = () => {
-        if (previewTokenRef.current !== myToken) return;
-        setPreviewingId(null);
-        if (!isBookPlaying) ambientEngine.stopFromBook();
-        setPreviewError('Unable to play the generated Deepgram preview audio.');
-      };
-
-      setPreviewLoadingId(null);
-      setPreviewingId(key);
-      await audio.play();
-    } catch (err) {
-      if (previewTokenRef.current !== myToken) return;
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setPreviewLoadingId(null);
-      setPreviewingId(null);
-      if (!isBookPlaying) ambientEngine.stopFromBook();
-      setPreviewError(
-        err instanceof Error ? err.message : 'Unable to generate Deepgram preview.'
-      );
+    setPreviewingId(key);
+    if (useCustomScript && preferences.ambientSound !== 'off') {
+      ambientEngine.play(preferences.ambientSound, preferences.ambientVolume);
     }
+    browserTtsRef.current = speakWithBrowserTts({
+      text,
+      voice: pickBestBrowserVoice(null, preferences.voiceURI),
+      rate: preferences.playbackRate,
+      pitch: preferences.voicePitch,
+      volume: preferences.audioVolume,
+      onEnd: () => {
+        if (previewTokenRef.current !== myToken) return;
+        browserTtsRef.current = null;
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stopFromBook();
+      },
+      onError: (msg) => {
+        if (previewTokenRef.current !== myToken) return;
+        browserTtsRef.current = null;
+        setPreviewingId(null);
+        if (!isBookPlaying) ambientEngine.stopFromBook();
+        setPreviewError(msg);
+      },
+    });
   };
 
   const filteredProfiles = useMemo(() => {

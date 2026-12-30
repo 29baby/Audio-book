@@ -3,7 +3,6 @@ import { BookOpen, FileText, Headphones, Link2 } from 'lucide-react';
 import type { Audiobook } from '../types/audiobook';
 import {
   buildCoverCssBackground,
-  buildCoverProxyUrl,
   resolveBookCoverColors,
 } from '../utils/coverArt';
 
@@ -32,10 +31,9 @@ export function CoverArt({
 }: CoverArtProps) {
   const coverColors = resolveBookCoverColors(book);
   const rawOriginal = book.coverUrl?.trim() || '';
-  const isRemoteHttp = /^https?:\/\//i.test(rawOriginal);
 
-  // stage: 'direct' -> try original URL directly; 'proxy' -> retry via /api/cover-proxy; 'color' -> solid color or gradient cover
-  const [stage, setStage] = useState<'direct' | 'proxy' | 'color'>(
+  // stage: 'direct' -> try original URL directly; 'color' -> solid color or gradient cover
+  const [stage, setStage] = useState<'direct' | 'color'>(
     rawOriginal ? 'direct' : 'color'
   );
   const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(null);
@@ -66,12 +64,7 @@ export function CoverArt({
       ? 'LINK'
       : 'AUDIO';
 
-  const originalSrc =
-    stage === 'direct'
-      ? rawOriginal
-      : stage === 'proxy' && isRemoteHttp
-      ? buildCoverProxyUrl(rawOriginal)
-      : '';
+  const originalSrc = stage === 'direct' ? rawOriginal : '';
 
   const showOriginal = Boolean(originalSrc) && stage !== 'color';
   const isAudioBook = book.sourceType === 'audio' || book.importFormat === 'audio';
@@ -153,11 +146,7 @@ export function CoverArt({
             }
           }}
           onError={() => {
-            if (stage === 'direct' && isRemoteHttp) {
-              setStage('proxy');
-            } else {
-              setStage('color');
-            }
+            setStage('color');
           }}
           className={`${mediaSizeClass} ${imgClassName}`}
         />

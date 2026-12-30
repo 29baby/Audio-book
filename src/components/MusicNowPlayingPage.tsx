@@ -33,6 +33,7 @@ import {
 import {
   MUSIC_CATALOG,
   MUSIC_GENRES,
+  resolveDirectMusicStreamUrl,
   type MusicGenre,
   type MusicTrack,
 } from '../data/musicCatalog';
@@ -448,7 +449,7 @@ export function MusicNowPlayingPage({
         title: meta.title || 'Untitled Track',
         artist: meta.artist || 'Unknown Artist',
         genre: (meta.genre || 'Hits') as MusicGenre,
-        streamUrl: `/api/music/stream/${encodeURIComponent(meta.id)}`,
+        streamUrl: resolveDirectMusicStreamUrl(meta.id),
       });
     }
     return out;

@@ -611,105 +611,17 @@ function AuthenticatedFolio({
   }, [cloudSyncError]);
 
   const refreshElevenLabs = useCallback(async () => {
-    setElevenLabsLoading(true);
+    setElevenLabsLoading(false);
     setElevenLabsError(null);
-    try {
-      const statusRes = await fetch('/api/elevenlabs/status', { cache: 'no-store' });
-      if (!statusRes.ok) {
-        setElevenLabsConfigured(false);
-        setElevenLabsVoices([]);
-        return;
-      }
-      const statusData = (await statusRes.json()) as { configured?: boolean };
-      const configured = Boolean(statusData?.configured);
-      setElevenLabsConfigured(configured);
-      if (!configured) {
-        setElevenLabsVoices([]);
-        return;
-      }
-
-      const voicesRes = await fetch('/api/elevenlabs/voices', { cache: 'no-store' });
-      if (!voicesRes.ok) {
-        let msg = 'Could not load voices from ElevenLabs.';
-        try {
-          const errData = (await voicesRes.json()) as { error?: string };
-          if (errData?.error) msg = errData.error;
-        } catch {
-          // Ignore
-        }
-        setElevenLabsError(msg);
-        return;
-      }
-
-      const voicesData = (await voicesRes.json()) as { voices?: ElevenLabsVoice[] };
-      const list = Array.isArray(voicesData?.voices) ? voicesData.voices : [];
-      setElevenLabsVoices(list);
-      if (list.length > 0) {
-        setState((prev) => {
-          const hasCurrent =
-            prev.preferences.elevenLabsVoiceId &&
-            list.some((v) => v.voice_id === prev.preferences.elevenLabsVoiceId);
-          if (hasCurrent) return prev;
-          return {
-            ...prev,
-            preferences: {
-              ...prev.preferences,
-              elevenLabsVoiceId: list[0].voice_id,
-              elevenLabsVoiceName: list[0].name,
-            },
-          };
-        });
-      }
-    } catch {
-      setElevenLabsError('Unable to reach the server to check ElevenLabs status.');
-    } finally {
-      setElevenLabsLoading(false);
-    }
+    setElevenLabsConfigured(false);
+    setElevenLabsVoices([]);
   }, []);
 
   const refreshDeepgram = useCallback(async () => {
-    setDeepgramLoading(true);
+    setDeepgramLoading(false);
     setDeepgramError(null);
-    try {
-      const [statusRes, voicesRes] = await Promise.all([
-        fetch('/api/deepgram/status', { cache: 'no-store' }),
-        fetch('/api/deepgram/voices', { cache: 'no-store' }),
-      ]);
-      if (statusRes.ok) {
-        const statusData = (await statusRes.json()) as { configured?: boolean };
-        setDeepgramConfigured(Boolean(statusData?.configured));
-      } else {
-        setDeepgramConfigured(false);
-      }
-
-      if (voicesRes.ok) {
-        const voicesData = (await voicesRes.json()) as { voices?: DeepgramVoice[] };
-        const list = Array.isArray(voicesData?.voices) ? voicesData.voices : [];
-        setDeepgramVoices(list);
-        if (list.length > 0) {
-          setState((prev) => {
-            const hasCurrent =
-              prev.preferences.deepgramVoiceId &&
-              list.some((v) => v.voice_id === prev.preferences.deepgramVoiceId);
-            if (hasCurrent) return prev;
-            return {
-              ...prev,
-              preferences: {
-                ...prev.preferences,
-                deepgramVoiceId: list[0].voice_id,
-                deepgramVoiceName: list[0].name,
-              },
-            };
-          });
-        }
-      } else {
-        setDeepgramError('Could not load Deepgram voice catalog.');
-      }
-    } catch {
-      setDeepgramError('Unable to reach the server to check Deepgram status.');
-    } finally {
-      setDeepgramLoading(false);
-    }
+    setDeepgramConfigured(false);
+    setDeepgramVoices([]);
   }, []);
 
   useEffect(() => {

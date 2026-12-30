@@ -1,5 +1,6 @@
 import {
   MUSIC_CATALOG,
+  resolveDirectMusicStreamUrl,
   type MusicGenre,
   type MusicTrack,
 } from '../data/musicCatalog';
@@ -1491,7 +1492,7 @@ class MusicPlayerEngine {
       title: meta.title || 'Untitled Track',
       artist: meta.artist || 'Unknown Artist',
       genre: (meta.genre || 'Hits') as MusicGenre,
-      streamUrl: `/api/music/stream/${encodeURIComponent(meta.id)}`,
+      streamUrl: resolveDirectMusicStreamUrl(meta.id),
     };
   }
 
@@ -1639,37 +1640,19 @@ class MusicPlayerEngine {
   }
 
   private buildTrackSrc(track: MusicTrack, cacheBust = false): string {
-    return cacheBust ? `${track.streamUrl}?r=${Date.now()}` : track.streamUrl;
+    const base = resolveDirectMusicStreamUrl(track.id, track.streamUrl);
+    if (!base) return '';
+    if (!cacheBust) return base;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}r=${Date.now()}`;
   }
 
   private scheduleNextPrefetch(): void {
-    if (typeof window === 'undefined' || this.queue.length <= 1 || this.currentIndex < 0) return;
-    // Never waste mobile data prefetching full upcoming songs when Offline Only or Save-Data is active
-    if (this.offlineOnly || isNetworkSaveDataActive()) return;
-    if (this.prefetchTimer !== null) {
+    // Direct client-side streaming needs no server-side prefetch endpoint.
+    if (this.prefetchTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.prefetchTimer);
-    }
-    const nextIdx = (this.currentIndex + 1) % this.queue.length;
-    const nextId = this.queue[nextIdx];
-    if (!nextId || nextId === this.currentTrack?.id || this.downloadedIds.has(nextId)) return;
-
-    const gen = this.playGeneration;
-
-    this.prefetchTimer = window.setTimeout(() => {
       this.prefetchTimer = null;
-      if (
-        this.playGeneration !== gen ||
-        !this.isPlaying ||
-        this.offlineOnly ||
-        this.downloadedIds.has(nextId) ||
-        isNetworkSaveDataActive()
-      ) {
-        return;
-      }
-      fetch(`/api/music/prefetch/${encodeURIComponent(nextId)}`, {
-        method: 'POST',
-      }).catch(() => {});
-    }, 1800);
+    }
   }
 
   private updateMediaSession(): void {
@@ -1765,7 +1748,7 @@ class MusicPlayerEngine {
       return;
     }
 
-    // 1. Retry once after a short backoff for transient upstream 502/network blips
+    // 1. Retry once after a short backoff for transient network blips
     if (!this.retriedTransientForGen) {
       this.retriedTransientForGen = true;
       this.isLoading = true;
@@ -1791,7 +1774,7 @@ class MusicPlayerEngine {
       this.advance(1, true, { isAutoAdvance: true });
       return;
     }
-    this.error = 'Could not load this track right now. Tap Next to skip.';
+    this.error = `Could not stream "${track.title}" from its audio source. Tap Next to skip or try again.`;
     this.emit();
   }
 
@@ -2832,13 +2815,15 @@ class MusicPlayerEngine {
         stallTimer = window.setTimeout(() => controller.abort(), DOWNLOAD_STALL_TIMEOUT_MS);
       };
       try {
-        const sep = track.streamUrl.includes('?') ? '&' : '?';
-        const downloadUrl = `${track.streamUrl}${sep}download=1`;
+        const downloadUrl = resolveDirectMusicStreamUrl(track.id, track.streamUrl);
+        if (!downloadUrl) {
+          throw new Error(`No direct audio link is available for "${track.title}".`);
+        }
         const res = await fetch(downloadUrl, { method: 'GET', signal: controller.signal });
         resetStallTimer();
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (!res.ok || ct.includes('text/html') || ct.includes('application/json')) {
-          throw new Error('Could not download song.');
+          throw new Error(`Could not download "${track.title}" from its audio source.`);
         }
 
         const totalHeader = Number(res.headers.get('content-length') || 0);
@@ -2978,19 +2963,15 @@ class MusicPlayerEngine {
     el.addEventListener('loadedmetadata', () => {
       if (this.usingWebAudioPreview) return;
       const nativeDur = Number.isFinite(el.duration) ? el.duration : 0;
-      if (this.previewFromOffline) {
-        this.previewDuration = Math.min(PREVIEW_CAP_SECONDS, nativeDur || PREVIEW_CAP_SECONDS);
-      } else if (nativeDur > 0) {
-        this.previewDuration = nativeDur;
-      }
+      this.previewDuration = Math.min(PREVIEW_CAP_SECONDS, nativeDur || PREVIEW_CAP_SECONDS);
       this.emit();
     });
 
     el.addEventListener('timeupdate', () => {
       if (this.usingWebAudioPreview) return;
       const t = el.currentTime || 0;
-      // Soft cap offline track teasers at 22s in the preview deck
-      if (this.previewFromOffline && t >= PREVIEW_CAP_SECONDS) {
+      // Soft cap track teasers at 22s in the preview deck
+      if (t >= PREVIEW_CAP_SECONDS) {
         el.pause();
         el.currentTime = 0;
         this.previewCurrentTime = 0;
@@ -3136,41 +3117,25 @@ class MusicPlayerEngine {
         return;
       }
 
-      // 3. Fetch compact low-bitrate 22s mono teaser from /api/music/preview/:id
-      const res = await fetch(`/api/music/preview/${encodeURIComponent(track.id)}`, {
-        method: 'GET',
-      });
-      if (this.previewGeneration !== gen) return;
-      if (!res.ok) {
+      // 3. Stream a 22s teaser directly from the track's public audio URL (zero backend proxy)
+      const directUrl = resolveDirectMusicStreamUrl(track.id, track.streamUrl);
+      if (!directUrl) {
         throw new Error('Preview unavailable');
       }
-      const durHeader = Number(res.headers.get('X-Folio-Preview-Duration') || PREVIEW_CAP_SECONDS);
-      const fullHeader = Number(res.headers.get('X-Folio-Full-Bytes') || 0);
-      const blob = await res.blob();
-      if (this.previewGeneration !== gen) return;
-      if (blob.size < 2_000) {
-        throw new Error('Preview too short');
-      }
-
-      const fullBytes = fullHeader > blob.size ? fullHeader : null;
-      const duration = Number.isFinite(durHeader) && durHeader > 0 ? durHeader : PREVIEW_CAP_SECONDS;
-      this.setPreviewCacheEntry(track.id, {
-        blob,
-        duration,
-        fullBytes,
-        fromOffline: false,
-      });
-
+      this.usingWebAudioPreview = false;
+      this.revokePreviewObjectUrl();
       this.previewFromOffline = false;
-      this.previewBytes = blob.size;
-      this.previewFullBytes = fullBytes;
-      this.previewDuration = duration;
-      await playPreviewBlob(blob, duration);
+      this.previewBytes = 0;
+      this.previewDuration = PREVIEW_CAP_SECONDS;
+      this.applyElementVolume(el, this.volume);
+      el.src = directUrl;
+      el.load();
+      await el.play();
     } catch {
       if (this.previewGeneration !== gen) return;
       this.previewLoading = false;
       this.previewPlaying = false;
-      this.previewError = 'Could not load preview for this song right now.';
+      this.previewError = `Could not load a preview for "${track.title}" right now.`;
       this.emit();
     }
   }

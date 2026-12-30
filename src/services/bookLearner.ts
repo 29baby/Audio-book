@@ -300,33 +300,19 @@ class BookLearnerService {
 
     const payload = buildLearnSourceText(book, chapters);
 
-    const res = await fetch('/api/book-companion/learn', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bookId: book.id,
-        bookTitle: book.title,
-        bookAuthor: book.author,
-        chapterCount: payload.chapterCount,
-        coverageNote: payload.coverageNote,
-        hasTranscript: payload.hasTranscript,
-        sourceText: payload.sourceText,
-      }),
-    });
+    const chapterSummaries = chapters
+      .slice(0, 12)
+      .map((ch, idx) => ch.title?.trim() || `Chapter ${idx + 1}`);
 
-    const data = (await res.json().catch(() => ({}))) as {
-      digest?: BookDigest;
-      error?: string;
-    };
-
-    if (!res.ok || !data.digest) {
-      throw new Error(
-        data.error || 'Could not learn this book right now.'
-      );
-    }
+    const summaryText = payload.hasTranscript
+      ? `${book.title} by ${book.author} (${payload.chapterCount} ${
+          payload.chapterCount === 1 ? 'section' : 'sections'
+        }) is indexed locally in your browser. Chapter list: ${chapterSummaries.join(', ')}.`
+      : `${book.title} by ${book.author} (${payload.chapterCount} ${
+          payload.chapterCount === 1 ? 'section' : 'sections'
+        }).`;
 
     const finalDigest: BookDigest = {
-      ...data.digest,
       bookId: book.id,
       bookTitle: book.title,
       bookAuthor: book.author,
@@ -334,6 +320,20 @@ class BookLearnerService {
       learnedAt: Date.now(),
       chapterCount: payload.chapterCount,
       coverageNote: payload.coverageNote,
+      overview: summaryText,
+      setting: '',
+      spoilerFreeTeaser: `${book.title} by ${book.author}.`,
+      mainPlotArc: '',
+      themes: [],
+      characters: [],
+      chapterSummaries: chapters.slice(0, 24).map((ch, idx) => ({
+        number: ch.number ?? idx + 1,
+        title: ch.title?.trim() || `Chapter ${idx + 1}`,
+        summary: '',
+        keyEvents: [],
+        characters: [],
+      })),
+      keyTerms: [],
     };
 
     if (!this.booksById.has(book.id)) return;

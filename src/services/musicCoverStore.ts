@@ -1,4 +1,4 @@
-import { MUSIC_ARTWORK_URLS } from '../data/musicCatalog';
+import { MUSIC_ARTWORK_URLS, MUSIC_CATALOG } from '../data/musicCatalog';
 
 const DB_NAME = 'folio-music-covers-db';
 const DB_VERSION = 1;
@@ -339,28 +339,63 @@ export async function ensureTrackCover(
         return null;
       }
 
-      // 3. Look up via server cover proxy (Internet Archive + iTunes fallback)
-      const resp = await fetch(`/api/music/cover/${encodeURIComponent(trackId)}`);
-      if (resp.status === 204 || resp.status === 404) {
-        markMissing(trackId);
-        return null;
+      // 3. Look up directly client-side (bundled artwork URL first, then CORS-enabled iTunes Search API)
+      let remoteCoverUrl: string | null = MUSIC_ARTWORK_URLS[trackId] ?? null;
+      if (!remoteCoverUrl) {
+        const track = MUSIC_CATALOG.find((t) => t.id === trackId);
+        if (track) {
+          const cleanTitle = track.title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
+          const query = encodeURIComponent(`${track.artist} ${cleanTitle}`.trim());
+          try {
+            const itunesResp = await fetch(
+              `https://itunes.apple.com/search?term=${query}&media=music&entity=song&limit=1`
+            );
+            if (itunesResp.ok) {
+              const data = (await itunesResp.json()) as {
+                results?: Array<{ artworkUrl100?: string }>;
+              };
+              const art = data.results?.[0]?.artworkUrl100;
+              if (typeof art === 'string' && art.startsWith('https://')) {
+                remoteCoverUrl = art.replace(/100x100bb/i, '600x600bb');
+              }
+            }
+          } catch {
+            // Fall through cleanly
+          }
+        }
       }
-      if (!resp.ok) return null;
-      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-      if (!contentType.startsWith('image/')) {
-        markMissing(trackId);
-        return null;
-      }
-      const blob = await resp.blob();
-      if (blob.size < 1500) {
+
+      if (!remoteCoverUrl) {
         markMissing(trackId);
         return null;
       }
 
-      await writeCoverBlobToIdb(trackId, blob);
-      const url = registerObjectUrl(trackId, blob);
-      emit();
-      return url;
+      try {
+        const resp = await fetch(remoteCoverUrl);
+        if (!resp.ok) {
+          markMissing(trackId);
+          return null;
+        }
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.startsWith('image/')) {
+          markMissing(trackId);
+          return null;
+        }
+        const blob = await resp.blob();
+        if (blob.size < 1500) {
+          markMissing(trackId);
+          return null;
+        }
+        await writeCoverBlobToIdb(trackId, blob);
+        const url = registerObjectUrl(trackId, blob);
+        emit();
+        return url;
+      } catch {
+        // Fallback to direct HTTPS image URL if CORS fetch is blocked
+        objectUrlByTrackId.set(trackId, remoteCoverUrl);
+        emit();
+        return remoteCoverUrl;
+      }
     } catch {
       return null;
     } finally {

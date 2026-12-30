@@ -642,42 +642,10 @@ export async function downloadFreeVoiceSample(
     return { blob: existing, fromOffline: true };
   }
 
-  const res = await fetch('/api/free-tts/tts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal,
-    body: JSON.stringify({
-      text: cleanText,
-      voiceId: profile.id,
-      pitch: cleanPitch,
-    }),
-  });
-
-  if (!res.ok) {
-    let msg = 'Could not download free voice sample right now.';
-    try {
-      const data = (await res.json()) as { error?: string };
-      if (data?.error) msg = data.error;
-    } catch {
-      // Ignore
-    }
-    throw new Error(msg);
-  }
-
-  const rawBlob = await res.blob();
-  if (rawBlob.size < 200) {
-    throw new Error('Downloaded voice audio was empty.');
-  }
-
-  const savedBlob = await saveOfflineVoiceClip({
-    key,
-    voiceId: profile.id,
-    pitch: cleanPitch,
-    kind: 'sample',
-    blob: rawBlob,
-  });
-
-  return { blob: savedBlob, fromOffline: false };
+  void signal;
+  throw new Error(
+    'Built-in browser voices are already installed on your device and work offline without downloading.'
+  );
 }
 
 export function buildChapterFreeVoiceBatches(chapter: Chapter): string[] {
@@ -750,37 +718,12 @@ export async function downloadChapterWithFreeVoice(params: {
       abortSignal.addEventListener('abort', onCallerAbort, { once: true });
 
       try {
-        const res = await fetch('/api/free-tts/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: batchController.signal,
-          body: JSON.stringify({
-            text,
-            voiceId: cleanVoice,
-            pitch: cleanPitch,
-          }),
-        });
-
-        if (!res.ok) {
-          let msg = 'Could not download chapter audio right now.';
-          try {
-            const data = (await res.json()) as { error?: string };
-            if (data?.error) msg = data.error;
-          } catch {
-            // Ignore
-          }
-          const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
-          if (!retryable || attempt === MAX_BATCH_RETRIES) {
-            throw new Error(msg);
-          }
-          lastError = new Error(msg);
-        } else {
-          const blob = await res.blob();
-          if (blob.size < 200) {
-            throw new Error('Received empty audio clip while saving chapter.');
-          }
-          return blob;
-        }
+        void text;
+        void cleanVoice;
+        void cleanPitch;
+        throw new Error(
+          'Chapter audio downloads require a server. Built-in browser voices already read offline automatically.'
+        );
       } catch (err) {
         if (abortSignal.aborted) {
           throw new DOMException('Download cancelled', 'AbortError');

@@ -143,69 +143,8 @@ function splitForSpeech(text: string, maxChars = 1400): string[] {
   return chunks;
 }
 
-async function fetchCompanionVoiceAudio(
-  text: string,
-  config: CompanionVoiceConfig,
-  signal: AbortSignal
-): Promise<{ url: string; apiSpeed: number }> {
-  const useEleven =
-    config.voiceEngine === 'elevenlabs' && Boolean(config.elevenLabsVoiceId);
-  const useDeepgram =
-    config.voiceEngine === 'deepgram' && Boolean(config.deepgramVoiceId);
-
-  const endpoint = useEleven
-    ? '/api/elevenlabs/tts'
-    : useDeepgram
-    ? '/api/deepgram/tts'
-    : '/api/free-tts/tts';
-
-  const apiSpeed = useEleven
-    ? Math.max(0.7, Math.min(1.2, config.playbackRate || 1))
-    : 1;
-
-  const payload = useEleven
-    ? {
-        text,
-        voiceId: config.elevenLabsVoiceId,
-        modelId: config.elevenLabsModelId,
-        speed: apiSpeed,
-        stability: config.elevenLabsStability,
-        similarityBoost: config.elevenLabsSimilarity,
-        style: config.elevenLabsStyle,
-      }
-    : useDeepgram
-    ? {
-        text,
-        voiceId: config.deepgramVoiceId,
-      }
-    : {
-        text,
-        voiceId: config.voiceProfileId,
-        pitch: config.voicePitch,
-      };
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
-
-  if (!res.ok) {
-    let errMsg = 'Could not synthesize narrator voice.';
-    try {
-      const data = (await res.json()) as { error?: string };
-      if (data?.error) errMsg = data.error;
-    } catch {
-      // Ignore
-    }
-    throw new Error(errMsg);
-  }
-
-  const blob = await res.blob();
-  if (blob.size === 0) throw new Error('Received empty audio clip.');
-  return { url: URL.createObjectURL(blob), apiSpeed };
-}
+// Voice playback in BookCompanionPanel uses the browser's built-in Web Speech API
+// so everything runs 100% client-side with zero backend server or API keys.
 
 export function BookCompanionPanel({
   book,
@@ -389,87 +328,14 @@ export function BookCompanionPanel({
 
       const token = speechTokenRef.current;
       setSpeakingMsgId(msgId);
-
-      // If no active book voice config was supplied, fall back to browser speech
-      if (!voiceConfig) {
-        speakWithBrowserFallback(msgId, clean, token);
-        return;
-      }
-
-      const chunks = splitForSpeech(clean, 1400);
-      if (chunks.length === 0) {
-        setSpeakingMsgId(null);
-        return;
-      }
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      void (async () => {
-        try {
-          let nextPromise: Promise<{ url: string; apiSpeed: number }> | null =
-            fetchCompanionVoiceAudio(chunks[0], voiceConfig, controller.signal);
-
-          for (let i = 0; i < chunks.length; i += 1) {
-            if (token !== speechTokenRef.current) return;
-            const currentResult = await nextPromise;
-            if (!currentResult || token !== speechTokenRef.current) {
-              if (currentResult) URL.revokeObjectURL(currentResult.url);
-              return;
-            }
-            blobUrlsRef.current.push(currentResult.url);
-
-            // Prefetch next chunk in parallel while this chunk plays
-            if (i + 1 < chunks.length) {
-              nextPromise = fetchCompanionVoiceAudio(
-                chunks[i + 1],
-                voiceConfig,
-                controller.signal
-              );
-              nextPromise.catch(() => {});
-            } else {
-              nextPromise = null;
-            }
-
-            const audio = new Audio(currentResult.url);
-            audio.setAttribute('playsinline', '');
-            audio.volume = Math.max(0, Math.min(1, voiceConfig.audioVolume ?? 0.92));
-            const desiredRate = voiceConfig.playbackRate || playbackRate || 1;
-            const effectiveRate =
-              currentResult.apiSpeed > 0
-                ? desiredRate / currentResult.apiSpeed
-                : desiredRate;
-            audio.playbackRate = Math.max(0.6, Math.min(2.2, effectiveRate));
-            audioRef.current = audio;
-
-            await new Promise<void>((resolve, reject) => {
-              audio.onended = () => resolve();
-              audio.onerror = () => reject(new Error('Audio playback failed.'));
-              audio.play().catch(reject);
-            });
-          }
-
-          if (token === speechTokenRef.current) {
-            stopSpeaking();
-          }
-        } catch (err) {
-          if (token !== speechTokenRef.current) return;
-          if ((err as { name?: string })?.name === 'AbortError') return;
-          // Graceful fallback to browser voice if server TTS is temporarily unavailable
-          onNotice?.('Using browser voice fallback for this answer.');
-          speakWithBrowserFallback(msgId, clean, token);
-        }
-      })();
+      speakWithBrowserFallback(msgId, clean, token);
     },
     [
       isBookPlaying,
-      onNotice,
       onPauseBook,
-      playbackRate,
       speakWithBrowserFallback,
       speakingMsgId,
       stopSpeaking,
-      voiceConfig,
     ]
   );
 
@@ -571,40 +437,17 @@ export function BookCompanionPanel({
           : '';
 
       try {
-        const res = await fetch('/api/book-companion', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            question: trimmed,
-            mode: effectiveMode,
-            bookTitle: book.title,
-            bookAuthor: book.author,
-            chapterLabel: reqContext.chapterLabel,
-            spotPositionLabel: reqContext.spotPositionLabel,
-            lastSentenceText: reqContext.lastSentenceText,
-            hasTranscript: reqContext.hasTranscript,
-            hasDigest: Boolean(digest),
-            contextText: reqContext.contextText,
-            targetedExcerpts,
-            history: priorTurns,
-          }),
-        });
-
-        const data = (await res.json().catch(() => ({}))) as {
-          answer?: string;
-          error?: string;
-        };
-
-        if (!res.ok || !data.answer) {
-          throw new Error(
-            data.error || 'Could not get a response from the companion right now.'
-          );
-        }
+        void priorTurns;
+        const localAnswer = targetedExcerpts.trim()
+          ? `Here are the closest passages from "${book.title}"${
+              reqContext.chapterLabel ? ` (${reqContext.chapterLabel})` : ''
+            }:\n\n${targetedExcerpts.trim()}\n\n(AI companion chat requires a backend server, which is turned off in this standalone version.)`
+          : `AI companion chat requires a backend server, which is turned off in this standalone version. Try searching for a specific name, word, or phrase from "${book.title}" to pull matching passages locally.`;
 
         const replyMsg: BookCompanionMessage = {
           id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'assistant',
-          text: data.answer.trim(),
+          text: localAnswer,
           mode: effectiveMode,
           chapterLabel: reqContext.chapterLabel || undefined,
           createdAt: Date.now(),
@@ -632,7 +475,7 @@ export function BookCompanionPanel({
           const msg =
             err instanceof Error
               ? err.message
-              : 'Unable to reach the reading companion right now.';
+              : 'Unable to search this book right now.';
           setError(msg);
         }
       } finally {

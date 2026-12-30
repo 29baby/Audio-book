@@ -677,102 +677,10 @@ export async function parseDocumentFromUrl(
     throw new Error('Please enter a valid web link starting with https://.');
   }
 
-  onProgress?.('Fetching link content...');
-  const res = await fetch('/api/extract-url', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: normalizedUrl }),
-  });
-
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => null)) as {
-      error?: string;
-      blockedBySite?: boolean;
-    } | null;
-    const err = new Error(
-      errBody?.error || `Could not read content from that link (HTTP ${res.status}).`
-    ) as Error & { blockedBySite?: boolean };
-    if (errBody?.blockedBySite) err.blockedBySite = true;
-    throw err;
-  }
-
-  const kind = res.headers.get('X-Folio-Kind');
-  const encodedName = res.headers.get('X-Folio-Filename');
-  const encodedFinalUrl = res.headers.get('X-Folio-Final-Url');
-  const fileName = encodedName ? decodeURIComponent(encodedName) : 'linked-item';
-  const finalUrl = encodedFinalUrl ? decodeURIComponent(encodedFinalUrl) : normalizedUrl;
-
-  if (kind === 'audio') {
-    onProgress?.('Downloading audio...');
-    const blob = await res.blob();
-    const mimeType = res.headers.get('Content-Type') || blob.type || 'audio/mpeg';
-    let hostname = 'Web Audio';
-    try {
-      hostname = new URL(finalUrl).hostname;
-    } catch {
-      // Ignore
-    }
-    return {
-      kind: 'audio',
-      blob,
-      fileName,
-      mimeType,
-      title: extractTitleFromFilename(fileName) || hostname,
-      author: hostname,
-      sourceUrl: finalUrl,
-    };
-  }
-
-  if (kind === 'pdf') {
-    const buffer = await res.arrayBuffer();
-    const doc = await parsePdfBuffer(buffer, fileName, idPrefix, onProgress);
-    return { kind: 'document', sourceFormat: 'pdf', doc: { ...doc, sourceUrl: finalUrl } };
-  }
-
-  if (kind === 'epub') {
-    const buffer = await res.arrayBuffer();
-    const doc = await parseEpubBuffer(buffer, fileName, idPrefix, onProgress);
-    return { kind: 'document', sourceFormat: 'epub', doc: { ...doc, sourceUrl: finalUrl } };
-  }
-
-  const payload = (await res.json()) as {
-    title?: string;
-    author?: string;
-    url?: string;
-    coverImage?: string;
-    paragraphs?: string[];
-  };
-
-  if (!payload.paragraphs || payload.paragraphs.length === 0) {
-    throw new Error('No readable text was found at that link.');
-  }
-
-  const resolvedTitle = payload.title?.trim() || 'Linked Article';
-  const rawSections = segmentParagraphsIntoChapters(payload.paragraphs, 'Section');
-  if (rawSections.length === 1 && rawSections[0].title === 'Section 1') {
-    rawSections[0].title = resolvedTitle;
-  }
-  const { chapters, totalDurationSeconds, totalWords } = finalizeChapters(
-    idPrefix,
-    rawSections
+  onProgress?.('Reading link...');
+  throw new Error(
+    'Direct web link importing needs a backend server, which is turned off in this standalone version. Upload an EPUB/PDF/TXT file, use the Folio bookmarklet, or paste the article text or HTML source directly.'
   );
-
-  return {
-    kind: 'document',
-    sourceFormat: 'link',
-    doc: {
-      title: resolvedTitle,
-      author: payload.author?.trim() || 'Web Article',
-      description: `Imported from link (${totalWords.toLocaleString()} words, ${chapters.length} ${
-        chapters.length === 1 ? 'section' : 'sections'
-      }).`,
-      chapters,
-      totalDurationSeconds,
-      totalWords,
-      sourceUrl: payload.url || finalUrl,
-      coverUrl: payload.coverImage?.trim() || undefined,
-    },
-  };
 }
 
 /**
@@ -836,23 +744,38 @@ export async function parseSmartPageInput(
 
   if (/<!doctype\s+html|<html[\s>]|<article[\s>]|<body[\s>]|<main[\s>]/i.test(trimmed.slice(0, 2500))) {
     onProgress?.('Extracting article from pasted HTML...');
-    const res = await fetch('/api/extract-html', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ html: trimmed, url: baseUrl }),
+    const dom = new DOMParser().parseFromString(trimmed, 'text/html');
+    const getMeta = (selector: string) =>
+      dom.querySelector(selector)?.getAttribute('content')?.trim() || '';
+    const extractedTitle =
+      getMeta('meta[property="og:title"]') || dom.title?.trim() || 'Web Page Reading';
+    const extractedAuthor =
+      getMeta('meta[name="author"]') || getMeta('meta[property="article:author"]') || 'Web Page';
+    const extractedCover =
+      getMeta('meta[property="og:image:secure_url"]') ||
+      getMeta('meta[property="og:image"]') ||
+      getMeta('meta[name="twitter:image"]') ||
+      '';
+
+    const root =
+      dom.querySelector('article, main, [role="main"]') || dom.body;
+    root
+      .querySelectorAll('script, style, nav, header, footer, aside, form, noscript, svg')
+      .forEach((el) => el.remove());
+
+    const paras: string[] = [];
+    root.querySelectorAll('h1, h2, h3, p, blockquote, li').forEach((el) => {
+      if (el.tagName !== 'P' && el.querySelector('p')) return;
+      const text = normalizeSpeechText((el.textContent || '').replace(/\s+/g, ' ').trim());
+      if (text.length > 15) paras.push(text);
     });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(errBody?.error || 'Could not extract readable text from that HTML.');
+    if (paras.length === 0) {
+      const fallback = (root.textContent || '')
+        .split(/\n{2,}/)
+        .map((s) => normalizeSpeechText(s.replace(/\s+/g, ' ').trim()))
+        .filter((s) => s.length > 15);
+      paras.push(...fallback);
     }
-    const payload = (await res.json()) as {
-      title?: string;
-      author?: string;
-      url?: string;
-      coverImage?: string;
-      paragraphs?: string[];
-    };
-    const paras = payload.paragraphs ?? [];
     if (paras.length === 0) {
       throw new Error('No readable article text was found in that HTML.');
     }
@@ -862,16 +785,16 @@ export async function parseSmartPageInput(
       rawSections
     );
     return {
-      title: titleHint.trim() || payload.title?.trim() || 'Web Page Reading',
-      author: authorHint.trim() || payload.author?.trim() || 'Web Page',
+      title: titleHint.trim() || extractedTitle,
+      author: authorHint.trim() || extractedAuthor,
       description: `Imported from page source (${totalWords.toLocaleString()} words, ${chapters.length} ${
         chapters.length === 1 ? 'section' : 'sections'
       }).`,
       chapters,
       totalDurationSeconds,
       totalWords,
-      sourceUrl: payload.url || baseUrl || undefined,
-      coverUrl: payload.coverImage?.trim() || undefined,
+      sourceUrl: baseUrl || undefined,
+      coverUrl: extractedCover || undefined,
     };
   }
 

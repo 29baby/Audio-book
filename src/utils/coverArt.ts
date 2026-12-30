@@ -256,5 +256,5 @@ export function resolveBookCoverColors(book: {
 }
 
 export function buildCoverProxyUrl(remoteUrl: string): string {
-  return `/api/cover-proxy?url=${encodeURIComponent(remoteUrl)}`;
+  return remoteUrl;
 }
