@@ -135,7 +135,7 @@ export function ProfileView({
   const [dailyGoalMinutes, setDailyGoalMinutes] = useState(initialDailyGoal);
   const [activeWeeklyGoalDays, setActiveWeeklyGoalDays] = useState(weeklyGoalDays);
   const [showGoalEditor, setShowGoalEditor] = useState(false);
-  const [preferredVoiceEngine, setPreferredVoiceEngine] = useState<VoiceEngine>('browser');
+  const [preferredVoiceEngine, setPreferredVoiceEngine] = useState<VoiceEngine>('neural');
   const [preferredTheme, setPreferredTheme] = useState<'light' | 'dark'>('light');
 
   const [isSaving, setIsSaving] = useState(false);
@@ -749,9 +749,7 @@ export function ProfileView({
               onChange={(e) => setPreferredVoiceEngine(e.target.value as VoiceEngine)}
               className="mt-1.5 w-full rounded-xl border border-[#b0a99b] bg-[#f1ede4] px-3.5 py-2.5 text-sm font-semibold text-[#121614] dark:border-[#353c37] dark:bg-[#141715] dark:text-[#eae7e0] cursor-pointer"
             >
-              <option value="deepgram">Deepgram Aura</option>
-              <option value="elevenlabs">ElevenLabs</option>
-              <option value="browser">Free Voices (Background Ready)</option>
+              <option value="neural">Free Neural Voices</option>
             </select>
           </label>
 

@@ -26,12 +26,6 @@ export interface CompanionVoiceConfig {
   voiceProfileId: string;
   voicePitch: number;
   voiceURI: string;
-  deepgramVoiceId: string;
-  elevenLabsVoiceId: string;
-  elevenLabsModelId: ElevenLabsModelId;
-  elevenLabsStability: number;
-  elevenLabsSimilarity: number;
-  elevenLabsStyle: number;
   playbackRate: number;
   audioVolume: number;
   activeVoiceLabel?: string;
@@ -54,27 +48,7 @@ export type TranscriptSize = 'sm' | 'md' | 'lg';
 
 export type ImportFormat = 'audio' | 'epub' | 'pdf' | 'text' | 'link';
 
-export type VoiceEngine = 'browser' | 'elevenlabs' | 'deepgram';
-
-export type ElevenLabsModelId = 'eleven_flash_v2_5' | 'eleven_multilingual_v2';
-
-export interface ElevenLabsVoice {
-  voice_id: string;
-  name: string;
-  category: string;
-  description?: string;
-  labels: Record<string, string>;
-  preview_url: string;
-}
-
-export interface DeepgramVoice {
-  voice_id: string;
-  name: string;
-  gender: 'female' | 'male';
-  accent: string;
-  description: string;
-  useCase: string;
-}
+export type VoiceEngine = 'neural';
 
 export type VoiceGender = 'female' | 'male';
 
@@ -194,18 +168,10 @@ export interface UserPreferences {
   theme: 'light' | 'dark';
   roomMood: RoomMood;
   voiceEngine: VoiceEngine;
-  elevenLabsVoiceId: string;
-  elevenLabsVoiceName: string;
-  elevenLabsModelId: ElevenLabsModelId;
-  elevenLabsStability: number;
-  elevenLabsSimilarity: number;
-  elevenLabsStyle: number;
-  deepgramVoiceId: string;
-  deepgramVoiceName: string;
   playbackRate: number;
   voicePitch: number;
   voiceProfileId: string;
-  /** Optional explicit OS/browser voice override */
+  /** Legacy optional voice override field */
   voiceURI: string;
   sentencePauseMs: number;
   paragraphPauseMs: number;

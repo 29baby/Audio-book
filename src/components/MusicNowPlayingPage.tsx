@@ -1404,12 +1404,6 @@ export function MusicNowPlayingPage({
                         </span>
                       </>
                     )}
-                    {state.isBackgroundDucked && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>Balanced under audiobook</span>
-                      </>
-                    )}
                   </div>
                 </div>
               </div>

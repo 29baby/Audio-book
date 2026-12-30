@@ -5,9 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Download,
   FileText,
-  HardDrive,
   LayoutGrid,
   Link2,
   List,
@@ -46,16 +44,6 @@ import { ListeningRhythmCard } from './ListeningRhythmCard';
 import { BookshelfMusicBranch } from './BookshelfMusicBranch';
 import shelfTopArt from '../assets/images/shelf_top_roman_flowers_1798109993602.jpg';
 import shelfEmptyBayArt from '../assets/images/shelf_empty_oak_bay_1798114776681.jpg';
-import {
-  buildOfflineChapterId,
-  deleteOfflineBook,
-  downloadBookWithFreeVoice,
-  formatVoiceBytes,
-  getBookOfflineStats,
-  getOfflineVoiceSummary,
-  subscribeFreeVoiceOffline,
-  type OfflineVoiceSummary,
-} from '../services/freeVoiceOfflineStore';
 
 interface LibraryViewProps {
   books: Audiobook[];
@@ -167,41 +155,10 @@ export function LibraryView({
   const [noteSignal, setNoteSignal] = useState(0);
   const [goalSignal, setGoalSignal] = useState(0);
   const [shelfCapacity, setShelfCapacity] = useState<number>(5);
-  const [offlineSummary, setOfflineSummary] = useState<OfflineVoiceSummary | null>(null);
-  const [deskBookDlProgress, setDeskBookDlProgress] = useState<{
-    bookId: string;
-    chapterNumber: number;
-    totalChapters: number;
-    completedClips: number;
-    totalClips: number;
-  } | null>(null);
-  const [deskBookDlError, setDeskBookDlError] = useState<string | null>(null);
-  const deskBookAbortRef = useRef<AbortController | null>(null);
   const bookcaseRef = useRef<HTMLDivElement | null>(null);
   const [shelfRowOffset, setShelfRowOffset] = useState(0);
   const deskRef = useRef<HTMLElement | null>(null);
   const noteInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    const refresh = () => {
-      void getOfflineVoiceSummary().then((summary) => {
-        if (active) setOfflineSummary(summary);
-      });
-    };
-    refresh();
-    const unsub = subscribeFreeVoiceOffline(refresh);
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      deskBookAbortRef.current?.abort();
-    };
-  }, []);
 
   // Adapt books-per-shelf dynamically so every row sits squarely on a real plank across mobile & desktop
   useEffect(() => {
@@ -1439,153 +1396,6 @@ export function LibraryView({
                 )}
                 {deskTab === 'chapters' && (
                   <div className="space-y-2">
-                    {deskBook.sourceType === 'tts' &&
-                      voiceConfig?.voiceEngine === 'browser' &&
-                      deskBook.chapters.length > 0 && (() => {
-                        const freeVoiceId = voiceConfig.voiceProfileId || 'clara-us';
-                        const freePitch = voiceConfig.voicePitch ?? 1;
-                        const bookStats = getBookOfflineStats(
-                          offlineSummary,
-                          deskBook.id,
-                          deskBook.chapters,
-                          freeVoiceId,
-                          freePitch
-                        );
-                        const isDownloadingThisBook =
-                          deskBookDlProgress?.bookId === deskBook.id;
-                        const pctDl =
-                          isDownloadingThisBook && deskBookDlProgress.totalClips > 0
-                            ? Math.round(
-                                (deskBookDlProgress.completedClips /
-                                  deskBookDlProgress.totalClips) *
-                                  100
-                              )
-                            : 0;
-
-                        const handleStartDeskBookDownload = async () => {
-                          setDeskBookDlError(null);
-                          deskBookAbortRef.current?.abort();
-                          const controller = new AbortController();
-                          deskBookAbortRef.current = controller;
-                          setDeskBookDlProgress({
-                            bookId: deskBook.id,
-                            chapterNumber: 1,
-                            totalChapters: deskBook.chapters.length,
-                            completedClips: 0,
-                            totalClips: 1,
-                          });
-                          try {
-                            const res = await downloadBookWithFreeVoice({
-                              bookId: deskBook.id,
-                              chapters: deskBook.chapters,
-                              voiceId: freeVoiceId,
-                              pitch: freePitch,
-                              signal: controller.signal,
-                              onProgress: (info) => {
-                                setDeskBookDlProgress({
-                                  bookId: deskBook.id,
-                                  chapterNumber: info.chapterNumber,
-                                  totalChapters: info.totalChapters,
-                                  completedClips: info.completedClips,
-                                  totalClips: info.totalClips,
-                                });
-                              },
-                            });
-                            onNotice?.(
-                              `Full book saved offline (${formatVoiceBytes(res.totalBytes)}) — 0 data to replay.`
-                            );
-                          } catch (err) {
-                            if (!(err instanceof DOMException && err.name === 'AbortError')) {
-                              setDeskBookDlError(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Could not download this book right now.'
-                              );
-                            }
-                          } finally {
-                            if (deskBookAbortRef.current === controller) {
-                              deskBookAbortRef.current = null;
-                              setDeskBookDlProgress(null);
-                            }
-                          }
-                        };
-
-                        return (
-                          <div className="mb-1 rounded-xl border border-[#d7d1c3] bg-[#f4f0e6] px-3 py-2.5 dark:border-[#2c322e] dark:bg-[#141715] space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#353d37] dark:text-[#b4bbb5] tabular-nums">
-                                <HardDrive
-                                  className={`h-3.5 w-3.5 shrink-0 ${
-                                    bookStats.isFullBookSaved
-                                      ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
-                                      : 'text-[#59635b] dark:text-[#8d968f]'
-                                  }`}
-                                  strokeWidth={2.2}
-                                />
-                                {isDownloadingThisBook
-                                  ? `Saving ch ${deskBookDlProgress.chapterNumber}/${deskBookDlProgress.totalChapters} · ${deskBookDlProgress.completedClips}/${deskBookDlProgress.totalClips} clips (${pctDl}%)`
-                                  : bookStats.isFullBookSaved
-                                  ? `Full book offline (${formatVoiceBytes(bookStats.totalBytes)})`
-                                  : bookStats.savedCount > 0
-                                  ? `${bookStats.savedCount}/${bookStats.totalCount} ch offline · ${formatVoiceBytes(bookStats.totalBytes)}`
-                                  : `Save full book (${bookStats.totalCount} ch) offline`}
-                              </span>
-
-                              {isDownloadingThisBook ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    deskBookAbortRef.current?.abort();
-                                    deskBookAbortRef.current = null;
-                                    setDeskBookDlProgress(null);
-                                  }}
-                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#c8a5ad] bg-[#f4e8eb] px-2.5 py-1 text-xs font-semibold text-[#5d2833] cursor-pointer whitespace-nowrap"
-                                >
-                                  <X className="h-3.5 w-3.5" strokeWidth={2.4} />
-                                  Cancel
-                                </button>
-                              ) : bookStats.isFullBookSaved ? (
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await deleteOfflineBook(deskBook.id, freeVoiceId, freePitch);
-                                    onNotice?.('Removed offline book audio from this device.');
-                                  }}
-                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#b8b1a3] bg-[#fcfbf8] px-2.5 py-1 text-xs font-semibold text-[#5d2833] dark:border-[#353c37] dark:bg-[#1c201d] dark:text-[#d4aeb4] cursor-pointer whitespace-nowrap"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
-                                  Remove Book
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleStartDeskBookDownload()}
-                                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3 py-1 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
-                                >
-                                  <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
-                                  {bookStats.savedCount > 0 ? 'Download Rest' : 'Download Book'}
-                                </button>
-                              )}
-                            </div>
-
-                            {isDownloadingThisBook && (
-                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
-                                <div
-                                  className="h-full rounded-full bg-[#1a3b2b] transition-all duration-200 dark:bg-[#b8cfc0]"
-                                  style={{ width: `${pctDl}%` }}
-                                />
-                              </div>
-                            )}
-
-                            {deskBookDlError && (
-                              <p role="alert" className="text-xs font-medium text-[#8c2727] dark:text-[#e4aaaa]">
-                                {deskBookDlError}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })()}
-
                     <div className="divide-y divide-[#e4dfd3] dark:divide-[#262c28]">
                       {deskBook.chapters.length === 0 ? (
                         <p className="py-8 text-center text-sm text-[#4f5851] dark:text-[#9ca59e]">
@@ -1600,19 +1410,6 @@ export function LibraryView({
                           );
                           const isCurChapter =
                             deskIsActive && activeChapterIndex === idx;
-                          const isChOffline =
-                            deskBook.sourceType === 'tts' &&
-                            voiceConfig?.voiceEngine === 'browser' &&
-                            Boolean(
-                              offlineSummary?.chaptersById.has(
-                                buildOfflineChapterId(
-                                  deskBook.id,
-                                  idx,
-                                  voiceConfig.voiceProfileId || 'clara-us',
-                                  voiceConfig.voicePitch ?? 1
-                                )
-                              )
-                            );
 
                           return (
                             <div
@@ -1648,12 +1445,6 @@ export function LibraryView({
                               </button>
 
                               <div className="flex items-center gap-3 shrink-0">
-                                {isChOffline && (
-                                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
-                                    <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
-                                    Offline
-                                  </span>
-                                )}
                                 {ch.durationSeconds > 0 && (
                                   <span className="text-xs sm:text-sm font-medium text-[#6c746d] dark:text-[#8d968f] tabular-nums">
                                     {formatDuration(ch.durationSeconds)}

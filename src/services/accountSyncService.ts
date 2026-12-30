@@ -678,18 +678,15 @@ export async function savePreferencesToCloud(
       lastActiveBookId: lastActiveBookId ? sanitizeDocId(lastActiveBookId, 'local') : '',
       theme: prefs.theme === 'dark' ? 'dark' : 'light',
       roomMood: sanitizeRoomMood(prefs.roomMood),
-      voiceEngine:
-        prefs.voiceEngine === 'elevenlabs' || prefs.voiceEngine === 'deepgram'
-          ? prefs.voiceEngine
-          : 'browser',
-      elevenLabsVoiceId: clampStr(prefs.elevenLabsVoiceId, 128),
-      elevenLabsVoiceName: clampStr(prefs.elevenLabsVoiceName, 120),
-      elevenLabsModelId: clampStr(prefs.elevenLabsModelId, 80) || 'eleven_flash_v2_5',
-      elevenLabsStability: clampNum(prefs.elevenLabsStability, 0, 1, 0.5),
-      elevenLabsSimilarity: clampNum(prefs.elevenLabsSimilarity, 0, 1, 0.75),
-      elevenLabsStyle: clampNum(prefs.elevenLabsStyle, 0, 1, 0.1),
-      deepgramVoiceId: clampStr(prefs.deepgramVoiceId, 128),
-      deepgramVoiceName: clampStr(prefs.deepgramVoiceName, 120),
+      voiceEngine: 'neural',
+      elevenLabsVoiceId: '',
+      elevenLabsVoiceName: '',
+      elevenLabsModelId: 'eleven_flash_v2_5',
+      elevenLabsStability: 0.5,
+      elevenLabsSimilarity: 0.75,
+      elevenLabsStyle: 0.1,
+      deepgramVoiceId: '',
+      deepgramVoiceName: '',
       playbackRate: clampNum(prefs.playbackRate, 0.5, 3, 0.98),
       voicePitch: clampNum(prefs.voicePitch, 0.5, 2, 1),
       voiceProfileId: clampStr(prefs.voiceProfileId, 120),
@@ -698,7 +695,7 @@ export async function savePreferencesToCloud(
       paragraphPauseMs: clampInt(prefs.paragraphPauseMs, 0, 5000, 650),
       ambientSound: clampStr(prefs.ambientSound, 60) || 'off',
       ambientVolume: clampNum(prefs.ambientVolume, 0, 1, 0.2),
-      audioVolume: clampNum(prefs.audioVolume, 0, 2.5, 0.92),
+      audioVolume: clampNum(prefs.audioVolume, 0, 1, 0.92),
       bassGain: clampNum(prefs.eq?.bassGain, -15, 15, 0),
       midGain: clampNum(prefs.eq?.midGain, -15, 15, 0),
       trebleGain: clampNum(prefs.eq?.trebleGain, -15, 15, 0),
@@ -1053,21 +1050,7 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
       ...DEFAULT_PREFERENCES,
       theme: data.theme === 'dark' ? 'dark' : 'light',
       roomMood: sanitizeRoomMood(data.roomMood),
-      voiceEngine:
-        data.voiceEngine === 'elevenlabs' || data.voiceEngine === 'deepgram'
-          ? data.voiceEngine
-          : 'browser',
-      elevenLabsVoiceId: String(data.elevenLabsVoiceId || ''),
-      elevenLabsVoiceName: String(data.elevenLabsVoiceName || ''),
-      elevenLabsModelId:
-        data.elevenLabsModelId === 'eleven_multilingual_v2'
-          ? 'eleven_multilingual_v2'
-          : 'eleven_flash_v2_5',
-      elevenLabsStability: Number(data.elevenLabsStability ?? DEFAULT_PREFERENCES.elevenLabsStability),
-      elevenLabsSimilarity: Number(data.elevenLabsSimilarity ?? DEFAULT_PREFERENCES.elevenLabsSimilarity),
-      elevenLabsStyle: Number(data.elevenLabsStyle ?? DEFAULT_PREFERENCES.elevenLabsStyle),
-      deepgramVoiceId: String(data.deepgramVoiceId || DEFAULT_PREFERENCES.deepgramVoiceId),
-      deepgramVoiceName: String(data.deepgramVoiceName || DEFAULT_PREFERENCES.deepgramVoiceName),
+      voiceEngine: 'neural',
       playbackRate: Number(data.playbackRate ?? DEFAULT_PREFERENCES.playbackRate),
       voicePitch: Number(data.voicePitch ?? DEFAULT_PREFERENCES.voicePitch),
       voiceProfileId: String(data.voiceProfileId || DEFAULT_PREFERENCES.voiceProfileId),

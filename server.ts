@@ -1,20 +1,15 @@
 import 'dotenv/config';
 import dns from 'node:dns/promises';
-import { existsSync, mkdirSync, promises as fsp } from 'node:fs';
-import { spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
-import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { GoogleGenAI } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { MUSIC_ARTWORK_URLS, MUSIC_CATALOG, MUSIC_STREAM_URLS } from './src/data/musicCatalog.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2061,505 +2056,6 @@ function extractReadableTextFromHtml(
   };
 }
 
-const MAX_TTS_CHARS = 2000;
-const VOICE_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
-const ALLOWED_ELEVENLABS_MODELS = new Set([
-  'eleven_flash_v2_5',
-  'eleven_multilingual_v2',
-  'eleven_turbo_v2_5',
-  'eleven_monolingual_v1',
-]);
-
-interface CachedVoicesPayload {
-  fetchedAt: number;
-  voices: {
-    voice_id: string;
-    name: string;
-    category: string;
-    description?: string;
-    labels: Record<string, string>;
-    preview_url: string;
-  }[];
-}
-
-let voicesCache: CachedVoicesPayload | null = null;
-const VOICES_CACHE_TTL_MS = 5 * 60 * 1000;
-
-function getElevenLabsKey(): string {
-  return (process.env.ELEVENLABS_API_KEY || '').trim();
-}
-
-const DEEPGRAM_VOICES = [
-  {
-    voice_id: 'aura-2-draco-en',
-    name: 'Draco',
-    gender: 'male' as const,
-    accent: 'British',
-    description: 'Warm, approachable, trustworthy baritone.',
-    useCase: 'Storytelling',
-  },
-  {
-    voice_id: 'aura-2-pandora-en',
-    name: 'Pandora',
-    gender: 'female' as const,
-    accent: 'British',
-    description: 'Smooth, calm, melodic, breathy tone.',
-    useCase: 'Narration',
-  },
-  {
-    voice_id: 'aura-2-thalia-en',
-    name: 'Thalia',
-    gender: 'female' as const,
-    accent: 'American',
-    description: 'Clear, confident, energetic, enthusiastic.',
-    useCase: 'General',
-  },
-  {
-    voice_id: 'aura-2-asteria-en',
-    name: 'Asteria',
-    gender: 'female' as const,
-    accent: 'American',
-    description: 'Clear, expressive, natural cadence.',
-    useCase: 'Narration',
-  },
-  {
-    voice_id: 'aura-2-athena-en',
-    name: 'Athena',
-    gender: 'female' as const,
-    accent: 'American',
-    description: 'Calm, poised, articulate delivery.',
-    useCase: 'Essays & Study',
-  },
-  {
-    voice_id: 'aura-2-andromeda-en',
-    name: 'Andromeda',
-    gender: 'female' as const,
-    accent: 'American',
-    description: 'Casual, expressive, comfortable tone.',
-    useCase: 'Articles',
-  },
-  {
-    voice_id: 'aura-2-helena-en',
-    name: 'Helena',
-    gender: 'female' as const,
-    accent: 'American',
-    description: 'Caring, natural, positive, friendly.',
-    useCase: 'General',
-  },
-  {
-    voice_id: 'aura-2-aurora-en',
-    name: 'Aurora',
-    gender: 'female' as const,
-    accent: 'American',
-    description: 'Bright, warm, inviting presence.',
-    useCase: 'Articles',
-  },
-  {
-    voice_id: 'aura-2-apollo-en',
-    name: 'Apollo',
-    gender: 'male' as const,
-    accent: 'American',
-    description: 'Confident, comfortable, casual voice.',
-    useCase: 'Articles',
-  },
-  {
-    voice_id: 'aura-2-arcas-en',
-    name: 'Arcas',
-    gender: 'male' as const,
-    accent: 'American',
-    description: 'Natural, smooth, clear articulation.',
-    useCase: 'Narration',
-  },
-  {
-    voice_id: 'aura-2-aries-en',
-    name: 'Aries',
-    gender: 'male' as const,
-    accent: 'American',
-    description: 'Warm, energetic, caring tone.',
-    useCase: 'General',
-  },
-  {
-    voice_id: 'aura-2-atlas-en',
-    name: 'Atlas',
-    gender: 'male' as const,
-    accent: 'American',
-    description: 'Authoritative, grounded, steady baritone.',
-    useCase: 'Non-fiction',
-  },
-  {
-    voice_id: 'aura-2-hyperion-en',
-    name: 'Hyperion',
-    gender: 'male' as const,
-    accent: 'Australian',
-    description: 'Caring, warm, empathetic cadence.',
-    useCase: 'Storytelling',
-  },
-  {
-    voice_id: 'aura-2-theia-en',
-    name: 'Theia',
-    gender: 'female' as const,
-    accent: 'Australian',
-    description: 'Expressive, polite, sincere, informative.',
-    useCase: 'Essays & Study',
-  },
-  {
-    voice_id: 'aura-angus-en',
-    name: 'Angus',
-    gender: 'male' as const,
-    accent: 'Irish',
-    description: 'Warm, friendly, natural storytelling voice.',
-    useCase: 'Storytelling',
-  },
-  {
-    voice_id: 'aura-2-amalthea-en',
-    name: 'Amalthea',
-    gender: 'female' as const,
-    accent: 'Filipino',
-    description: 'Engaging, natural, cheerful tone.',
-    useCase: 'General',
-  },
-];
-
-const DEEPGRAM_ALLOWED_IDS = new Set(DEEPGRAM_VOICES.map((v) => v.voice_id));
-
-function getDeepgramKey(): string {
-  return (process.env.DEEPGRAM_API_KEY || '').trim();
-}
-
-const FREE_NEURAL_VOICES = [
-  // American & British Female (top)
-  { profileId: 'clara-us', voiceId: 'en-US-AvaNeural', name: 'Clara', gender: 'female', accent: 'American' },
-  { profileId: 'emma-us', voiceId: 'en-US-EmmaMultilingualNeural', name: 'Emma', gender: 'female', accent: 'American' },
-  { profileId: 'ava-multi-us', voiceId: 'en-US-AvaMultilingualNeural', name: 'Ava', gender: 'female', accent: 'American' },
-  { profileId: 'jenny-us', voiceId: 'en-US-JennyNeural', name: 'Jenny', gender: 'female', accent: 'American' },
-  { profileId: 'aria-us', voiceId: 'en-US-AriaNeural', name: 'Aria', gender: 'female', accent: 'American' },
-  { profileId: 'michelle-us', voiceId: 'en-US-MichelleNeural', name: 'Michelle', gender: 'female', accent: 'American' },
-  { profileId: 'eleanor-gb', voiceId: 'en-GB-SoniaNeural', name: 'Eleanor', gender: 'female', accent: 'British' },
-  { profileId: 'libby-gb', voiceId: 'en-GB-LibbyNeural', name: 'Libby', gender: 'female', accent: 'British' },
-  { profileId: 'hollie-gb', voiceId: 'en-GB-HollieNeural', name: 'Hollie', gender: 'female', accent: 'British' },
-  // American & British Male (top)
-  { profileId: 'andrew-us', voiceId: 'en-US-AndrewMultilingualNeural', name: 'Andrew', gender: 'male', accent: 'American' },
-  { profileId: 'brian-us', voiceId: 'en-US-BrianMultilingualNeural', name: 'Brian', gender: 'male', accent: 'American' },
-  { profileId: 'marcus-us', voiceId: 'en-US-ChristopherNeural', name: 'Marcus', gender: 'male', accent: 'American' },
-  { profileId: 'guy-us', voiceId: 'en-US-GuyNeural', name: 'Guy', gender: 'male', accent: 'American' },
-  { profileId: 'eric-us', voiceId: 'en-US-EricNeural', name: 'Eric', gender: 'male', accent: 'American' },
-  { profileId: 'steffan-us', voiceId: 'en-US-SteffanNeural', name: 'Steffan', gender: 'male', accent: 'American' },
-  { profileId: 'roger-us', voiceId: 'en-US-RogerNeural', name: 'Roger', gender: 'male', accent: 'American' },
-  { profileId: 'thomas-gb', voiceId: 'en-GB-ThomasNeural', name: 'Thomas', gender: 'male', accent: 'British' },
-  { profileId: 'arthur-gb', voiceId: 'en-GB-RyanNeural', name: 'Arthur', gender: 'male', accent: 'British' },
-  { profileId: 'oliver-gb', voiceId: 'en-GB-OliverNeural', name: 'Oliver', gender: 'male', accent: 'British' },
-  // Other accents
-  { profileId: 'sienna-au', voiceId: 'en-AU-NatashaNeural', name: 'Sienna', gender: 'female', accent: 'Australian' },
-  { profileId: 'aoife-ie', voiceId: 'en-GB-HollieNeural', name: 'Aoife', gender: 'female', accent: 'Irish' },
-  { profileId: 'emily-ie', voiceId: 'en-IE-EmilyNeural', name: 'Emily', gender: 'female', accent: 'Irish' },
-  { profileId: 'chloe-ca', voiceId: 'en-CA-ClaraNeural', name: 'Chloe', gender: 'female', accent: 'Canadian' },
-  { profileId: 'liam-au', voiceId: 'en-NZ-MitchellNeural', name: 'Liam', gender: 'male', accent: 'Australian' },
-  { profileId: 'william-au', voiceId: 'en-AU-WilliamMultilingualNeural', name: 'William', gender: 'male', accent: 'Australian' },
-  { profileId: 'noah-ca', voiceId: 'en-CA-LiamNeural', name: 'Noah', gender: 'male', accent: 'Canadian' },
-] as const;
-
-const FREE_PROFILE_TO_EDGE = new Map<string, string>(
-  FREE_NEURAL_VOICES.map((v) => [v.profileId, v.voiceId])
-);
-const FREE_ALLOWED_EDGE_IDS = new Set<string>(FREE_NEURAL_VOICES.map((v) => v.voiceId));
-const FREE_VOICE_FALLBACK_MAP: Record<string, string> = {
-  'en-US-AndrewMultilingualNeural': 'en-US-GuyNeural',
-  'en-US-BrianMultilingualNeural': 'en-US-ChristopherNeural',
-  'en-US-EmmaMultilingualNeural': 'en-US-JennyNeural',
-  'en-US-AvaMultilingualNeural': 'en-US-AvaNeural',
-  'en-US-AvaNeural': 'en-US-AriaNeural',
-  'en-US-EricNeural': 'en-US-GuyNeural',
-  'en-US-SteffanNeural': 'en-US-ChristopherNeural',
-  'en-US-RogerNeural': 'en-US-ChristopherNeural',
-  'en-AU-WilliamMultilingualNeural': 'en-NZ-MitchellNeural',
-  'en-GB-HollieNeural': 'en-GB-LibbyNeural',
-  'en-GB-ThomasNeural': 'en-GB-RyanNeural',
-};
-const MAX_FREE_AUDIO_BYTES = 5 * 1024 * 1024;
-const FREE_TTS_FIRST_CHUNK_TIMEOUT_MS = 12_000;
-const FREE_TTS_TIMEOUT_MS = 26_000;
-const FREE_TTS_CACHE_MAX_BYTES = 32 * 1024 * 1024; // ~32 MB LRU audio cache
-const FREE_TTS_MAX_CONCURRENT = 6;
-
-const freeTtsCache = new Map<string, Buffer>();
-let freeTtsCacheBytes = 0;
-const freeTtsInFlight = new Map<string, Promise<Buffer>>();
-let freeTtsActiveCount = 0;
-const freeTtsWaiters: (() => void)[] = [];
-
-function buildEdgeProsodyOptions(clampedPitch: number): { pitch: string } | undefined {
-  // Omitting <prosody> on natural pitch avoids Microsoft's slower SSML path (3x faster TTFB).
-  if (Math.abs(clampedPitch) <= 2) return undefined;
-  return { pitch: `${clampedPitch > 0 ? '+' : ''}${clampedPitch}%` };
-}
-
-function getCachedFreeTts(key: string): Buffer | null {
-  const hit = freeTtsCache.get(key);
-  if (!hit) return null;
-  // Refresh LRU recency
-  freeTtsCache.delete(key);
-  freeTtsCache.set(key, hit);
-  return hit;
-}
-
-function setCachedFreeTts(key: string, buf: Buffer): void {
-  if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) return;
-  const existing = freeTtsCache.get(key);
-  if (existing) {
-    freeTtsCacheBytes -= existing.byteLength;
-    freeTtsCache.delete(key);
-  }
-  while (freeTtsCacheBytes + buf.byteLength > FREE_TTS_CACHE_MAX_BYTES && freeTtsCache.size > 0) {
-    const oldestKey = freeTtsCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldest = freeTtsCache.get(oldestKey);
-    freeTtsCache.delete(oldestKey);
-    if (oldest) freeTtsCacheBytes -= oldest.byteLength;
-  }
-  freeTtsCache.set(key, buf);
-  freeTtsCacheBytes += buf.byteLength;
-}
-
-async function acquireFreeTtsSlot(): Promise<void> {
-  if (freeTtsActiveCount < FREE_TTS_MAX_CONCURRENT) {
-    freeTtsActiveCount += 1;
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    freeTtsWaiters.push(resolve);
-  });
-  freeTtsActiveCount += 1;
-}
-
-function releaseFreeTtsSlot(): void {
-  freeTtsActiveCount = Math.max(0, freeTtsActiveCount - 1);
-  const next = freeTtsWaiters.shift();
-  if (next) next();
-}
-
-function escapeSsmlText(input: string): string {
-  // Strip illegal XML control characters before escaping SSML entities.
-  // eslint-disable-next-line no-control-regex
-  const cleaned = input.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ');
-  return cleaned
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function resolveFreeNeuralVoiceId(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return FREE_NEURAL_VOICES[0].voiceId;
-  const mapped = FREE_PROFILE_TO_EDGE.get(trimmed);
-  if (mapped) return mapped;
-  if (FREE_ALLOWED_EDGE_IDS.has(trimmed)) return trimmed;
-  return null;
-}
-
-async function streamFreeNeuralWithPool(
-  edgeVoiceId: string,
-  safeText: string,
-  clampedPitch: number,
-  onChunk: (buf: Buffer) => void,
-  isAborted: () => boolean,
-  allowRetryAfterPartial = false
-): Promise<Buffer> {
-  let sentAny = false;
-
-  const runFreshAttempt = async (voiceToUse: string): Promise<Buffer> => {
-    if (isAborted()) {
-      throw new Error('Client aborted request.');
-    }
-    await acquireFreeTtsSlot();
-    const tts = new MsEdgeTTS();
-    let audioStream: NodeJS.ReadableStream | null = null;
-    try {
-      if (isAborted()) {
-        throw new Error('Client aborted request.');
-      }
-      await Promise.race([
-        tts.setMetadata(voiceToUse, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Voice connection timed out.')), FREE_TTS_FIRST_CHUNK_TIMEOUT_MS)
-        ),
-      ]);
-      if (isAborted()) {
-        throw new Error('Client aborted request.');
-      }
-
-      const prosody = buildEdgeProsodyOptions(clampedPitch);
-      const streamRes = tts.toStream(safeText, prosody);
-      audioStream = streamRes.audioStream;
-
-      return await new Promise<Buffer>((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        let total = 0;
-        let gotFirstByte = false;
-        let settled = false;
-
-        const destroyStream = () => {
-          try {
-            (audioStream as { destroy?: () => void } | null)?.destroy?.();
-          } catch {
-            // Ignore
-          }
-          try {
-            tts.close();
-          } catch {
-            // Ignore
-          }
-        };
-
-        const finish = (err: Error | null, combined?: Buffer) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(firstByteTimer);
-          clearTimeout(totalTimer);
-          clearInterval(abortCheckTimer);
-          if (err) {
-            destroyStream();
-            reject(err);
-          } else {
-            try {
-              tts.close();
-            } catch {
-              // Ignore
-            }
-            resolve(combined ?? Buffer.alloc(0));
-          }
-        };
-
-        const firstByteTimer = setTimeout(() => {
-          if (!gotFirstByte) {
-            finish(new Error('Free voice stream stalled before first byte.'));
-          }
-        }, FREE_TTS_FIRST_CHUNK_TIMEOUT_MS);
-
-        const totalTimer = setTimeout(() => {
-          finish(new Error('Free voice narration timed out.'));
-        }, FREE_TTS_TIMEOUT_MS);
-
-        const abortCheckTimer = setInterval(() => {
-          if (isAborted()) {
-            finish(new Error('Client aborted request.'));
-          }
-        }, 150);
-
-        audioStream!.on('data', (chunk: Buffer | Uint8Array) => {
-          if (isAborted()) {
-            finish(new Error('Client aborted request.'));
-            return;
-          }
-          gotFirstByte = true;
-          sentAny = true;
-          const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          total += part.byteLength;
-          if (total > MAX_FREE_AUDIO_BYTES) {
-            finish(new Error('Generated audio exceeded maximum size limit.'));
-            return;
-          }
-          chunks.push(part);
-          onChunk(part);
-        });
-
-        audioStream!.on('end', () => {
-          const combined = Buffer.concat(chunks);
-          const hasMpegOrId3 =
-            combined.byteLength >= 4 &&
-            ((combined[0] === 0x49 && combined[1] === 0x44 && combined[2] === 0x33) ||
-              combined.subarray(0, Math.min(2048, combined.byteLength - 1)).some((b, idx, arr) =>
-                b === 0xff && (arr[idx + 1] & 0xe0) === 0xe0
-              ));
-          const spokenChars = safeText.replace(/<[^>]*>/g, '').replace(/[^a-zA-Z0-9]/g, '').length;
-          const minExpectedBytes = spokenChars >= 40 ? Math.min(3600, spokenChars * 24) : 400;
-          if (combined.byteLength === 0 || !hasMpegOrId3 || combined.byteLength < minExpectedBytes) {
-            finish(new Error('Incomplete or empty audio received from free voice engine.'));
-          } else {
-            finish(null, combined);
-          }
-        });
-
-        audioStream!.on('error', (err: Error) => {
-          finish(err || new Error('Free voice stream error.'));
-        });
-      });
-    } catch (err) {
-      try {
-        tts.close();
-      } catch {
-        // Ignore
-      }
-      throw err instanceof Error ? err : new Error('Free voice stream error.');
-    } finally {
-      releaseFreeTtsSlot();
-    }
-  };
-
-  try {
-    return await runFreshAttempt(edgeVoiceId);
-  } catch (err) {
-    if (isAborted() || (sentAny && !allowRetryAfterPartial)) {
-      throw err;
-    }
-    await new Promise((r) => setTimeout(r, 90));
-    if (isAborted()) throw err;
-    try {
-      return await runFreshAttempt(edgeVoiceId);
-    } catch (retryErr) {
-      const fallbackVoice = FREE_VOICE_FALLBACK_MAP[edgeVoiceId];
-      if (!fallbackVoice || isAborted() || (sentAny && !allowRetryAfterPartial)) {
-        throw retryErr;
-      }
-      await new Promise((r) => setTimeout(r, 150));
-      if (isAborted()) throw retryErr;
-      return await runFreshAttempt(fallbackVoice);
-    }
-  }
-}
-
-async function synthesizeFreeNeuralMp3(
-  text: string,
-  edgeVoiceId: string,
-  pitchPct: number,
-  _isAborted?: () => boolean
-): Promise<Buffer> {
-  void _isAborted;
-  const clampedPitch = Math.max(-18, Math.min(18, Math.round(pitchPct)));
-  const effectivePitch = Math.abs(clampedPitch) <= 2 ? 0 : clampedPitch;
-  const cacheKey = `${edgeVoiceId}|${effectivePitch}|${text}`;
-
-  const cached = getCachedFreeTts(cacheKey);
-  if (cached) return cached;
-
-  const inFlight = freeTtsInFlight.get(cacheKey);
-  if (inFlight) return inFlight;
-
-  const safeText = escapeSsmlText(text);
-
-  // Never abort a shared in-flight synthesis if one browser range-probe socket disconnects early;
-  // completing and caching it guarantees the immediate next request hits cache in 0ms.
-  const work = streamFreeNeuralWithPool(
-    edgeVoiceId,
-    safeText,
-    effectivePitch,
-    () => {},
-    () => false,
-    true
-  )
-    .then((buf) => {
-      setCachedFreeTts(cacheKey, buf);
-      return buf;
-    })
-    .finally(() => {
-      freeTtsInFlight.delete(cacheKey);
-    });
-
-  freeTtsInFlight.set(cacheKey, work);
-  return work;
-}
-
 function clampNumber(val: unknown, min: number, max: number, fallback: number): number {
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -2582,655 +2078,6 @@ async function startServer() {
       return;
     }
     defaultJsonParser(req, res, next);
-  });
-
-  // ElevenLabs availability check (never exposes the key)
-  app.get('/api/elevenlabs/status', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ configured: Boolean(getElevenLabsKey()) });
-  });
-
-  // Fetch available ElevenLabs voices via server-side key
-  app.get('/api/elevenlabs/voices', async (_req: Request, res: Response) => {
-    const apiKey = getElevenLabsKey();
-    if (!apiKey) {
-      res.status(503).json({
-        error: 'ELEVENLABS_API_KEY is not configured in server secrets.',
-      });
-      return;
-    }
-
-    if (voicesCache && Date.now() - voicesCache.fetchedAt < VOICES_CACHE_TTL_MS) {
-      res.json({ voices: voicesCache.voices });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const upstream = await fetch('https://api.elevenlabs.io/v1/voices', {
-        method: 'GET',
-        headers: {
-          'xi-api-key': apiKey,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-      });
-
-      if (!upstream.ok) {
-        const msg =
-          upstream.status === 401
-            ? 'Your ElevenLabs API key appears invalid or lacks voices permission.'
-            : `ElevenLabs voices request failed (HTTP ${upstream.status}).`;
-        res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
-          error: msg,
-        });
-        return;
-      }
-
-      const data = (await upstream.json()) as {
-        voices?: {
-          voice_id?: string;
-          name?: string;
-          category?: string;
-          description?: string;
-          labels?: Record<string, string>;
-          preview_url?: string;
-        }[];
-      };
-
-      const safeVoices = (data.voices ?? [])
-        .filter((v): v is Required<Pick<typeof v, 'voice_id' | 'name'>> & typeof v =>
-          Boolean(v.voice_id && v.name && VOICE_ID_RE.test(v.voice_id))
-        )
-        .map((v) => ({
-          voice_id: v.voice_id,
-          name: v.name,
-          category: typeof v.category === 'string' ? v.category : 'premade',
-          description:
-            typeof v.description === 'string' && v.description.trim()
-              ? v.description.trim().slice(0, 260)
-              : undefined,
-          labels:
-            v.labels && typeof v.labels === 'object'
-              ? Object.fromEntries(
-                  Object.entries(v.labels)
-                    .filter(([, val]) => typeof val === 'string')
-                    .map(([k, val]) => [k, val])
-                )
-              : {},
-          preview_url:
-            typeof v.preview_url === 'string' && v.preview_url.startsWith('https://')
-              ? v.preview_url
-              : '',
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name));
-
-      voicesCache = { fetchedAt: Date.now(), voices: safeVoices };
-      res.json({ voices: safeVoices });
-    } catch (err) {
-      const message =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Timed out while loading voices from ElevenLabs.'
-          : 'Could not reach ElevenLabs right now.';
-      res.status(502).json({ error: message });
-    } finally {
-      clearTimeout(timeout);
-    }
-  });
-
-  // Synthesize speech chunk via ElevenLabs REST API
-  app.post('/api/elevenlabs/tts', async (req: Request, res: Response) => {
-    const apiKey = getElevenLabsKey();
-    if (!apiKey) {
-      res.status(503).json({
-        error: 'ELEVENLABS_API_KEY is not configured in server secrets.',
-      });
-      return;
-    }
-
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    const voiceId = typeof req.body?.voiceId === 'string' ? req.body.voiceId.trim() : '';
-    const rawModel =
-      typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : 'eleven_flash_v2_5';
-    const modelId = ALLOWED_ELEVENLABS_MODELS.has(rawModel)
-      ? rawModel
-      : 'eleven_flash_v2_5';
-
-    if (!text) {
-      res.status(400).json({ error: 'Text is required for narration.' });
-      return;
-    }
-    if (text.length > MAX_TTS_CHARS) {
-      res.status(400).json({ error: `Text chunk exceeds ${MAX_TTS_CHARS} character limit.` });
-      return;
-    }
-    if (!VOICE_ID_RE.test(voiceId)) {
-      res.status(400).json({ error: 'Invalid ElevenLabs voice ID.' });
-      return;
-    }
-
-    const stability = clampNumber(req.body?.stability, 0, 1, 0.5);
-    const similarityBoost = clampNumber(req.body?.similarityBoost, 0, 1, 0.75);
-    const style = clampNumber(req.body?.style, 0, 1, 0.08);
-    const speed = clampNumber(req.body?.speed, 0.7, 1.2, 1.0);
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25_000);
-
-    try {
-      const upstream = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
-          voiceId
-        )}?output_format=mp3_44100_128`,
-        {
-          method: 'POST',
-          headers: {
-            'xi-api-key': apiKey,
-            'Content-Type': 'application/json',
-            Accept: 'audio/mpeg',
-          },
-          body: JSON.stringify({
-            text,
-            model_id: modelId,
-            voice_settings: {
-              stability,
-              similarity_boost: similarityBoost,
-              style,
-              use_speaker_boost: true,
-              speed,
-            },
-          }),
-          signal: controller.signal,
-        }
-      );
-
-      if (!upstream.ok) {
-        let errDetail = `ElevenLabs narration failed (HTTP ${upstream.status}).`;
-        let errCode = '';
-        let upstreamMsg = '';
-        try {
-          const errJson = (await upstream.json()) as {
-            detail?: { status?: string; code?: string; message?: string } | string;
-          };
-          if (typeof errJson.detail === 'string') {
-            upstreamMsg = errJson.detail;
-          } else if (errJson.detail && typeof errJson.detail === 'object') {
-            errCode = String(errJson.detail.status || errJson.detail.code || '');
-            if (errJson.detail.message) upstreamMsg = errJson.detail.message;
-          }
-        } catch {
-          // Keep default message
-        }
-
-        const lowerCode = errCode.toLowerCase();
-        const lowerMsg = upstreamMsg.toLowerCase();
-
-        if (lowerCode.includes('quota_exceeded') || lowerMsg.includes('quota')) {
-          errDetail =
-            'Your ElevenLabs character quota has been reached for this period. Top up your plan or switch to Free Voices (unlimited & background ready).';
-        } else if (
-          lowerCode.includes('detected_unusual_activity') ||
-          lowerMsg.includes('unusual activity') ||
-          lowerMsg.includes('free tier usage disabled')
-        ) {
-          errDetail =
-            'ElevenLabs temporarily paused free-tier narration from this shared cloud server IP. Upgrade to a paid ElevenLabs plan or switch to Free Voices to keep listening right away.';
-        } else if (
-          lowerCode.includes('missing_permissions') ||
-          lowerMsg.includes('missing the permission')
-        ) {
-          errDetail =
-            'Your ElevenLabs API key is missing the text_to_speech permission. Enable it in ElevenLabs → Developers → API Keys.';
-        } else if (lowerCode.includes('invalid_api_key') || upstream.status === 401) {
-          errDetail =
-            upstreamMsg ||
-            'Invalid ElevenLabs API key or missing text-to-speech permission.';
-        } else if (upstream.status === 429) {
-          errDetail =
-            upstreamMsg ||
-            'ElevenLabs rate limit or character quota reached. Try again shortly or switch to Free Voices.';
-        } else if (upstreamMsg) {
-          errDetail = upstreamMsg;
-        }
-
-        res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
-          error: errDetail,
-          code: errCode || undefined,
-        });
-        return;
-      }
-
-      const audioBuf = Buffer.from(await upstream.arrayBuffer());
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      res.send(audioBuf);
-    } catch (err) {
-      const message =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'ElevenLabs narration timed out.'
-          : 'Could not reach ElevenLabs to generate audio.';
-      res.status(502).json({ error: message });
-    } finally {
-      clearTimeout(timeout);
-    }
-  });
-
-  // Deepgram Aura availability check (never exposes the key)
-  app.get('/api/deepgram/status', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ configured: Boolean(getDeepgramKey()) });
-  });
-
-  // Curated Deepgram Aura-2 / Aura-1 English voice catalog
-  app.get('/api/deepgram/voices', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.json({ voices: DEEPGRAM_VOICES });
-  });
-
-  // Synthesize speech chunk via Deepgram Aura REST API
-  app.post('/api/deepgram/tts', async (req: Request, res: Response) => {
-    const apiKey = getDeepgramKey();
-    if (!apiKey) {
-      res.status(503).json({
-        error: 'DEEPGRAM_API_KEY is not configured in server secrets.',
-      });
-      return;
-    }
-
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    const voiceId =
-      typeof req.body?.voiceId === 'string' && req.body.voiceId.trim()
-        ? req.body.voiceId.trim()
-        : 'aura-2-draco-en';
-
-    if (!text) {
-      res.status(400).json({ error: 'Text is required for narration.' });
-      return;
-    }
-    if (text.length > MAX_TTS_CHARS) {
-      res.status(400).json({ error: `Text chunk exceeds ${MAX_TTS_CHARS} character limit.` });
-      return;
-    }
-    if (!DEEPGRAM_ALLOWED_IDS.has(voiceId)) {
-      res.status(400).json({ error: 'Invalid Deepgram voice ID.' });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25_000);
-
-    try {
-      const upstream = await fetch(
-        `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(voiceId)}&encoding=mp3`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Token ${apiKey}`,
-            'Content-Type': 'application/json',
-            Accept: 'audio/mpeg',
-          },
-          body: JSON.stringify({ text }),
-          signal: controller.signal,
-        }
-      );
-
-      if (!upstream.ok) {
-        let errDetail = `Deepgram narration failed (HTTP ${upstream.status}).`;
-        let errCode = '';
-        let upstreamMsg = '';
-        try {
-          const errJson = (await upstream.json()) as {
-            err_code?: string;
-            err_msg?: string;
-            error?: string;
-            message?: string;
-          };
-          errCode = String(errJson.err_code || '');
-          upstreamMsg = String(errJson.err_msg || errJson.message || errJson.error || '');
-        } catch {
-          // Keep default message
-        }
-
-        const lowerCode = errCode.toLowerCase();
-        const lowerMsg = upstreamMsg.toLowerCase();
-
-        if (upstream.status === 401 || lowerCode.includes('invalid_auth')) {
-          errDetail =
-            'Your Deepgram API key appears invalid. Double-check DEEPGRAM_API_KEY in Settings → Secrets.';
-        } else if (
-          upstream.status === 402 ||
-          lowerCode.includes('insufficient_funds') ||
-          lowerMsg.includes('insufficient') ||
-          lowerMsg.includes('credit') ||
-          lowerMsg.includes('balance')
-        ) {
-          errDetail =
-            'Your Deepgram account balance or free credit has been reached. Top up in Deepgram Console or switch to Free Voices.';
-        } else if (upstream.status === 403 || lowerMsg.includes('permission')) {
-          errDetail =
-            'Your Deepgram API key lacks permission for Text-to-Speech. Create a key with Speak access in Deepgram Console.';
-        } else if (upstream.status === 429) {
-          errDetail =
-            'Deepgram rate limit reached. Try again shortly or switch to Free Voices.';
-        } else if (upstreamMsg) {
-          errDetail = upstreamMsg;
-        }
-
-        res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
-          error: errDetail,
-          code: errCode || undefined,
-        });
-        return;
-      }
-
-      const audioBuf = Buffer.from(await upstream.arrayBuffer());
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      res.send(audioBuf);
-    } catch (err) {
-      const message =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Deepgram narration timed out.'
-          : 'Could not reach Deepgram to generate audio.';
-      res.status(502).json({ error: message });
-    } finally {
-      clearTimeout(timeout);
-    }
-  });
-
-  // Free neural TTS availability check (zero API key required, lock-screen MP3 output)
-  app.get('/api/free-tts/status', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.json({
-      configured: true,
-      engine: 'edge-neural',
-      voices: FREE_NEURAL_VOICES,
-    });
-  });
-
-  // Free neural MP3 synthesis so free voices play on the persistent <audio> element in the background
-  app.post('/api/free-tts/tts', async (req: Request, res: Response) => {
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    const rawVoiceId = typeof req.body?.voiceId === 'string' ? req.body.voiceId : '';
-    const edgeVoiceId = resolveFreeNeuralVoiceId(rawVoiceId);
-
-    if (!text) {
-      res.status(400).json({ error: 'Text is required for narration.' });
-      return;
-    }
-    if (text.length > MAX_TTS_CHARS) {
-      res.status(400).json({ error: `Text chunk exceeds ${MAX_TTS_CHARS} character limit.` });
-      return;
-    }
-    if (!edgeVoiceId) {
-      res.status(400).json({ error: 'Invalid voice ID.' });
-      return;
-    }
-
-    const pitchMultiplier = clampNumber(req.body?.pitch, 0.7, 1.35, 1.0);
-    // Map Folio's 0.7–1.35 pitch slider to a subtle natural SSML percentage (-18% to +18%)
-    const pitchPct = Math.round(((pitchMultiplier - 1.0) / 0.35) * 18);
-
-    let clientAborted = false;
-    const onResClose = () => {
-      if (!res.writableEnded) {
-        clientAborted = true;
-      }
-    };
-    res.on('close', onResClose);
-
-    try {
-      const audioBuf = await synthesizeFreeNeuralMp3(
-        text,
-        edgeVoiceId,
-        pitchPct,
-        () => clientAborted
-      );
-      if (clientAborted || res.writableEnded) return;
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      res.send(audioBuf);
-    } catch (err) {
-      if (clientAborted || res.headersSent || res.writableEnded) return;
-      const message =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Could not generate free voice audio right now.';
-      res.status(502).json({ error: message });
-    } finally {
-      res.off('close', onResClose);
-    }
-  });
-
-  const sendAudioBufferWithRange = (req: Request, res: Response, buf: Buffer) => {
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'public, max-age=600');
-    const range = req.headers.range;
-    if (range) {
-      const match = range.match(/bytes=(\d*)-(\d*)/);
-      if (match) {
-        const total = buf.byteLength;
-        const start = match[1] ? parseInt(match[1], 10) : 0;
-        const end = match[2] ? Math.min(total - 1, parseInt(match[2], 10)) : total - 1;
-        if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < total) {
-          res.status(206);
-          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-          res.setHeader('Content-Length', String(end - start + 1));
-          res.end(buf.subarray(start, end + 1));
-          return;
-        }
-      }
-    }
-    res.setHeader('Content-Length', String(buf.byteLength));
-    res.end(buf);
-  };
-
-  // GET stream endpoints for Deepgram & ElevenLabs so backgrounded <audio> transitions can recover synchronously
-  app.get('/api/deepgram/stream', async (req: Request, res: Response) => {
-    const apiKey = getDeepgramKey();
-    if (!apiKey) {
-      res.status(503).json({ error: 'DEEPGRAM_API_KEY is not configured in server secrets.' });
-      return;
-    }
-    const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
-    const voiceId =
-      typeof req.query?.voiceId === 'string' && req.query.voiceId.trim()
-        ? req.query.voiceId.trim()
-        : 'aura-2-draco-en';
-    if (!text || text.length > MAX_TTS_CHARS || !DEEPGRAM_ALLOWED_IDS.has(voiceId)) {
-      res.status(400).json({ error: 'Invalid Deepgram stream request.' });
-      return;
-    }
-    const cacheKey = `dg|${voiceId}|${text}`;
-    const cached = getCachedFreeTts(cacheKey);
-    if (cached) {
-      sendAudioBufferWithRange(req, res, cached);
-      return;
-    }
-    const inFlight = freeTtsInFlight.get(cacheKey);
-    if (inFlight) {
-      try {
-        const buf = await inFlight;
-        sendAudioBufferWithRange(req, res, buf);
-        return;
-      } catch {
-        // Fall through
-      }
-    }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25_000);
-    const work = fetch(
-      `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(voiceId)}&encoding=mp3`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Token ${apiKey}`,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
-        },
-        body: JSON.stringify({ text }),
-        signal: controller.signal,
-      }
-    )
-      .then(async (upstream) => {
-        if (!upstream.ok) {
-          throw new Error(`Deepgram narration failed (HTTP ${upstream.status}).`);
-        }
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        setCachedFreeTts(cacheKey, buf);
-        return buf;
-      })
-      .finally(() => {
-        clearTimeout(timeout);
-        freeTtsInFlight.delete(cacheKey);
-      });
-    freeTtsInFlight.set(cacheKey, work);
-    try {
-      const audioBuf = await work;
-      sendAudioBufferWithRange(req, res, audioBuf);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Could not reach Deepgram.',
-      });
-    }
-  });
-
-  app.get('/api/elevenlabs/stream', async (req: Request, res: Response) => {
-    const apiKey = getElevenLabsKey();
-    if (!apiKey) {
-      res.status(503).json({ error: 'ELEVENLABS_API_KEY is not configured in server secrets.' });
-      return;
-    }
-    const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
-    const voiceId = typeof req.query?.voiceId === 'string' ? req.query.voiceId.trim() : '';
-    const rawModel =
-      typeof req.query?.modelId === 'string' ? req.query.modelId.trim() : 'eleven_flash_v2_5';
-    const modelId = ALLOWED_ELEVENLABS_MODELS.has(rawModel) ? rawModel : 'eleven_flash_v2_5';
-    if (!text || text.length > MAX_TTS_CHARS || !VOICE_ID_RE.test(voiceId)) {
-      res.status(400).json({ error: 'Invalid ElevenLabs stream request.' });
-      return;
-    }
-    const stability = clampNumber(req.query?.stability, 0, 1, 0.5);
-    const similarityBoost = clampNumber(req.query?.similarityBoost, 0, 1, 0.75);
-    const style = clampNumber(req.query?.style, 0, 1, 0.08);
-    const speed = clampNumber(req.query?.speed, 0.7, 1.2, 1.0);
-    const cacheKey = `el|${voiceId}|${modelId}|${speed}|${stability}|${similarityBoost}|${style}|${text}`;
-    const cached = getCachedFreeTts(cacheKey);
-    if (cached) {
-      sendAudioBufferWithRange(req, res, cached);
-      return;
-    }
-    const inFlight = freeTtsInFlight.get(cacheKey);
-    if (inFlight) {
-      try {
-        const buf = await inFlight;
-        sendAudioBufferWithRange(req, res, buf);
-        return;
-      } catch {
-        // Fall through
-      }
-    }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25_000);
-    const work = fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
-        voiceId
-      )}?output_format=mp3_44100_128`,
-      {
-        method: 'POST',
-        headers: {
-          'xi-api-key': apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
-        },
-        body: JSON.stringify({
-          text,
-          model_id: modelId,
-          voice_settings: {
-            stability,
-            similarity_boost: similarityBoost,
-            style,
-            use_speaker_boost: true,
-            speed,
-          },
-        }),
-        signal: controller.signal,
-      }
-    )
-      .then(async (upstream) => {
-        if (!upstream.ok) {
-          throw new Error(`ElevenLabs narration failed (HTTP ${upstream.status}).`);
-        }
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        setCachedFreeTts(cacheKey, buf);
-        return buf;
-      })
-      .finally(() => {
-        clearTimeout(timeout);
-        freeTtsInFlight.delete(cacheKey);
-      });
-    freeTtsInFlight.set(cacheKey, work);
-    try {
-      const audioBuf = await work;
-      sendAudioBufferWithRange(req, res, audioBuf);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Could not reach ElevenLabs.',
-      });
-    }
-  });
-
-  // Buffered & range-capable MP3 endpoint for <audio src="..."> so Safari/Chrome get Content-Length, Accept-Ranges, and full retry/fallback reliability
-  app.get('/api/free-tts/stream', async (req: Request, res: Response) => {
-    const text = typeof req.query?.text === 'string' ? req.query.text.trim() : '';
-    const rawVoiceId = typeof req.query?.voiceId === 'string' ? req.query.voiceId : '';
-    const edgeVoiceId = resolveFreeNeuralVoiceId(rawVoiceId);
-
-    if (!text) {
-      res.status(400).json({ error: 'Text is required for narration.' });
-      return;
-    }
-    if (text.length > MAX_TTS_CHARS) {
-      res.status(400).json({ error: `Text chunk exceeds ${MAX_TTS_CHARS} character limit.` });
-      return;
-    }
-    if (!edgeVoiceId) {
-      res.status(400).json({ error: 'Invalid voice ID.' });
-      return;
-    }
-
-    const pitchMultiplier = clampNumber(req.query?.pitch, 0.7, 1.35, 1.0);
-    const pitchPct = Math.round(((pitchMultiplier - 1.0) / 0.35) * 18);
-
-    let clientAborted = false;
-    const onResClose = () => {
-      if (!res.writableEnded) {
-        clientAborted = true;
-      }
-    };
-    res.on('close', onResClose);
-
-    try {
-      const audioBuf = await synthesizeFreeNeuralMp3(
-        text,
-        edgeVoiceId,
-        pitchPct,
-        () => clientAborted
-      );
-      if (clientAborted || res.writableEnded) return;
-      sendAudioBufferWithRange(req, res, audioBuf);
-    } catch (err) {
-      if (clientAborted || res.headersSent || res.writableEnded) return;
-      const message =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Could not stream free voice audio right now.';
-      res.status(502).json({ error: message });
-    } finally {
-      res.off('close', onResClose);
-    }
   });
 
   app.post('/api/extract-url', async (req: Request, res: Response) => {
@@ -4150,973 +2997,226 @@ async function startServer() {
     }
   );
 
-  // Legacy ambient ID aliases mapped to the shared 91-track MUSIC_STREAM_URLS allow-list
-  const LEGACY_TRACK_ALIASES: Record<string, string> = {
-    'gymnopedie-1': '601',
-    'prelude-c': '599',
-    'moonlight-hall': '614',
-    'night-docks-sax': '493',
-    'smooth-lovin': '39',
-    'jazz-brunch': '528',
-    'bossa-antigua': '127',
-    'lobby-time': '148',
-  };
-
-  const resolveMusicEntry = (rawId: string): { key: string; url: string; label: string } | null => {
-    const clean = rawId.trim();
-    const mappedId = Object.prototype.hasOwnProperty.call(LEGACY_TRACK_ALIASES, clean)
-      ? LEGACY_TRACK_ALIASES[clean]
-      : clean;
-    if (!Object.prototype.hasOwnProperty.call(MUSIC_STREAM_URLS, mappedId)) {
-      return null;
-    }
-    const found = MUSIC_STREAM_URLS[mappedId];
-    return { key: mappedId, url: found.url, label: found.label };
-  };
-
-  const ALLOWED_GAIN_STEPS = new Set([10, 20, 35, 55, 75, 100]);
-  const AMBIENT_CACHE_DIR = path.join(os.tmpdir(), 'folio-ambient-cache');
-  const ambientCacheInFlight = new Map<string, Promise<string>>();
-  const MAX_CONCURRENT_FFMPEG = 3;
-  let activeFfmpegJobs = 0;
-  const ffmpegWaitQueue: Array<() => void> = [];
-
-  const withFfmpegSlot = async <T>(fn: () => Promise<T>): Promise<T> => {
-    if (activeFfmpegJobs >= MAX_CONCURRENT_FFMPEG) {
-      await new Promise<void>((resolve) => ffmpegWaitQueue.push(resolve));
-    }
-    activeFfmpegJobs += 1;
-    try {
-      return await fn();
-    } finally {
-      activeFfmpegJobs -= 1;
-      const next = ffmpegWaitQueue.shift();
-      if (next) next();
-    }
-  };
-
-  const ensureAmbientDir = () => {
-    if (!existsSync(AMBIENT_CACHE_DIR)) {
-      mkdirSync(AMBIENT_CACHE_DIR, { recursive: true });
-    }
-  };
-
-  const hasValidCachedAudio = async (filePath: string): Promise<boolean> => {
-    if (!existsSync(filePath)) return false;
-    try {
-      const stat = await fsp.stat(filePath);
-      return stat.size > 16_000;
-    } catch {
-      return false;
-    }
-  };
-
-  const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
-
-  const fetchUpstreamWithRetry = async (
-    url: string,
-    headers: Record<string, string>,
-    callerSignal?: AbortSignal,
-    maxAttempts = 3,
-    attemptTimeoutMs = 14_000
-  ): Promise<globalThis.Response> => {
-    let lastError: unknown = null;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      if (callerSignal?.aborted) {
-        const abortErr = new Error('Request aborted');
-        (abortErr as { name?: string }).name = 'AbortError';
-        throw abortErr;
-      }
-
-      const attemptController = new AbortController();
-      const onCallerAbort = () => attemptController.abort();
-      callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
-      const timeoutHandle = setTimeout(() => attemptController.abort(), attemptTimeoutMs);
-
-      try {
-        const upstream = await fetch(url, {
-          headers,
-          signal: attemptController.signal,
-          redirect: 'follow',
-        });
-        clearTimeout(timeoutHandle);
-        callerSignal?.removeEventListener('abort', onCallerAbort);
-
-        const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-        const isRetryableStatus = RETRYABLE_HTTP_STATUSES.has(upstream.status);
-        const isHtmlErrorPage = ct.includes('text/html');
-
-        if ((isRetryableStatus || isHtmlErrorPage) && attempt < maxAttempts) {
-          try {
-            await upstream.body?.cancel();
-          } catch {
-            // Ignore body cancel errors
-          }
-          await new Promise((r) => setTimeout(r, 320 * attempt));
-          continue;
-        }
-
-        return upstream;
-      } catch (err) {
-        clearTimeout(timeoutHandle);
-        callerSignal?.removeEventListener('abort', onCallerAbort);
-        lastError = err;
-        if (callerSignal?.aborted) {
-          throw err;
-        }
-        if (attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 320 * attempt));
-          continue;
-        }
-      }
-    }
-
-    throw lastError ?? new Error('Upstream audio fetch failed');
-  };
-
-  const downloadAmbientSource = async (id: string, url: string): Promise<string> => {
-    ensureAmbientDir();
-    const rawPath = path.join(AMBIENT_CACHE_DIR, `${id}_raw.mp3`);
-    if (await hasValidCachedAudio(rawPath)) {
-      return rawPath;
-    }
-
-    const key = `raw:${id}`;
-    const pending = ambientCacheInFlight.get(key);
-    if (pending) return pending;
-
-    const task = (async () => {
-      const tmpPath = `${rawPath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-      try {
-        const upstream = await fetchUpstreamWithRetry(
-          url,
-          { 'User-Agent': 'FolioReader/1.0' },
-          undefined,
-          3,
-          45_000
-        );
-        if (!upstream.ok) {
-          throw new Error(`Upstream returned ${upstream.status}`);
-        }
-        const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-        if (ct.includes('text/html')) {
-          throw new Error(`Upstream returned non-audio content-type: ${ct}`);
-        }
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        if (buf.byteLength < 16_000) {
-          throw new Error(`Upstream audio too small (${buf.byteLength} bytes)`);
-        }
-        await fsp.writeFile(tmpPath, buf);
-        await fsp.rename(tmpPath, rawPath);
-        return rawPath;
-      } catch (err) {
-        await fsp.unlink(tmpPath).catch(() => {});
-        throw err;
-      }
-    })().finally(() => {
-      ambientCacheInFlight.delete(key);
-    });
-
-    ambientCacheInFlight.set(key, task);
-    return task;
-  };
-
-  const getAttenuatedAmbientPath = async (
-    id: string,
-    url: string,
-    gainPct: number
-  ): Promise<string> => {
-    const rawPath = await downloadAmbientSource(id, url);
-    if (gainPct >= 100) return rawPath;
-
-    const outPath = path.join(AMBIENT_CACHE_DIR, `${id}_g${gainPct}.mp3`);
-    if (await hasValidCachedAudio(outPath)) {
-      return outPath;
-    }
-
-    const key = `g:${id}:${gainPct}`;
-    const pending = ambientCacheInFlight.get(key);
-    if (pending) return pending;
-
-    // Perceptual attenuation matching client slider curve (gainPct/100)^2.2
-    const linearFactor = Math.max(0.008, Math.pow(gainPct / 100, 2.2));
-    const task = withFfmpegSlot(
-      () =>
-        new Promise<string>((resolve, reject) => {
-          const tmpPath = `${outPath}.${Date.now()}.tmp.mp3`;
-          const ff = spawn('ffmpeg', [
-            '-y',
-            '-loglevel',
-            'error',
-            '-i',
-            rawPath,
-            '-af',
-            `volume=${linearFactor.toFixed(4)}`,
-            '-c:a',
-            'libmp3lame',
-            '-b:a',
-            '96k',
-            '-compression_level',
-            '7',
-            tmpPath,
-          ]);
-          ff.on('error', (err) => {
-            fsp.unlink(tmpPath).catch(() => {});
-            reject(err);
-          });
-          ff.on('close', async (code) => {
-            if (code !== 0) {
-              fsp.unlink(tmpPath).catch(() => {});
-              reject(new Error(`ffmpeg exited with code ${code}`));
-              return;
-            }
-            try {
-              const stat = await fsp.stat(tmpPath);
-              if (stat.size < 4_000) {
-                await fsp.unlink(tmpPath).catch(() => {});
-                reject(new Error('ffmpeg produced empty file'));
-                return;
-              }
-              await fsp.rename(tmpPath, outPath);
-              resolve(outPath);
-            } catch (err) {
-              fsp.unlink(tmpPath).catch(() => {});
-              reject(err);
-            }
-          });
-        })
-    ).finally(() => {
-      ambientCacheInFlight.delete(key);
-    });
-
-    ambientCacheInFlight.set(key, task);
-    return task;
-  };
-
-  const sendCachedMp3 = (req: Request, res: Response, filePath: string) => {
-    if (res.headersSent || req.destroyed || res.writableEnded) return;
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.sendFile(filePath, (err) => {
-      if (err && !res.headersSent && !res.writableEnded) {
-        res.status(500).end();
-      }
-    });
-  };
-
-  const handleMusicStream = async (req: Request, res: Response) => {
-    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
-    const entry = resolveMusicEntry(rawId);
-    if (!entry) {
-      res.status(404).json({ error: 'Unknown music track.' });
-      return;
-    }
-
-    const rawGain = Number(req.query.gain);
-    const useAttenuated =
-      Number.isFinite(rawGain) && ALLOWED_GAIN_STEPS.has(rawGain) && rawGain < 100;
-
-    if (useAttenuated) {
-      try {
-        const filePath = await getAttenuatedAmbientPath(entry.key, entry.url, rawGain);
-        sendCachedMp3(req, res, filePath);
-        return;
-      } catch {
-        if (req.destroyed || res.headersSent) return;
-        // Fall through to normal direct fast stream if ffmpeg or download fails
-      }
-    }
-
-    const cachedRawPath = path.join(AMBIENT_CACHE_DIR, `${entry.key}_raw.mp3`);
-    if (await hasValidCachedAudio(cachedRawPath)) {
-      sendCachedMp3(req, res, cachedRawPath);
-      return;
-    }
-
-    const abortController = new AbortController();
-    const onClose = () => abortController.abort();
-    req.on('close', onClose);
-
-    try {
-      const upstreamHeaders: Record<string, string> = {
-        'User-Agent': 'FolioReader/1.0',
-      };
-      const rangeHeader =
-        typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
-      if (/^bytes=\d*-\d*$/.test(rangeHeader)) {
-        upstreamHeaders.Range = rangeHeader;
-      }
-
-      const upstream = await fetchUpstreamWithRetry(
-        entry.url,
-        upstreamHeaders,
-        abortController.signal,
-        3,
-        15_000
-      );
-
-      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-      if ((!upstream.ok && upstream.status !== 206) || ct.includes('text/html')) {
-        if (!res.headersSent) {
-          res.status(502).json({ error: `Could not load ${entry.label} right now.` });
-        }
-        return;
-      }
-
-      if (res.headersSent || req.destroyed) return;
-
-      res.status(upstream.status === 206 ? 206 : 200);
-      const responseMime = ct.startsWith('audio/') ? ct.split(';')[0].trim() : 'audio/mpeg';
-      res.setHeader('Content-Type', responseMime);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-
-      const contentLength = upstream.headers.get('content-length');
-      if (contentLength) res.setHeader('Content-Length', contentLength);
-      const contentRange = upstream.headers.get('content-range');
-      if (contentRange) res.setHeader('Content-Range', contentRange);
-
-      if (!upstream.body) {
-        res.end();
-        return;
-      }
-
-      const nodeStream = Readable.fromWeb(
-        upstream.body as unknown as import('node:stream/web').ReadableStream
-      );
-      nodeStream.on('error', () => {
-        if (!res.headersSent) {
-          res.status(502).end();
-        } else if (!res.writableEnded) {
-          res.end();
-        }
-      });
-      nodeStream.pipe(res);
-
-      // Avoid kicking off a duplicate full download during Safari's tiny range probe
-      // or when the client itself is explicitly downloading the full file offline.
-      const isTinyProbe = /^bytes=0-(?:1|15|63|511|1023)$/.test(rangeHeader);
-      const isClientDownload = req.query.download === '1';
-      if (!isTinyProbe && !isClientDownload) {
-        downloadAmbientSource(entry.key, entry.url).catch(() => {});
-      }
-    } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') return;
-      if (!res.headersSent) {
-        res.status(502).json({ error: 'Music stream unavailable right now.' });
-      }
-    } finally {
-      req.off('close', onClose);
-    }
-  };
-
-  const PREVIEW_DURATION_SEC = 22;
-  const PREVIEW_FALLBACK_MAX_BYTES = 220_000;
-
-  const resolveAmbientCachePath = (filename: string): string => {
-    const base = path.resolve(AMBIENT_CACHE_DIR);
-    const resolved = path.resolve(base, path.basename(filename));
-    if (!resolved.startsWith(base + path.sep)) {
-      throw new Error('Invalid cache path');
-    }
-    return resolved;
-  };
-
-  const hasValidPreviewAudio = async (filePath: string): Promise<boolean> => {
-    if (!existsSync(filePath)) return false;
-    try {
-      const stat = await fsp.stat(filePath);
-      return stat.size > 4_000;
-    } catch {
-      return false;
-    }
-  };
-
-  const transcodePreviewMp3 = async (inputSource: string, outPath: string): Promise<string> => {
-    const isRemote = /^https?:\/\//i.test(inputSource);
-    return withFfmpegSlot(
-      () =>
-        new Promise<string>((resolve, reject) => {
-          const tmpPath = resolveAmbientCachePath(
-            `${path.basename(outPath)}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp.mp3`
-          );
-          const args = [
-            '-y',
-            '-loglevel',
-            'error',
-            ...(isRemote ? ['-rw_timeout', '12000000', '-user_agent', 'FolioReader/1.0'] : []),
-            '-t',
-            String(PREVIEW_DURATION_SEC),
-            '-i',
-            inputSource,
-            '-vn',
-            '-ac',
-            '1',
-            '-ar',
-            '22050',
-            '-af',
-            `afade=t=out:st=${PREVIEW_DURATION_SEC - 3}:d=3`,
-            '-c:a',
-            'libmp3lame',
-            '-b:a',
-            '48k',
-            '-compression_level',
-            '7',
-            tmpPath,
-          ];
-          const ff = spawn('ffmpeg', args, { shell: false });
-          const killTimer = setTimeout(() => {
-            try {
-              ff.kill('SIGKILL');
-            } catch {
-              // Ignore kill errors
-            }
-          }, 22_000);
-          ff.on('error', (err) => {
-            clearTimeout(killTimer);
-            fsp.unlink(tmpPath).catch(() => {});
-            reject(err);
-          });
-          ff.on('close', async (code) => {
-            clearTimeout(killTimer);
-            if (code !== 0) {
-              fsp.unlink(tmpPath).catch(() => {});
-              reject(new Error(`ffmpeg preview exited with code ${code}`));
-              return;
-            }
-            try {
-              const stat = await fsp.stat(tmpPath);
-              if (stat.size < 4_000) {
-                await fsp.unlink(tmpPath).catch(() => {});
-                reject(new Error('ffmpeg produced empty preview'));
-                return;
-              }
-              await fsp.rename(tmpPath, outPath);
-              resolve(outPath);
-            } catch (err) {
-              fsp.unlink(tmpPath).catch(() => {});
-              reject(err);
-            }
-          });
-        })
-    );
-  };
-
-  const getPreviewAudioPath = async (id: string, url: string): Promise<string> => {
-    ensureAmbientDir();
-    const outPath = resolveAmbientCachePath(`${id}_preview.mp3`);
-    if (await hasValidPreviewAudio(outPath)) {
-      return outPath;
-    }
-
-    const key = `preview:${id}`;
-    const pending = ambientCacheInFlight.get(key);
-    if (pending) return pending;
-
-    const task = (async () => {
-      const rawPath = resolveAmbientCachePath(`${id}_raw.mp3`);
-      if (await hasValidCachedAudio(rawPath)) {
-        return transcodePreviewMp3(rawPath, outPath);
-      }
-      // Try fast direct URL preview transcoding first so we avoid downloading full MBs
-      try {
-        return await transcodePreviewMp3(url, outPath);
-      } catch {
-        // Fallback: fetch full source into local cache, then slice/transcode preview
-        const cachedRaw = await downloadAmbientSource(id, url);
-        return transcodePreviewMp3(cachedRaw, outPath);
-      }
-    })().finally(() => {
-      ambientCacheInFlight.delete(key);
-    });
-
-    ambientCacheInFlight.set(key, task);
-    return task;
-  };
-
-  const handleMusicPreview = async (req: Request, res: Response) => {
-    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
-    const entry = resolveMusicEntry(rawId);
-    if (!entry) {
-      res.status(404).json({ error: 'Unknown music track.' });
-      return;
-    }
-
-    let fullBytes: number | null = null;
-    try {
-      const rawPath = resolveAmbientCachePath(`${entry.key}_raw.mp3`);
-      if (await hasValidCachedAudio(rawPath)) {
-        const rawStat = await fsp.stat(rawPath);
-        fullBytes = rawStat.size;
-      }
-    } catch {
-      fullBytes = null;
-    }
-
-    try {
-      const previewPath = await getPreviewAudioPath(entry.key, entry.url);
-      if (res.headersSent || req.destroyed || res.writableEnded) return;
-      const previewStat = await fsp.stat(previewPath);
-      res.setHeader('X-Folio-Preview-Duration', String(PREVIEW_DURATION_SEC));
-      res.setHeader('X-Folio-Preview-Bytes', String(previewStat.size));
-      if (fullBytes && fullBytes > previewStat.size) {
-        res.setHeader('X-Folio-Full-Bytes', String(fullBytes));
-      }
-      sendCachedMp3(req, res, previewPath);
-      return;
-    } catch {
-      if (res.headersSent || req.destroyed || res.writableEnded) return;
-    }
-
-    // Bounded byte-slice fallback if ffmpeg preview fails on this host/track
-    const abortController = new AbortController();
-    const onClose = () => abortController.abort();
-    req.on('close', onClose);
-    try {
-      const upstream = await fetchUpstreamWithRetry(
-        entry.url,
-        {
-          'User-Agent': 'FolioReader/1.0',
-          Range: `bytes=0-${PREVIEW_FALLBACK_MAX_BYTES - 1}`,
-        },
-        abortController.signal,
-        2,
-        12_000
-      );
-      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-      if ((!upstream.ok && upstream.status !== 206) || ct.includes('text/html') || !upstream.body) {
-        if (!res.headersSent) {
-          res.status(502).json({ error: `Could not load preview for ${entry.label}.` });
-        }
-        return;
-      }
-
-      const contentRange = upstream.headers.get('content-range');
-      if (contentRange) {
-        const totalMatch = contentRange.match(/\/(\d+)$/);
-        if (totalMatch) {
-          fullBytes = Number(totalMatch[1]);
-        }
-      } else {
-        const cl = upstream.headers.get('content-length');
-        if (cl && Number(cl) > 0) fullBytes = Number(cl);
-      }
-
-      const chunks: Buffer[] = [];
-      let total = 0;
-      const reader = upstream.body.getReader();
-      try {
-        while (total < PREVIEW_FALLBACK_MAX_BYTES) {
-          const { done, value } = await reader.read();
-          if (done || !value) break;
-          const remaining = PREVIEW_FALLBACK_MAX_BYTES - total;
-          if (value.byteLength > remaining) {
-            chunks.push(Buffer.from(value.subarray(0, remaining)));
-            total += remaining;
-            break;
-          }
-          chunks.push(Buffer.from(value));
-          total += value.byteLength;
-        }
-      } finally {
-        reader.cancel().catch(() => {});
-      }
-
-      if (res.headersSent || req.destroyed || total < 4_000) {
-        if (!res.headersSent) {
-          res.status(502).json({ error: 'Preview unavailable right now.' });
-        }
-        return;
-      }
-
-      const buf = Buffer.concat(chunks);
-      res.setHeader('X-Folio-Preview-Duration', String(PREVIEW_DURATION_SEC));
-      res.setHeader('X-Folio-Preview-Bytes', String(buf.byteLength));
-      if (fullBytes && fullBytes > buf.byteLength) {
-        res.setHeader('X-Folio-Full-Bytes', String(fullBytes));
-      }
-      sendAudioBufferWithRange(req, res, buf);
-    } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') return;
-      if (!res.headersSent) {
-        res.status(502).json({ error: 'Preview unavailable right now.' });
-      }
-    } finally {
-      req.off('close', onClose);
-    }
-  };
-
-  app.post('/api/music/prefetch/:id', (req: Request, res: Response) => {
-    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
-    const entry = resolveMusicEntry(rawId);
-    if (!entry) {
-      res.status(404).json({ error: 'Unknown music track.' });
-      return;
-    }
-    const rawGain = Number(req.query.gain);
-    const useAttenuated =
-      Number.isFinite(rawGain) && ALLOWED_GAIN_STEPS.has(rawGain) && rawGain < 100;
-
-    res.status(202).json({ queued: true });
-    if (useAttenuated) {
-      getAttenuatedAmbientPath(entry.key, entry.url, rawGain).catch(() => {});
-    } else {
-      downloadAmbientSource(entry.key, entry.url).catch(() => {});
-    }
-  });
-
-  const musicCatalogById = new Map(MUSIC_CATALOG.map((t) => [t.id, t]));
-  const MUSIC_COVER_CACHE_DIR = path.join(os.tmpdir(), 'folio-music-cover-cache');
-  const MAX_COVER_IMAGE_BYTES = 2_500_000;
-  const archiveCoverFileCache = new Map<string, string | null>();
-  const musicCoverMissingUntil = new Map<string, number>();
-  const musicCoverInFlight = new Map<
+  // Free Neural Voices (Microsoft Edge Read-Aloud Neural TTS, zero API key required).
+  // Verified against live Edge neural voice synthesis.
+  const FREE_NEURAL_VOICE_MAP: Record<
     string,
-    Promise<{ buffer: Buffer; mime: string } | null>
-  >();
+    { voiceName: string; fallbackVoice: string; basePitchHz?: number }
+  > = {
+    'clara-us': { voiceName: 'en-US-AvaNeural', fallbackVoice: 'en-US-JennyNeural' },
+    'emma-us': { voiceName: 'en-US-EmmaMultilingualNeural', fallbackVoice: 'en-US-AvaNeural' },
+    'ava-multi-us': { voiceName: 'en-US-AvaMultilingualNeural', fallbackVoice: 'en-US-AvaNeural' },
+    'jenny-us': { voiceName: 'en-US-JennyNeural', fallbackVoice: 'en-US-AvaNeural' },
+    'aria-us': { voiceName: 'en-US-AriaNeural', fallbackVoice: 'en-US-JennyNeural' },
+    'michelle-us': { voiceName: 'en-US-MichelleNeural', fallbackVoice: 'en-US-AvaNeural' },
+    'eleanor-gb': { voiceName: 'en-GB-SoniaNeural', fallbackVoice: 'en-GB-HollieNeural' },
+    'libby-gb': { voiceName: 'en-GB-LibbyNeural', fallbackVoice: 'en-GB-SoniaNeural' },
+    'hollie-gb': { voiceName: 'en-GB-HollieNeural', fallbackVoice: 'en-GB-SoniaNeural' },
+    'andrew-us': { voiceName: 'en-US-BrianMultilingualNeural', fallbackVoice: 'en-US-ChristopherNeural' },
+    'brian-us': { voiceName: 'en-US-BrianMultilingualNeural', fallbackVoice: 'en-US-GuyNeural', basePitchHz: -2 },
+    'marcus-us': { voiceName: 'en-US-ChristopherNeural', fallbackVoice: 'en-US-GuyNeural' },
+    'guy-us': { voiceName: 'en-US-GuyNeural', fallbackVoice: 'en-US-ChristopherNeural' },
+    'eric-us': { voiceName: 'en-US-EricNeural', fallbackVoice: 'en-US-ChristopherNeural' },
+    'steffan-us': { voiceName: 'en-US-SteffanNeural', fallbackVoice: 'en-US-EricNeural' },
+    'roger-us': { voiceName: 'en-US-RogerNeural', fallbackVoice: 'en-US-ChristopherNeural' },
+    'thomas-gb': { voiceName: 'en-GB-RyanNeural', fallbackVoice: 'en-GB-OliverNeural' },
+    'arthur-gb': { voiceName: 'en-GB-OliverNeural', fallbackVoice: 'en-GB-RyanNeural', basePitchHz: -5 },
+    'oliver-gb': { voiceName: 'en-GB-OliverNeural', fallbackVoice: 'en-GB-RyanNeural' },
+    'sienna-au': { voiceName: 'en-AU-NatashaNeural', fallbackVoice: 'en-GB-SoniaNeural' },
+    'aoife-ie': { voiceName: 'en-IE-EmilyNeural', fallbackVoice: 'en-GB-SoniaNeural', basePitchHz: -3 },
+    'emily-ie': { voiceName: 'en-IE-EmilyNeural', fallbackVoice: 'en-GB-SoniaNeural' },
+    'chloe-ca': { voiceName: 'en-CA-ClaraNeural', fallbackVoice: 'en-US-AvaNeural' },
+    'liam-au': { voiceName: 'en-AU-WilliamMultilingualNeural', fallbackVoice: 'en-GB-OliverNeural' },
+    'william-au': { voiceName: 'en-AU-WilliamMultilingualNeural', fallbackVoice: 'en-GB-RyanNeural', basePitchHz: -3 },
+    'noah-ca': { voiceName: 'en-CA-LiamNeural', fallbackVoice: 'en-US-ChristopherNeural' },
+  };
 
-  const safeCoverCacheKey = (id: string) =>
-    id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+  const TTS_BUFFER_CACHE = new Map<string, Buffer>();
+  const TTS_IN_FLIGHT = new Map<string, Promise<Buffer>>();
+  const MAX_TTS_CACHE_ITEMS = 120;
 
-  const isAllowedCoverHost = (rawUrl: string): boolean => {
-    try {
-      const u = new URL(rawUrl);
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-      const host = u.hostname.toLowerCase();
-      return (
-        host === 'archive.org' ||
-        host.endsWith('.archive.org') ||
-        host.endsWith('.mzstatic.com') ||
-        host === 'mzstatic.com'
-      );
-    } catch {
-      return false;
+  const storeTtsCache = (key: string, buf: Buffer) => {
+    if (TTS_BUFFER_CACHE.has(key)) TTS_BUFFER_CACHE.delete(key);
+    TTS_BUFFER_CACHE.set(key, buf);
+    while (TTS_BUFFER_CACHE.size > MAX_TTS_CACHE_ITEMS) {
+      const oldest = TTS_BUFFER_CACHE.keys().next().value;
+      if (oldest === undefined) break;
+      TTS_BUFFER_CACHE.delete(oldest);
     }
   };
 
-  const fetchCoverBytes = async (
-    rawUrl: string,
-    minBytes = 2500
-  ): Promise<{ buffer: Buffer; mime: string } | null> => {
-    if (!isAllowedCoverHost(rawUrl)) return null;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+  const escapeSsmlText = (raw: string): string =>
+    raw
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const synthesizeVoiceAttempt = async (
+    escaped: string,
+    voiceName: string,
+    rateStr: string,
+    pitchStr: string
+  ): Promise<Buffer> => {
+    const tts = new MsEdgeTTS({
+      connectionTimeoutMs: 6_000,
+      synthesisTimeoutMs: 10_000,
+    });
     try {
-      const resp = await fetch(rawUrl, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'FolioAudioStudio/1.0',
-          Accept: 'image/webp,image/jpeg,image/png,image/*;q=0.8',
-        },
-        redirect: 'follow',
-      });
-      if (!resp.ok) return null;
-      if (resp.url && !isAllowedCoverHost(resp.url)) return null;
-      const rawMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!rawMime.startsWith('image/')) return null;
-      const lenHeader = Number(resp.headers.get('content-length') || 0);
-      if (lenHeader > MAX_COVER_IMAGE_BYTES) return null;
-      const arrayBuf = await resp.arrayBuffer();
-      if (arrayBuf.byteLength < minBytes || arrayBuf.byteLength > MAX_COVER_IMAGE_BYTES) {
-        return null;
-      }
-      return { buffer: Buffer.from(arrayBuf), mime: rawMime };
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const resolveArchiveCoverUrl = async (identifier: string): Promise<string | null> => {
-    if (archiveCoverFileCache.has(identifier)) {
-      return archiveCoverFileCache.get(identifier) ?? null;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const metaUrl = `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`;
-      const resp = await fetch(metaUrl, {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'FolioAudioStudio/1.0' },
-      });
-      if (!resp.ok) {
-        archiveCoverFileCache.set(identifier, null);
-        return null;
-      }
-      const data = (await resp.json()) as {
-        result?: Array<{ name?: string; format?: string; source?: string; size?: string }>;
-      };
-      const files = Array.isArray(data?.result) ? data.result : [];
-      const badRe = /(spectrogram|waveform|__ia_thumb|_thumb\.|_itemimage|cd_label)/i;
-      const preferredRe = /(cover|front|folder|album|art|jacket|booklet)/i;
-      const imgExtRe = /\.(jpe?g|png|webp)$/i;
-
-      const candidates = files
-        .filter((f) => {
-          const name = typeof f.name === 'string' ? f.name : '';
-          if (!name || !imgExtRe.test(name)) return false;
-          if (badRe.test(name)) return false;
-          return true;
-        })
-        .sort((a, b) => {
-          const aName = a.name || '';
-          const bName = b.name || '';
-          const aScore =
-            (preferredRe.test(aName) ? 10 : 0) +
-            (a.source === 'original' ? 4 : 0) +
-            (/\.jpe?g$/i.test(aName) ? 1 : 0);
-          const bScore =
-            (preferredRe.test(bName) ? 10 : 0) +
-            (b.source === 'original' ? 4 : 0) +
-            (/\.jpe?g$/i.test(bName) ? 1 : 0);
-          if (bScore !== aScore) return bScore - aScore;
-          return (Number(b.size) || 0) - (Number(a.size) || 0);
-        });
-
-      const bestName = candidates[0]?.name;
-      if (bestName) {
-        const encodedPath = bestName
-          .split('/')
-          .map((seg) => encodeURIComponent(seg))
-          .join('/');
-        const fullUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${encodedPath}`;
-        archiveCoverFileCache.set(identifier, fullUrl);
-        return fullUrl;
-      }
-      archiveCoverFileCache.set(identifier, null);
-      return null;
-    } catch {
-      archiveCoverFileCache.set(identifier, null);
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const normalizeSearchTokens = (input: string): string[] =>
-    input
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter((t) => t.length >= 3 && !['the', 'and', 'feat', 'with', 'from', 'for', 'track', 'mix', 'cut', 'instrumental', 'vocal', 'edit', 'remaster', 'version', 'op', 'no', 'bwv'].includes(t));
-
-  const resolveItunesCoverUrl = async (title: string, artist: string): Promise<string | null> => {
-    const cleanTitle = title
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/\[[^\]]*\]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const cleanArtist = artist
-      .split('·')[0]
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (!cleanTitle || cleanTitle.length < 3 || !cleanArtist || cleanArtist.length < 3) {
-      return null;
-    }
-
-    const titleTokens = normalizeSearchTokens(cleanTitle);
-    const artistTokens = normalizeSearchTokens(cleanArtist);
-    if (titleTokens.length === 0 || artistTokens.length === 0) return null;
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const term = encodeURIComponent(`${cleanArtist} ${cleanTitle}`);
-      const resp = await fetch(
-        `https://itunes.apple.com/search?term=${term}&entity=song&limit=5`,
-        {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'FolioAudioStudio/1.0' },
-        }
-      );
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as {
-        results?: Array<{
-          trackName?: string;
-          artistName?: string;
-          artworkUrl100?: string;
-        }>;
-      };
-      const results = Array.isArray(data?.results) ? data.results : [];
-      for (const item of results) {
-        if (!item.artworkUrl100) continue;
-        const rArtist = (item.artistName || '').toLowerCase();
-        const rTitle = (item.trackName || '').toLowerCase();
-        const artistMatch = artistTokens.some((tok) => rArtist.includes(tok));
-        const titleMatches = titleTokens.filter((tok) => rTitle.includes(tok)).length;
-        const titleStrong =
-          titleMatches >= Math.min(2, titleTokens.length) ||
-          (titleTokens.length === 1 && titleMatches === 1 && titleTokens[0].length >= 5);
-        if (artistMatch && titleStrong) {
-          return item.artworkUrl100.replace(/\/\d+x\d+bb\./i, '/600x600bb.');
-        }
-      }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const resolveMusicCoverBytes = async (
-    key: string,
-    sourceUrl: string
-  ): Promise<{ buffer: Buffer; mime: string } | null> => {
-    const cacheBase = path.join(MUSIC_COVER_CACHE_DIR, safeCoverCacheKey(key));
-    const dataFile = `${cacheBase}.bin`;
-    const metaFile = `${cacheBase}.mime`;
-    if (existsSync(dataFile) && existsSync(metaFile)) {
-      try {
-        const [buffer, mime] = await Promise.all([
-          fsp.readFile(dataFile),
-          fsp.readFile(metaFile, 'utf8'),
-        ]);
-        if (buffer.byteLength > 2000 && mime.startsWith('image/')) {
-          return { buffer, mime: mime.trim() };
-        }
-      } catch {
-        // fall through to fresh fetch
-      }
-    }
-
-    let found: { buffer: Buffer; mime: string } | null = null;
-
-    // 0. Pinned exact artwork URL from the curated catalog
-    const pinnedCoverUrl = Object.prototype.hasOwnProperty.call(MUSIC_ARTWORK_URLS, key)
-      ? MUSIC_ARTWORK_URLS[key]
-      : null;
-    if (pinnedCoverUrl) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6500);
-      try {
-        const resp = await fetch(pinnedCoverUrl, {
-          signal: controller.signal,
-          headers: {
-            'User-Agent': 'FolioAudioStudio/1.0',
-            Accept: 'image/webp,image/jpeg,image/png,image/*;q=0.8',
-          },
-          redirect: 'follow',
-        });
-        if (resp.ok) {
-          const finalHost = (() => {
-            try {
-              return new URL(resp.url || pinnedCoverUrl).hostname.toLowerCase();
-            } catch {
-              return '';
-            }
-          })();
-          const isPrivateHost =
-            !finalHost ||
-            finalHost === 'localhost' ||
-            finalHost.startsWith('127.') ||
-            finalHost.startsWith('10.') ||
-            finalHost.startsWith('192.168.') ||
-            finalHost === '0.0.0.0';
-          const rawMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-          const lenHeader = Number(resp.headers.get('content-length') || 0);
-          if (!isPrivateHost && rawMime.startsWith('image/') && lenHeader <= MAX_COVER_IMAGE_BYTES) {
-            const arrayBuf = await resp.arrayBuffer();
-            if (arrayBuf.byteLength >= 2500 && arrayBuf.byteLength <= MAX_COVER_IMAGE_BYTES) {
-              found = { buffer: Buffer.from(arrayBuf), mime: rawMime };
-            }
+      return await Promise.race([
+        (async () => {
+          await tts.setMetadata(
+            voiceName,
+            OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+          );
+          const { audioStream } = tts.toStream(escaped, {
+            rate: rateStr,
+            pitch: pitchStr,
+          });
+          const chunks: Buffer[] = [];
+          await new Promise<void>((resolve, reject) => {
+            audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
+            audioStream.on('end', () => resolve());
+            audioStream.on('error', (err: Error) => reject(err));
+          });
+          const buf = Buffer.concat(chunks);
+          if (buf.byteLength < 64) {
+            throw new Error('Free neural voice returned an empty audio stream.');
           }
-        }
-      } catch {
-        // fall through to Archive.org / iTunes fallback
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
-    // 1. Internet Archive real album/release artwork
-    const iaMatch = !found ? sourceUrl.match(/https?:\/\/archive\.org\/download\/([^/]+)\//i) : null;
-    if (iaMatch && iaMatch[1]) {
-      const identifier = decodeURIComponent(iaMatch[1]);
-      const metaCoverUrl = await resolveArchiveCoverUrl(identifier);
-      if (metaCoverUrl) {
-        found = await fetchCoverBytes(metaCoverUrl, 2500);
-      }
-      if (!found) {
-        found = await fetchCoverBytes(
-          `https://archive.org/services/img/${encodeURIComponent(identifier)}`,
-          3500
-        );
-      }
-    }
-
-    // 2. Fallback to strict iTunes Search API match (helpful for classical & indie releases)
-    if (!found) {
-      const track = musicCatalogById.get(key);
-      if (track) {
-        const itunesUrl = await resolveItunesCoverUrl(track.title, track.artist);
-        if (itunesUrl) {
-          found = await fetchCoverBytes(itunesUrl, 3000);
-        }
-      }
-    }
-
-    if (found) {
+          return buf;
+        })(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Neural voice request timed out.')), 10_000)
+        ),
+      ]);
+    } finally {
       try {
-        mkdirSync(MUSIC_COVER_CACHE_DIR, { recursive: true });
-        await Promise.all([
-          fsp.writeFile(dataFile, found.buffer),
-          fsp.writeFile(metaFile, found.mime, 'utf8'),
-        ]);
+        tts.close();
       } catch {
-        // ignore cache write failure
+        // Ignore cleanup errors
       }
-      return found;
     }
-
-    return null;
   };
 
-  app.get('/api/music/cover/:id', async (req: Request, res: Response) => {
-    const rawId = typeof req.params.id === 'string' ? req.params.id : '';
-    const entry = resolveMusicEntry(rawId);
-    if (!entry) {
-      res.status(204).end();
-      return;
+  const synthesizeFreeNeuralAudio = async (
+    text: string,
+    profileId: string,
+    rate: number,
+    pitch: number
+  ): Promise<Buffer> => {
+    const entry = FREE_NEURAL_VOICE_MAP[profileId] ?? FREE_NEURAL_VOICE_MAP['clara-us'];
+    const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 0.98));
+    const clampedPitch = Math.max(0.7, Math.min(1.35, Number.isFinite(pitch) ? pitch : 1));
+    const ratePct = Math.round((clampedRate - 1) * 100);
+    const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
+    const pitchHz = (entry.basePitchHz ?? 0) + Math.round((clampedPitch - 1) * 60);
+    const clampedHz = Math.max(-45, Math.min(45, pitchHz));
+    const pitchStr = `${clampedHz >= 0 ? '+' : ''}${clampedHz}Hz`;
+
+    const cleanText = text.trim().slice(0, 1800);
+    const cacheKey = `${entry.voiceName}|${rateStr}|${pitchStr}|${cleanText}`;
+    const cached = TTS_BUFFER_CACHE.get(cacheKey);
+    if (cached) {
+      TTS_BUFFER_CACHE.delete(cacheKey);
+      TTS_BUFFER_CACHE.set(cacheKey, cached);
+      return cached;
     }
 
-    const missUntil = musicCoverMissingUntil.get(entry.key) ?? 0;
-    if (Date.now() < missUntil) {
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.status(204).end();
-      return;
-    }
+    const pending = TTS_IN_FLIGHT.get(cacheKey);
+    if (pending) return pending;
 
-    let pending = musicCoverInFlight.get(entry.key);
-    if (!pending) {
-      pending = resolveMusicCoverBytes(entry.key, entry.url).finally(() => {
-        musicCoverInFlight.delete(entry.key);
-      });
-      musicCoverInFlight.set(entry.key, pending);
-    }
+    const task = (async () => {
+      const escaped = escapeSsmlText(cleanText);
+      const voicesToTry = [entry.voiceName, entry.fallbackVoice];
+      let lastErr: unknown = null;
+      for (const candidateVoice of voicesToTry) {
+        try {
+          const buf = await synthesizeVoiceAttempt(escaped, candidateVoice, rateStr, pitchStr);
+          if (cleanText.length <= 900) {
+            storeTtsCache(cacheKey, buf);
+          }
+          return buf;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('Neural voice synthesis failed.');
+    })().finally(() => {
+      TTS_IN_FLIGHT.delete(cacheKey);
+    });
 
-    const result = await pending;
-    if (!result) {
-      musicCoverMissingUntil.set(entry.key, Date.now() + 6 * 60 * 60 * 1000);
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.status(204).end();
-      return;
-    }
+    TTS_IN_FLIGHT.set(cacheKey, task);
+    return task;
+  };
 
-    res.setHeader('Content-Type', result.mime);
-    res.setHeader('Content-Length', String(result.buffer.byteLength));
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.status(200).send(result.buffer);
+  app.get('/api/free-tts/voices', (_req: Request, res: Response) => {
+    res.json({
+      profiles: Object.entries(FREE_NEURAL_VOICE_MAP).map(([id, cfg]) => ({
+        id,
+        voiceName: cfg.voiceName,
+      })),
+    });
   });
 
-  app.get('/api/music/preview/:id', handleMusicPreview);
-  app.get('/api/music/stream/:id', handleMusicStream);
-  app.get('/api/ambient/stream/:id', handleMusicStream);
+  const handleFreeTtsSpeak = async (req: Request, res: Response) => {
+    const source = req.method === 'POST' ? req.body ?? {} : req.query;
+    const rawText = typeof source.text === 'string' ? source.text.trim() : '';
+    if (!rawText) {
+      res.status(400).json({ error: 'Missing text for narration.' });
+      return;
+    }
+    const profileId =
+      typeof source.profileId === 'string' && source.profileId.trim()
+        ? source.profileId.trim()
+        : 'clara-us';
+    const rate = Number(source.rate ?? 0.98);
+    const pitch = Number(source.pitch ?? 1.0);
+
+    try {
+      const audioBuf = await synthesizeFreeNeuralAudio(rawText, profileId, rate, pitch);
+      if (res.headersSent || res.writableEnded || res.destroyed) return;
+
+      const total = audioBuf.byteLength;
+      const rangeHeader = req.headers.range;
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+
+      if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+        const match = rangeHeader.replace('bytes=', '').split('-');
+        const start = Math.max(0, Number.parseInt(match[0] || '0', 10) || 0);
+        const end = match[1] ? Math.min(total - 1, Number.parseInt(match[1], 10)) : total - 1;
+        if (start >= total || end < start) {
+          res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+          return;
+        }
+        const slice = audioBuf.subarray(start, end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(slice.byteLength));
+        res.end(slice);
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Length', String(total));
+      res.end(audioBuf);
+    } catch (err) {
+      console.error('[free-tts] synthesis error:', err instanceof Error ? err.message : err);
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: 'Could not generate voice audio right now. Please try again.',
+        });
+      }
+    }
+  };
+
+  app.get('/api/free-tts/speak', handleFreeTtsSpeak);
+  app.post('/api/free-tts/speak', handleFreeTtsSpeak);
 
   const httpServer = http.createServer(app);
 

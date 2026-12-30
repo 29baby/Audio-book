@@ -60,9 +60,8 @@ function sanitizeGenre(genre: string | undefined): FavoriteGenre {
     : 'Books';
 }
 
-function sanitizeVoiceEngine(engine: string | undefined): VoiceEngine {
-  if (engine === 'elevenlabs' || engine === 'deepgram') return engine;
-  return 'browser';
+function sanitizeVoiceEngine(_engine: string | undefined): VoiceEngine {
+  return 'neural';
 }
 
 export function formatAuthProviderLabel(providerId: string): string {

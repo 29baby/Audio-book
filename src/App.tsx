@@ -58,7 +58,6 @@ import {
   markLegacyMigrated,
   saveStoredStateForUser,
 } from './services/storage';
-import { deleteAllOfflineBookData } from './services/freeVoiceOfflineStore';
 import {
   loadLastReadBookId,
   saveLastReadBookId,
@@ -75,8 +74,6 @@ import type {
   Chapter,
   CompanionVoiceConfig,
   CreateBookmarkInput,
-  DeepgramVoice,
-  ElevenLabsVoice,
   SleepTimerOption,
   StoredState,
   TranscriptSize,
@@ -202,16 +199,6 @@ function AuthenticatedFolio({
   const [musicArtistKey, setMusicArtistKey] = useState<string | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [importInitialTab, setImportInitialTab] = useState<ImportTab>('file');
-
-  const [elevenLabsConfigured, setElevenLabsConfigured] = useState<boolean | null>(null);
-  const [elevenLabsVoices, setElevenLabsVoices] = useState<ElevenLabsVoice[]>([]);
-  const [elevenLabsLoading, setElevenLabsLoading] = useState(false);
-  const [elevenLabsError, setElevenLabsError] = useState<string | null>(null);
-  const [deepgramConfigured, setDeepgramConfigured] = useState<boolean | null>(null);
-  const [deepgramVoices, setDeepgramVoices] = useState<DeepgramVoice[]>([]);
-  const [deepgramLoading, setDeepgramLoading] = useState(false);
-  const [deepgramError, setDeepgramError] = useState<string | null>(null);
-  const [voicesChecked, setVoicesChecked] = useState(false);
 
   const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
@@ -610,30 +597,6 @@ function AuthenticatedFolio({
     return () => window.removeEventListener('online', onOnline);
   }, [cloudSyncError]);
 
-  const refreshElevenLabs = useCallback(async () => {
-    setElevenLabsLoading(false);
-    setElevenLabsError(null);
-    setElevenLabsConfigured(false);
-    setElevenLabsVoices([]);
-  }, []);
-
-  const refreshDeepgram = useCallback(async () => {
-    setDeepgramLoading(false);
-    setDeepgramError(null);
-    setDeepgramConfigured(false);
-    setDeepgramVoices([]);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    Promise.allSettled([refreshElevenLabs(), refreshDeepgram()]).finally(() => {
-      if (active) setVoicesChecked(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, [refreshDeepgram, refreshElevenLabs]);
-
   const books = state.importedBooks;
 
   const activeBook = useMemo<Audiobook | null>(() => {
@@ -790,12 +753,6 @@ function AuthenticatedFolio({
     voiceEngine: state.preferences.voiceEngine,
     voiceProfileId: state.preferences.voiceProfileId,
     voiceURI: state.preferences.voiceURI,
-    elevenLabsVoiceId: state.preferences.elevenLabsVoiceId,
-    elevenLabsModelId: state.preferences.elevenLabsModelId,
-    elevenLabsStability: state.preferences.elevenLabsStability,
-    elevenLabsSimilarity: state.preferences.elevenLabsSimilarity,
-    elevenLabsStyle: state.preferences.elevenLabsStyle,
-    deepgramVoiceId: state.preferences.deepgramVoiceId,
     sentencePauseMs: state.preferences.sentencePauseMs,
     paragraphPauseMs: state.preferences.paragraphPauseMs,
     eq: state.preferences.eq,
@@ -820,10 +777,10 @@ function AuthenticatedFolio({
     }
   }, [activeView, engine.audioError, engine.speechNotice, showToast]);
 
-  // Ensure account data, voice providers, layout, fonts, and visible images are ready underneath LoadingSplash
+  // Ensure account data, layout, fonts, and visible images are ready underneath LoadingSplash
   useEffect(() => {
     if (initialReadySentRef.current) return;
-    if (cloudLoading || profileLoading || !voicesChecked) {
+    if (cloudLoading || profileLoading) {
       onSplashStatusRef.current?.('Syncing your library & voices…');
       return;
     }
@@ -837,7 +794,7 @@ function AuthenticatedFolio({
     return () => {
       cancelled = true;
     };
-  }, [cloudLoading, profileLoading, voicesChecked, state.importedBooks.length]);
+  }, [cloudLoading, profileLoading, state.importedBooks.length]);
 
   // Stop book playback cleanly when AuthenticatedFolio unmounts (on sign-out)
   const stopAllRef = useRef(engine.stopAll);
@@ -1061,9 +1018,6 @@ function AuthenticatedFolio({
       void Promise.resolve()
         .then(() => deleteBookDigest(bookId))
         .catch(() => {});
-      void Promise.resolve()
-        .then(() => deleteAllOfflineBookData(bookId))
-        .catch(() => {});
 
       if (cloudHydratedUidRef.current === uid || auth.currentUser?.uid === uid) {
         void deleteBookFromCloud(uid, bookId).catch(reportSyncError);
@@ -1214,27 +1168,20 @@ function AuthenticatedFolio({
 
       const voiceChanged =
         patch.voiceEngine !== undefined ||
+        patch.voiceProfileId !== undefined ||
         patch.voiceURI !== undefined ||
         patch.voicePitch !== undefined ||
-        patch.elevenLabsVoiceId !== undefined ||
-        patch.elevenLabsModelId !== undefined ||
-        patch.elevenLabsStability !== undefined ||
-        patch.elevenLabsSimilarity !== undefined ||
-        patch.elevenLabsStyle !== undefined ||
-        patch.deepgramVoiceId !== undefined;
+        patch.playbackRate !== undefined ||
+        patch.sentencePauseMs !== undefined ||
+        patch.paragraphPauseMs !== undefined;
 
       if (voiceChanged) {
         engine.restartVoiceNow({
           voiceEngine: patch.voiceEngine,
+          profileId: patch.voiceProfileId,
           voiceURI: patch.voiceURI,
           pitch: patch.voicePitch,
           rate: patch.playbackRate,
-          elevenLabsVoiceId: patch.elevenLabsVoiceId,
-          elevenLabsModelId: patch.elevenLabsModelId,
-          elevenLabsStability: patch.elevenLabsStability,
-          elevenLabsSimilarity: patch.elevenLabsSimilarity,
-          elevenLabsStyle: patch.elevenLabsStyle,
-          deepgramVoiceId: patch.deepgramVoiceId,
         });
       }
     },
@@ -1247,7 +1194,7 @@ function AuthenticatedFolio({
         ...prev,
         preferences: {
           ...prev.preferences,
-          voiceEngine: 'browser',
+          voiceEngine: 'neural',
           voiceProfileId: profile.id,
           voiceURI: '',
           voicePitch: profile.defaultPitch,
@@ -1258,7 +1205,7 @@ function AuthenticatedFolio({
       }));
       schedulePrefsSync();
       engine.restartVoiceNow({
-        voiceEngine: 'browser',
+        voiceEngine: 'neural',
         profileId: profile.id,
         voiceURI: '',
         pitch: profile.defaultPitch,
@@ -1270,18 +1217,12 @@ function AuthenticatedFolio({
   );
 
   const handleResetVoiceDefaults = useCallback(() => {
-    const firstEl = elevenLabsVoices[0];
-    const firstDg = deepgramVoices[0];
     setState((prev) => ({
       ...prev,
       preferences: {
         ...DEFAULT_PREFERENCES,
         theme: prev.preferences.theme,
         roomMood: prev.preferences.roomMood ?? 'normal',
-        elevenLabsVoiceId: firstEl?.voice_id ?? '',
-        elevenLabsVoiceName: firstEl?.name ?? '',
-        deepgramVoiceId: firstDg?.voice_id ?? DEFAULT_PREFERENCES.deepgramVoiceId,
-        deepgramVoiceName: firstDg?.name ?? DEFAULT_PREFERENCES.deepgramVoiceName,
       },
     }));
     schedulePrefsSync();
@@ -1291,15 +1232,9 @@ function AuthenticatedFolio({
       voiceURI: '',
       pitch: DEFAULT_PREFERENCES.voicePitch,
       rate: DEFAULT_PREFERENCES.playbackRate,
-      elevenLabsVoiceId: firstEl?.voice_id ?? '',
-      elevenLabsModelId: DEFAULT_PREFERENCES.elevenLabsModelId,
-      elevenLabsStability: DEFAULT_PREFERENCES.elevenLabsStability,
-      elevenLabsSimilarity: DEFAULT_PREFERENCES.elevenLabsSimilarity,
-      elevenLabsStyle: DEFAULT_PREFERENCES.elevenLabsStyle,
-      deepgramVoiceId: firstDg?.voice_id ?? DEFAULT_PREFERENCES.deepgramVoiceId,
     });
     showToast('Voice & audio reset to defaults');
-  }, [deepgramVoices, elevenLabsVoices, engine, schedulePrefsSync, showToast]);
+  }, [engine, schedulePrefsSync, showToast]);
 
   const handleToggleTheme = useCallback(() => {
     handleUpdatePrefs({
@@ -1362,25 +1297,13 @@ function AuthenticatedFolio({
 
   const minutesToday = Math.round((state.listeningLog[todayIsoDate()] ?? 0) / 60);
   const activeProfile = getVoiceProfileById(state.preferences.voiceProfileId);
-  const activeVoiceLabel =
-    state.preferences.voiceEngine === 'deepgram'
-      ? `${state.preferences.deepgramVoiceName || 'Draco'} · Deepgram`
-      : state.preferences.voiceEngine === 'elevenlabs' &&
-        state.preferences.elevenLabsVoiceId
-      ? `${state.preferences.elevenLabsVoiceName || 'Narrator'} · ElevenLabs`
-      : `${activeProfile.name} · ${activeProfile.accent}`;
+  const activeVoiceLabel = `${activeProfile.name} · ${activeProfile.accent}`;
   const companionVoiceConfig: CompanionVoiceConfig = useMemo(
     () => ({
       voiceEngine: state.preferences.voiceEngine,
       voiceProfileId: state.preferences.voiceProfileId,
       voicePitch: state.preferences.voicePitch,
       voiceURI: state.preferences.voiceURI,
-      deepgramVoiceId: state.preferences.deepgramVoiceId,
-      elevenLabsVoiceId: state.preferences.elevenLabsVoiceId,
-      elevenLabsModelId: state.preferences.elevenLabsModelId,
-      elevenLabsStability: state.preferences.elevenLabsStability,
-      elevenLabsSimilarity: state.preferences.elevenLabsSimilarity,
-      elevenLabsStyle: state.preferences.elevenLabsStyle,
       playbackRate: state.preferences.playbackRate,
       audioVolume: state.preferences.audioVolume,
       activeVoiceLabel,
@@ -1388,12 +1311,6 @@ function AuthenticatedFolio({
     [
       activeVoiceLabel,
       state.preferences.audioVolume,
-      state.preferences.deepgramVoiceId,
-      state.preferences.elevenLabsModelId,
-      state.preferences.elevenLabsSimilarity,
-      state.preferences.elevenLabsStability,
-      state.preferences.elevenLabsStyle,
-      state.preferences.elevenLabsVoiceId,
       state.preferences.playbackRate,
       state.preferences.voiceEngine,
       state.preferences.voicePitch,
@@ -1557,7 +1474,6 @@ function AuthenticatedFolio({
             chapterDuration={engine.chapterDuration}
             isPlaying={engine.isPlaying}
             isBuffering={engine.isBuffering}
-            isPlayingOfflineVoice={engine.isPlayingOfflineVoice}
             isLoadingAudio={engine.isLoadingAudio}
             audioError={engine.audioError}
             speechNotice={engine.speechNotice}
@@ -1610,18 +1526,7 @@ function AuthenticatedFolio({
         {activeView === 'voices' && (
           <VoiceAudioStudioView
             preferences={state.preferences}
-            rawVoices={engine.rawVoices}
             isBookPlaying={engine.isPlaying}
-            elevenLabsConfigured={elevenLabsConfigured}
-            elevenLabsVoices={elevenLabsVoices}
-            elevenLabsLoading={elevenLabsLoading}
-            elevenLabsError={elevenLabsError}
-            onRefreshElevenLabs={refreshElevenLabs}
-            deepgramConfigured={deepgramConfigured}
-            deepgramVoices={deepgramVoices}
-            deepgramLoading={deepgramLoading}
-            deepgramError={deepgramError}
-            onRefreshDeepgram={refreshDeepgram}
             onPauseBook={engine.pause}
             onUpdatePrefs={handleUpdatePrefs}
             onApplyProfile={handleApplyVoiceProfile}

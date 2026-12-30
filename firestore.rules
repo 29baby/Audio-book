@@ -115,7 +115,7 @@ service cloud.firestore {
       data.dailyGoalMinutes is int &&
       data.dailyGoalMinutes >= 5 &&
       data.dailyGoalMinutes <= 480 &&
-      data.preferredVoiceEngine in ['browser', 'elevenlabs', 'deepgram'] &&
+      data.preferredVoiceEngine in ['browser', 'elevenlabs', 'deepgram', 'neural'] &&
       data.preferredTheme in ['light', 'dark'] &&
       data.authProvider is string &&
       data.authProvider.size() <= 60 &&
@@ -567,7 +567,7 @@ service cloud.firestore {
       data.lastActiveBookId.size() <= 128 &&
       data.theme in ['light', 'dark'] &&
       (!('roomMood' in data) || data.roomMood in ['normal', 'storm']) &&
-      data.voiceEngine in ['browser', 'elevenlabs', 'deepgram'] &&
+      data.voiceEngine in ['browser', 'elevenlabs', 'deepgram', 'neural'] &&
       data.elevenLabsVoiceId is string &&
       data.elevenLabsVoiceId.size() <= 128 &&
       data.elevenLabsVoiceName is string &&

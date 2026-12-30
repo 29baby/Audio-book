@@ -201,17 +201,7 @@ function perceptualVolume(vol: number): number {
 }
 
 function detectLockedVolumeDevice(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  if (/iPad|iPhone|iPod/.test(ua)) return true;
-  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
-  try {
-    const probe = new Audio();
-    probe.volume = 0.25;
-    return Math.abs(probe.volume - 0.25) > 0.05;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 function decodeAudioDataCompat(ctx: AudioContext, data: ArrayBuffer): Promise<AudioBuffer> {
@@ -690,9 +680,6 @@ class MusicPlayerEngine {
             this.audioCtxRecoveryTimer = null;
           }
           this.applyMasterGain(this.volume, false);
-          if (this.audio && this.isVolumeLocked() && !this.mediaElementRouted) {
-            this.ensureMediaElementRouted(this.audio);
-          }
         } else if (ctx.state === 'interrupted') {
           // Another app started playing audio (or iOS interrupted audio focus):
           // yield cleanly and save exact resume offset instead of fighting it.
@@ -756,11 +743,6 @@ class MusicPlayerEngine {
                 this.revokeActiveObjectUrl();
                 const url = URL.createObjectURL(cachedBlob);
                 this.activeObjectUrl = url;
-                if (this.isVolumeLocked()) {
-                  this.resumeAudioContext();
-                  this.ensureMediaElementRouted(targetEl);
-                  this.applyMasterGain(this.volume, false);
-                }
                 this.applyElementVolume(targetEl, this.volume, false);
                 this.isSwappingSource = true;
                 try {
@@ -807,10 +789,9 @@ class MusicPlayerEngine {
 
   private getEffectiveVolume(rawVol = this.volume): number {
     const clamped = Math.max(0, Math.min(1, Number.isFinite(rawVol) ? rawVol : 0));
-    if (!this.isBookPlaying) return clamped;
-    if (clamped <= 0) return 0;
-    // Keep music as a clear, pleasant background bed under book narration
-    return Math.min(0.40, clamped * 0.50);
+    if (!this.isBookPlaying || clamped <= 0) return clamped;
+    // Book audio is superior: gently lower background music while audiobook narration plays
+    return clamped * 0.28;
   }
 
   private applyMasterGain(vol: number, smooth = true): void {
@@ -829,35 +810,11 @@ class MusicPlayerEngine {
     }
   }
 
-  private ensureMediaElementRouted(el: HTMLAudioElement): boolean {
-    if (!this.isVolumeLocked()) return false;
-    if (this.mediaElementRouted) {
-      if (this.audioCtx && this.audioCtx.state !== 'running') {
-        void this.audioCtx.resume().catch(() => {});
-      }
-      return true;
-    }
-    const bundle = this.ensureAudioContext();
-    if (!bundle) return false;
-    // Never permanently hijack <audio> with a suspended AudioContext (causes total silence until refresh!)
-    if (bundle.ctx.state !== 'running') {
-      void bundle.ctx.resume().catch(() => {});
-      return false;
-    }
-    try {
-      if (!this.mediaElementSource) {
-        this.mediaElementSource = bundle.ctx.createMediaElementSource(el);
-        this.mediaElementSource.connect(bundle.gain);
-      }
-      this.mediaElementRouted = true;
-      try {
-        el.volume = 1;
-      } catch {}
-      this.applyMasterGain(this.volume, false);
-      return true;
-    } catch {
-      return false;
-    }
+  private ensureMediaElementRouted(_el: HTMLAudioElement): boolean {
+    // Keep HTML5 <audio> on the native media pipeline: calling createMediaElementSource()
+    // on cross-origin 302-redirecting audio streams (e.g. archive.org) or suspended contexts
+    // causes total silence while currentTime advances.
+    return false;
   }
 
   private cacheDecodedBuffer(id: string, buffer: AudioBuffer): void {
@@ -1551,34 +1508,12 @@ class MusicPlayerEngine {
   private applyElementVolume(el: HTMLAudioElement, vol: number, smooth = false): void {
     this.cancelElementVolumeRamp(el);
     const effective = this.getEffectiveVolume(vol);
-
-    if (this.mediaElementRouted && el === this.audio) {
-      // Routed through masterGain — keep element at unity to avoid double attenuation
-      if (effective <= 0) {
-        el.muted = true;
-        try {
-          el.volume = 0;
-        } catch {}
-      } else {
-        el.muted = false;
-        try {
-          el.volume = 1;
-        } catch {}
-      }
-      return;
-    }
-
     const targetVol = effective <= 0 ? 0 : Math.max(0.001, perceptualVolume(effective));
 
-    // For unrouted elements, update muted state and set element volume directly
     el.muted = effective <= 0;
     try {
-      el.volume = targetVol;
+      el.volume = Math.max(0, Math.min(1, targetVol));
     } catch {}
-
-    if (this.isVolumeLocked()) {
-      return;
-    }
 
     const startVol = el.muted ? 0 : el.volume;
 
@@ -1591,7 +1526,7 @@ class MusicPlayerEngine {
     ) {
       el.muted = effective <= 0;
       try {
-        el.volume = targetVol;
+        el.volume = Math.max(0, Math.min(1, targetVol));
       } catch {}
       return;
     }
@@ -1610,10 +1545,14 @@ class MusicPlayerEngine {
       const progress = Math.min(1, currentStep / totalSteps);
       const eased = 1 - Math.pow(1 - progress, 3);
       const nextVal = startVol + (targetVol - startVol) * eased;
-      el.volume = Math.max(0, Math.min(1, nextVal));
+      try {
+        el.volume = Math.max(0, Math.min(1, nextVal));
+      } catch {}
       if (progress >= 1) {
         this.cancelElementVolumeRamp(el);
-        el.volume = targetVol;
+        try {
+          el.volume = Math.max(0, Math.min(1, targetVol));
+        } catch {}
         el.muted = effective <= 0;
       }
     }, stepMs);
@@ -1713,11 +1652,6 @@ class MusicPlayerEngine {
             this.revokeActiveObjectUrl();
             const url = URL.createObjectURL(repaired);
             this.activeObjectUrl = url;
-            if (this.isVolumeLocked()) {
-              this.resumeAudioContext();
-              this.ensureMediaElementRouted(targetEl);
-              this.applyMasterGain(this.volume, false);
-            }
             targetEl.src = url;
             this.applyElementVolume(targetEl, this.volume);
             this.loadGuardTimer = window.setTimeout(() => {
@@ -1820,10 +1754,6 @@ class MusicPlayerEngine {
       }
       if (this.audioCtx && this.audioCtx.state !== 'running') {
         void this.audioCtx.resume().catch(() => {});
-      }
-      if (this.isVolumeLocked() && !this.mediaElementRouted) {
-        this.ensureMediaElementRouted(el);
-        this.applyMasterGain(this.volume, false);
       }
       this.applyElementVolume(el, this.volume, false);
       this.isPlaying = true;
@@ -1945,7 +1875,7 @@ class MusicPlayerEngine {
       previewFromOffline: this.previewFromOffline,
       previewError: this.previewError,
       isYouTubeTrack: Boolean(this.currentTrack?.youtubeId),
-      isBackgroundDucked: this.isBookPlaying,
+      isBackgroundDucked: false,
     };
   }
 
@@ -2595,12 +2525,6 @@ class MusicPlayerEngine {
       this.activeObjectUrl = url;
       this.isPlayingOffline = true;
 
-      if (this.isVolumeLocked()) {
-        this.resumeAudioContext();
-        this.ensureMediaElementRouted(targetEl);
-        this.applyMasterGain(this.volume, false);
-      }
-
       this.applyElementVolume(targetEl, this.volume);
       this.isSwappingSource = true;
       try {
@@ -2723,12 +2647,8 @@ class MusicPlayerEngine {
       this.usingOfflineFallbackEl = false;
       this.isPlayingOffline = false;
 
-      // On locked-volume devices, route the same-origin stream through masterGain once
-      // so volume adjusts instantaneously without any ?gain= reload or ffmpeg delay.
-      if (this.isVolumeLocked()) {
-        this.resumeAudioContext();
-        this.ensureMediaElementRouted(el);
-        this.applyMasterGain(this.volume, false);
+      if (el.hasAttribute('crossorigin')) {
+        el.removeAttribute('crossorigin');
       }
 
       this.applyElementVolume(el, this.volume);
@@ -3369,11 +3289,6 @@ class MusicPlayerEngine {
     }
 
     this.error = null;
-    if (this.isVolumeLocked()) {
-      this.resumeAudioContext();
-      this.ensureMediaElementRouted(el);
-      this.applyMasterGain(this.volume, false);
-    }
     this.applyElementVolume(el, this.volume);
     this.isLoading = true;
     this.emit();
@@ -3608,10 +3523,6 @@ class MusicPlayerEngine {
     this.persist();
     if (this.audioCtx && this.audioCtx.state !== 'running') {
       this.resumeAudioContext(false);
-    }
-    if (this.audio && this.isVolumeLocked() && !this.mediaElementRouted) {
-      this.resumeAudioContext(true);
-      this.ensureMediaElementRouted(this.audio);
     }
     this.syncActiveOutputVolumes(false);
     this.emit();

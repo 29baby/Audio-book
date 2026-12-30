@@ -5,9 +5,7 @@ import {
   Check,
   ChevronLeft,
   Clock,
-  Download,
   Gauge,
-  HardDrive,
   Highlighter,
   Loader2,
   Pause,
@@ -23,7 +21,6 @@ import {
   Volume1,
   Volume2,
   VolumeX,
-  WifiOff,
   X,
 } from 'lucide-react';
 import type {
@@ -47,19 +44,6 @@ import { resolveBookmarkMetadata } from '../utils/bookmarkShare';
 import { BookmarkShareModal } from './BookmarkShareModal';
 import { CoverArt } from './CoverArt';
 import { BookCompanionPanel } from './BookCompanionPanel';
-import {
-  buildOfflineChapterId,
-  deleteOfflineBook,
-  deleteOfflineChapter,
-  downloadBookWithFreeVoice,
-  downloadChapterWithFreeVoice,
-  formatVoiceBytes,
-  getBookOfflineStats,
-  getOfflineVoiceSummary,
-  setFreeVoiceOfflineOnly,
-  subscribeFreeVoiceOffline,
-  type OfflineVoiceSummary,
-} from '../services/freeVoiceOfflineStore';
 
 interface NowPlayingViewProps {
   book: Audiobook | null;
@@ -71,7 +55,6 @@ interface NowPlayingViewProps {
   chapterDuration: number;
   isPlaying: boolean;
   isBuffering?: boolean;
-  isPlayingOfflineVoice?: boolean;
   isLoadingAudio: boolean;
   audioError: string | null;
   speechNotice: string | null;
@@ -134,7 +117,6 @@ export function NowPlayingView({
   chapterDuration,
   isPlaying,
   isBuffering = false,
-  isPlayingOfflineVoice = false,
   isLoadingAudio,
   audioError,
   speechNotice,
@@ -186,51 +168,9 @@ export function NowPlayingView({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteDraft, setEditingNoteDraft] = useState('');
 
-  // Free Voice offline chapter downloads & Data Saver
-  const [offlineSummary, setOfflineSummary] = useState<OfflineVoiceSummary | null>(null);
-  const [chapterDownloadState, setChapterDownloadState] = useState<{
-    chapterId: string;
-    completed: number;
-    total: number;
-    bytes: number;
-  } | null>(null);
-  const [chapterDownloadError, setChapterDownloadError] = useState<string | null>(null);
-  const chapterDownloadAbortRef = useRef<AbortController | null>(null);
-  const [bookDownloadState, setBookDownloadState] = useState<{
-    bookId: string;
-    chapterNumber: number;
-    totalChapters: number;
-    completedClips: number;
-    totalClips: number;
-    bytes: number;
-  } | null>(null);
-  const bookDownloadAbortRef = useRef<AbortController | null>(null);
-
   const activeSentenceRef = useRef<HTMLSpanElement | null>(null);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const transcriptProseRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    const refresh = () => {
-      void getOfflineVoiceSummary().then((summary) => {
-        if (active) setOfflineSummary(summary);
-      });
-    };
-    refresh();
-    const unsub = subscribeFreeVoiceOffline(refresh);
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      chapterDownloadAbortRef.current?.abort();
-      bookDownloadAbortRef.current?.abort();
-    };
-  }, []);
 
   useEffect(() => {
     if (book?.sourceType === 'audio' && activeTab === 'transcript') {
@@ -528,153 +468,6 @@ export function NowPlayingView({
     setNativeHighlightText('');
   };
 
-  // Free voice offline state
-  const isFreeVoiceBook =
-    book.sourceType === 'tts' && voiceConfig?.voiceEngine === 'browser' && Boolean(chapter);
-  const freeVoiceId = voiceConfig?.voiceProfileId || 'clara-us';
-  const freePitch = voiceConfig?.voicePitch ?? 1;
-  const chOfflineId = buildOfflineChapterId(book.id, chapterIndex, freeVoiceId, freePitch);
-  const savedMeta = offlineSummary?.chaptersById.get(chOfflineId);
-  const bookStats = getBookOfflineStats(
-    offlineSummary,
-    book.id,
-    chapterList,
-    freeVoiceId,
-    freePitch
-  );
-  const isDownloadingThis = chapterDownloadState?.chapterId === chOfflineId;
-  const isDownloadingBook = bookDownloadState?.bookId === book.id;
-  const offlineOnlyOn = offlineSummary?.offlineOnly ?? false;
-  const chProgressPct =
-    isDownloadingThis && chapterDownloadState && chapterDownloadState.total > 0
-      ? Math.round((chapterDownloadState.completed / chapterDownloadState.total) * 100)
-      : 0;
-  const bookProgressPct =
-    isDownloadingBook && bookDownloadState && bookDownloadState.totalClips > 0
-      ? Math.round((bookDownloadState.completedClips / bookDownloadState.totalClips) * 100)
-      : 0;
-
-  const handleStartDownload = async () => {
-    if (!chapter) return;
-    setChapterDownloadError(null);
-    chapterDownloadAbortRef.current?.abort();
-    const controller = new AbortController();
-    chapterDownloadAbortRef.current = controller;
-    setChapterDownloadState({
-      chapterId: chOfflineId,
-      completed: 0,
-      total: 1,
-      bytes: 0,
-    });
-    try {
-      const meta = await downloadChapterWithFreeVoice({
-        bookId: book.id,
-        chapterIndex,
-        chapterTitle: chapterDisplay.cleanTitle,
-        chapter,
-        voiceId: freeVoiceId,
-        pitch: freePitch,
-        signal: controller.signal,
-        onProgress: (completed, total, bytes) => {
-          setChapterDownloadState({
-            chapterId: chOfflineId,
-            completed,
-            total,
-            bytes,
-          });
-        },
-      });
-      onNotice?.(
-        `Chapter saved offline (${formatVoiceBytes(meta.sizeBytes)}) — 0 data to replay.`
-      );
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setChapterDownloadError(null);
-      } else {
-        setChapterDownloadError(
-          err instanceof Error ? err.message : 'Could not download this chapter right now.'
-        );
-      }
-    } finally {
-      if (chapterDownloadAbortRef.current === controller) {
-        chapterDownloadAbortRef.current = null;
-        setChapterDownloadState(null);
-      }
-    }
-  };
-
-  const handleStartBookDownload = async () => {
-    setChapterDownloadError(null);
-    chapterDownloadAbortRef.current?.abort();
-    bookDownloadAbortRef.current?.abort();
-    const controller = new AbortController();
-    bookDownloadAbortRef.current = controller;
-    setBookDownloadState({
-      bookId: book.id,
-      chapterNumber: 1,
-      totalChapters: chapterList.length,
-      completedClips: 0,
-      totalClips: 1,
-      bytes: 0,
-    });
-    try {
-      const res = await downloadBookWithFreeVoice({
-        bookId: book.id,
-        chapters: chapterList,
-        voiceId: freeVoiceId,
-        pitch: freePitch,
-        signal: controller.signal,
-        onProgress: (info) => {
-          setBookDownloadState({
-            bookId: book.id,
-            chapterNumber: info.chapterNumber,
-            totalChapters: info.totalChapters,
-            completedClips: info.completedClips,
-            totalClips: info.totalClips,
-            bytes: info.bytesSaved,
-          });
-        },
-      });
-      onNotice?.(
-        `Full book saved offline (${formatVoiceBytes(res.totalBytes)}) — 0 data to replay.`
-      );
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setChapterDownloadError(null);
-      } else {
-        setChapterDownloadError(
-          err instanceof Error ? err.message : 'Could not download the full book right now.'
-        );
-      }
-    } finally {
-      if (bookDownloadAbortRef.current === controller) {
-        bookDownloadAbortRef.current = null;
-        setBookDownloadState(null);
-      }
-    }
-  };
-
-  const handleCancelDownload = () => {
-    chapterDownloadAbortRef.current?.abort();
-    chapterDownloadAbortRef.current = null;
-    setChapterDownloadState(null);
-    bookDownloadAbortRef.current?.abort();
-    bookDownloadAbortRef.current = null;
-    setBookDownloadState(null);
-  };
-
-  const handleRemoveOffline = async () => {
-    setChapterDownloadError(null);
-    await deleteOfflineChapter(book.id, chapterIndex, freeVoiceId, freePitch);
-    onNotice?.('Removed offline chapter audio from this device.');
-  };
-
-  const handleRemoveBookOffline = async () => {
-    setChapterDownloadError(null);
-    await deleteOfflineBook(book.id, freeVoiceId, freePitch);
-    onNotice?.('Removed all offline audio for this book from this device.');
-  };
-
   const showSubtitleChapter =
     book.sourceType === 'tts' &&
     chapterDisplay.hasCustomTitle &&
@@ -747,14 +540,6 @@ export function NowPlayingView({
             <div className="mt-5 w-full space-y-1.5">
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5d2833] dark:text-[#d4aeb4] tabular-nums">
                 {book.sourceType === 'audio' ? 'Audio Recording' : chapterDisplay.kicker}
-                {book.sourceType === 'tts' &&
-                  voiceConfig?.voiceEngine === 'browser' &&
-                  isPlayingOfflineVoice && (
-                    <span className="text-[#1a3b2b] dark:text-[#b8cfc0]">
-                      {' '}
-                      · Offline (0 data)
-                    </span>
-                  )}
               </p>
 
               <h1 className="font-display text-2xl sm:text-[26px] font-semibold leading-[1.18] tracking-tight text-[#121614] dark:text-[#f2efe9] line-clamp-2">
@@ -1064,124 +849,6 @@ export function NowPlayingView({
                 </button>
               </div>
             </form>
-          )}
-
-          {/* Hairline Offline Strip (Free Neural Voice) */}
-          {isFreeVoiceBook && (
-            <div className="mt-4 border-t border-[#e0dad0] pt-4 dark:border-[#2a302c] space-y-2.5">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[#49524b] dark:text-[#a4aba5] tabular-nums">
-                  <HardDrive
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      savedMeta || bookStats.isFullBookSaved
-                        ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
-                        : 'text-[#6c756e] dark:text-[#8d968f]'
-                    }`}
-                    strokeWidth={2.2}
-                  />
-                  <span className="truncate">
-                    {isDownloadingBook && bookDownloadState
-                      ? `Saving book ch ${bookDownloadState.chapterNumber}/${bookDownloadState.totalChapters} (${bookProgressPct}%)`
-                      : isDownloadingThis && chapterDownloadState
-                      ? `Saving ch ${chapterDownloadState.completed}/${chapterDownloadState.total} (${chProgressPct}%)`
-                      : bookStats.isFullBookSaved
-                      ? `Full book offline (${formatVoiceBytes(bookStats.totalBytes)})`
-                      : savedMeta
-                      ? `Chapter offline (${formatVoiceBytes(savedMeta.sizeBytes)})`
-                      : 'Offline · 0 data'}
-                  </span>
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => setFreeVoiceOfflineOnly(!offlineOnlyOn)}
-                  aria-pressed={offlineOnlyOn}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                    offlineOnlyOn
-                      ? 'bg-[#1a3b2b] text-[#fcfbf8] dark:bg-[#b8cfc0] dark:text-[#141f19]'
-                      : 'text-[#49524b] hover:bg-[#efece4] dark:text-[#a4aba5] dark:hover:bg-[#242926]'
-                  }`}
-                >
-                  <WifiOff className="h-3.5 w-3.5" strokeWidth={2.3} />
-                  {offlineOnlyOn ? 'Offline On' : 'Offline Only'}
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {isDownloadingThis || isDownloadingBook ? (
-                  <button
-                    type="button"
-                    onClick={handleCancelDownload}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#c8a5ad] bg-[#f4e8eb] px-3 py-1 text-xs font-semibold text-[#5d2833] cursor-pointer whitespace-nowrap"
-                  >
-                    <X className="h-3.5 w-3.5" strokeWidth={2.4} />
-                    Cancel
-                  </button>
-                ) : (
-                  <>
-                    {savedMeta ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleRemoveOffline()}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#cfc9bb] px-2.5 py-1 text-xs font-semibold text-[#5d2833] hover:bg-[#f4e8eb] dark:border-[#353c37] dark:text-[#d4aeb4] dark:hover:bg-[#2a2224] cursor-pointer whitespace-nowrap"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
-                        Remove Ch
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleStartDownload()}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#cfc9bb] bg-[#f3efe6] px-3 py-1 text-xs font-semibold text-[#121614] hover:bg-[#e8e3d6] dark:border-[#353c37] dark:bg-[#222723] dark:text-[#eae7e0] dark:hover:bg-[#2a312c] cursor-pointer whitespace-nowrap"
-                      >
-                        <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
-                        Download Ch
-                      </button>
-                    )}
-
-                    {chapterList.length > 1 &&
-                      (bookStats.isFullBookSaved ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleRemoveBookOffline()}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#c8a5ad] px-2.5 py-1 text-xs font-semibold text-[#5d2833] hover:bg-[#f4e8eb] dark:border-[#3e3134] dark:text-[#d4aeb4] cursor-pointer whitespace-nowrap"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
-                          Remove Book
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handleStartBookDownload()}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3 py-1 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap tabular-nums"
-                        >
-                          <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
-                          {bookStats.savedCount > 0
-                            ? `Rest (${bookStats.totalCount - bookStats.savedCount} ch)`
-                            : `Full Book (${bookStats.totalCount} ch)`}
-                        </button>
-                      ))}
-                  </>
-                )}
-              </div>
-
-              {(isDownloadingThis || isDownloadingBook) && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
-                  <div
-                    className="h-full rounded-full bg-[#1a3b2b] transition-all duration-200 dark:bg-[#b8cfc0]"
-                    style={{
-                      width: `${Math.max(4, isDownloadingBook ? bookProgressPct : chProgressPct)}%`,
-                    }}
-                  />
-                </div>
-              )}
-
-              {chapterDownloadError && (
-                <p role="alert" className="text-xs font-medium text-[#8c2727] dark:text-[#e4aaaa]">
-                  {chapterDownloadError}
-                </p>
-              )}
-            </div>
           )}
         </section>
 
@@ -1518,72 +1185,6 @@ export function NowPlayingView({
           {/* Chapters View */}
           {activeTab === 'chapters' && (
             <div className="folio-scroll max-h-[68vh] overflow-y-auto p-5 sm:p-7 space-y-2.5">
-              {book.sourceType === 'tts' &&
-                voiceConfig?.voiceEngine === 'browser' &&
-                chapterList.length > 0 && (
-                  <div className="mb-3 pb-3 border-b border-[#e5e0d4] dark:border-[#2a302c] space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2.5">
-                      <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[#353d37] dark:text-[#b4bbb5] tabular-nums">
-                        <HardDrive
-                          className={`h-4 w-4 shrink-0 ${
-                            bookStats.isFullBookSaved
-                              ? 'text-[#1a3b2b] dark:text-[#b8cfc0]'
-                              : 'text-[#59635b] dark:text-[#8d968f]'
-                          }`}
-                          strokeWidth={2.2}
-                        />
-                        {isDownloadingBook && bookDownloadState
-                          ? `Saving chapter ${bookDownloadState.chapterNumber}/${bookDownloadState.totalChapters} (${bookProgressPct}%)`
-                          : bookStats.isFullBookSaved
-                          ? `Full book offline (${formatVoiceBytes(bookStats.totalBytes)}) · 0 data`
-                          : `${bookStats.savedCount}/${bookStats.totalCount} chapters saved offline${
-                              bookStats.totalBytes > 0
-                                ? ` · ${formatVoiceBytes(bookStats.totalBytes)}`
-                                : ''
-                            }`}
-                      </span>
-
-                      {isDownloadingBook ? (
-                        <button
-                          type="button"
-                          onClick={handleCancelDownload}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#c8a5ad] bg-[#f4e8eb] px-3 py-1 text-xs font-semibold text-[#5d2833] cursor-pointer whitespace-nowrap"
-                        >
-                          <X className="h-3.5 w-3.5" strokeWidth={2.4} />
-                          Cancel
-                        </button>
-                      ) : bookStats.isFullBookSaved ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleRemoveBookOffline()}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#cfc9bb] px-3 py-1 text-xs font-semibold text-[#5d2833] hover:bg-[#f4e8eb] dark:border-[#353c37] dark:text-[#d4aeb4] cursor-pointer whitespace-nowrap"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" strokeWidth={2.2} />
-                          Remove Book
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handleStartBookDownload()}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#1a3b2b] px-3.5 py-1.5 text-xs font-semibold text-[#fcfbf8] hover:bg-[#122a1e] dark:bg-[#b8cfc0] dark:text-[#141f19] cursor-pointer whitespace-nowrap"
-                        >
-                          <Download className="h-3.5 w-3.5" strokeWidth={2.3} />
-                          {bookStats.savedCount > 0 ? 'Download Remaining' : 'Download Full Book'}
-                        </button>
-                      )}
-                    </div>
-
-                    {isDownloadingBook && (
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d6d0c3] dark:bg-[#2a302c]">
-                        <div
-                          className="h-full rounded-full bg-[#1a3b2b] transition-all duration-200 dark:bg-[#b8cfc0]"
-                          style={{ width: `${Math.max(4, bookProgressPct)}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
               <div className="divide-y divide-[#e8e3d7] dark:divide-[#262c28]">
                 {chapterList.map((ch, idx) => {
                   const isCurrent = idx === chapterIndex;
@@ -1592,17 +1193,6 @@ export function NowPlayingView({
                     ch.title,
                     chapterList.length
                   );
-                  const isSaved =
-                    book.sourceType === 'tts' &&
-                    voiceConfig?.voiceEngine === 'browser' &&
-                    offlineSummary?.chaptersById.has(
-                      buildOfflineChapterId(
-                        book.id,
-                        idx,
-                        freeVoiceId,
-                        freePitch
-                      )
-                    );
                   return (
                     <button
                       key={ch.id}
@@ -1626,12 +1216,6 @@ export function NowPlayingView({
                         </p>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
-                        {isSaved && (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1a3b2b] dark:text-[#b8cfc0]">
-                            <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
-                            Offline
-                          </span>
-                        )}
                         <span className="text-xs sm:text-sm font-medium tabular-nums text-[#5a635c] dark:text-[#98a19a]">
                           {formatDuration(
                             book.sourceType === 'audio' && chapterDuration > 0

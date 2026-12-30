@@ -1,4 +1,4 @@
-import type { AudioEqSettings, VoiceAccent, VoiceGender, VoiceProfile } from '../types/audiobook';
+import type { AudioEqSettings, VoiceAccent, VoiceProfile } from '../types/audiobook';
 
 export const VOICE_PROFILES: VoiceProfile[] = [
   // AMERICAN & BRITISH FEMALE VOICES (TOP)
@@ -415,83 +415,6 @@ export const EQ_PRESETS: EqPreset[] = [
     eq: { bassGain: 0, midGain: 0, trebleGain: 0, voiceBoost: false },
   },
 ];
-
-const FEMALE_HINTS =
-  /female|woman|aria|jenny|hollie|samantha|victoria|karen|moira|tessa|serena|susan|zira|hazel|libby|sonia|natasha|neerja|veena|heera|ava|allison|kate|emma|clara|eleanor|sienna|aoife|fiona|joanna|salli|kendra|ivy|kimberly|amelia|charlotte|mia|olivia|emily|sarah|linda|michelle|chloe|leah|molly|google uk english female|google us english/i;
-
-const MALE_HINTS =
-  /\bmale\b|\bman\b|guy|ryan|daniel|david|george|mark|richard|oliver|thomas|roger|rishi|prabhat|william|james|arthur|marcus|liam|callum|alex|fred|lee|gordon|aaron|nathan|matthew|joey|justin|brian|andrew|noah|luke|eric|steffan|google uk english male/i;
-
-const NATURAL_HINTS = /natural|neural|enhanced|premium|online|siri|studio/i;
-
-function voiceMatchesGender(name: string, gender: VoiceGender): boolean {
-  if (gender === 'female') {
-    if (MALE_HINTS.test(name) && !FEMALE_HINTS.test(name)) return false;
-    return FEMALE_HINTS.test(name);
-  }
-  if (FEMALE_HINTS.test(name) && !/google uk english male/i.test(name)) return false;
-  return MALE_HINTS.test(name);
-}
-
-/**
- * Picks the closest human-sounding browser/OS voice matching a VoiceProfile's
- * gender and regional accent. Scores natural/neural voices highest.
- */
-export function matchBestVoice(
-  availableVoices: SpeechSynthesisVoice[],
-  profile: VoiceProfile,
-  explicitVoiceURI?: string
-): SpeechSynthesisVoice | null {
-  if (availableVoices.length === 0) return null;
-
-  if (explicitVoiceURI) {
-    const exact = availableVoices.find((v) => v.voiceURI === explicitVoiceURI);
-    if (exact) return exact;
-  }
-
-  let best: SpeechSynthesisVoice | null = null;
-  let bestScore = -1;
-
-  for (const v of availableVoices) {
-    const lang = v.lang.toLowerCase();
-    const name = v.name;
-    let score = 0;
-
-    // Accent / locale score
-    const langMatchIdx = profile.langPrefs.findIndex((p) => lang.startsWith(p));
-    if (langMatchIdx === 0) score += 60;
-    else if (langMatchIdx === 1) score += 32;
-    else if (langMatchIdx > 1) score += 16;
-    else if (lang.startsWith('en')) score += 8;
-
-    // Human-quality voice boost
-    if (NATURAL_HINTS.test(name)) score += 30;
-    if (/microsoft/i.test(name) && /online/i.test(name)) score += 18;
-    if (/google/i.test(name)) score += 10;
-
-    // Gender score
-    if (voiceMatchesGender(name, profile.gender)) {
-      score += 42;
-    } else if (
-      profile.gender === 'male' &&
-      FEMALE_HINTS.test(name)
-    ) {
-      score -= 35;
-    } else if (
-      profile.gender === 'female' &&
-      MALE_HINTS.test(name)
-    ) {
-      score -= 35;
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = v;
-    }
-  }
-
-  return best;
-}
 
 export function getVoiceProfileById(id: string): VoiceProfile {
   return VOICE_PROFILES.find((p) => p.id === id) ?? VOICE_PROFILES[0];

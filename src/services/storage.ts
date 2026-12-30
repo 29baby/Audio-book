@@ -14,15 +14,7 @@ const DIGEST_STORE = 'book_digests';
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'light',
   roomMood: 'normal',
-  voiceEngine: 'browser',
-  elevenLabsVoiceId: '',
-  elevenLabsVoiceName: '',
-  elevenLabsModelId: 'eleven_flash_v2_5',
-  elevenLabsStability: 0.5,
-  elevenLabsSimilarity: 0.75,
-  elevenLabsStyle: 0.1,
-  deepgramVoiceId: 'aura-2-draco-en',
-  deepgramVoiceName: 'Draco',
+  voiceEngine: 'neural',
   playbackRate: 0.98,
   voicePitch: VOICE_PROFILES[0].defaultPitch,
   voiceProfileId: VOICE_PROFILES[0].id,
@@ -131,6 +123,7 @@ export function loadStoredState(): StoredState {
       preferences: {
         ...DEFAULT_PREFERENCES,
         ...(parsed.preferences ?? {}),
+        voiceEngine: 'neural',
         roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
         eq: {
           ...DEFAULT_PREFERENCES.eq,
@@ -225,6 +218,7 @@ export function loadStoredStateForUser(uid: string): StoredState {
       preferences: {
         ...DEFAULT_PREFERENCES,
         ...(parsed.preferences ?? {}),
+        voiceEngine: 'neural',
         roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
         eq: {
           ...DEFAULT_PREFERENCES.eq,

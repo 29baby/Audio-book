@@ -14,6 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { bookLearner, type BookLearnerSnapshot } from '../services/bookLearner';
+import { playNeuralPreview, stopNeuralPreview } from '../services/neuralTts';
 import { loadBookChapters } from '../services/storage';
 import type {
   Audiobook,
@@ -109,42 +110,8 @@ function stripSpeechFormatting(text: string): string {
     .trim();
 }
 
-function splitForSpeech(text: string, maxChars = 1400): string[] {
-  const cleaned = text.trim();
-  if (!cleaned) return [];
-  if (cleaned.length <= maxChars) return [cleaned];
-
-  const sentences = cleaned.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) ?? [cleaned];
-  const chunks: string[] = [];
-  let current = '';
-
-  for (const raw of sentences) {
-    const piece = raw.trim();
-    if (!piece) continue;
-    if (piece.length > maxChars) {
-      if (current) {
-        chunks.push(current);
-        current = '';
-      }
-      for (let i = 0; i < piece.length; i += maxChars) {
-        chunks.push(piece.slice(i, i + maxChars).trim());
-      }
-      continue;
-    }
-    const candidate = current ? `${current} ${piece}` : piece;
-    if (candidate.length > maxChars) {
-      if (current) chunks.push(current);
-      current = piece;
-    } else {
-      current = candidate;
-    }
-  }
-  if (current) chunks.push(current);
-  return chunks;
-}
-
-// Voice playback in BookCompanionPanel uses the browser's built-in Web Speech API
-// so everything runs 100% client-side with zero backend server or API keys.
+// Read-aloud playback in BookCompanionPanel uses Free Neural Voices so narration
+// blends cleanly with active music via native HTML5 audio.
 
 export function BookCompanionPanel({
   book,
@@ -181,10 +148,6 @@ export function BookCompanionPanel({
     bookLearner.getSnapshot()
   );
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const blobUrlsRef = useRef<string[]>([]);
   const speechTokenRef = useRef(0);
   const activeBookIdRef = useRef(book.id);
   activeBookIdRef.current = book.id;
@@ -244,69 +207,35 @@ export function BookCompanionPanel({
 
   const stopSpeaking = useCallback(() => {
     speechTokenRef.current += 1;
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
-    if (audioRef.current) {
-      try {
-        audioRef.current.onended = null;
-        audioRef.current.onerror = null;
-        audioRef.current.pause();
-        audioRef.current.removeAttribute('src');
-        audioRef.current.load();
-      } catch {
-        // Ignore
-      }
-      audioRef.current = null;
-    }
-    for (const url of blobUrlsRef.current) {
-      URL.revokeObjectURL(url);
-    }
-    blobUrlsRef.current = [];
-
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    utteranceRef.current = null;
+    stopNeuralPreview();
     setSpeakingMsgId(null);
   }, []);
 
-  const speakWithBrowserFallback = useCallback(
+  const speakWithNeuralVoice = useCallback(
     (msgId: string, cleanText: string, token: number) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
-        onNotice?.('Read aloud is not supported in this browser.');
-        return;
-      }
       if (token !== speechTokenRef.current) return;
 
-      const utt = new SpeechSynthesisUtterance(cleanText);
       const rate = voiceConfig?.playbackRate ?? playbackRate;
-      utt.rate = Math.max(0.75, Math.min(1.8, rate));
-      if (voiceConfig?.voicePitch) {
-        utt.pitch = Math.max(0.7, Math.min(1.35, voiceConfig.voicePitch));
-      }
-      if (voiceConfig?.voiceURI) {
-        const match = window.speechSynthesis
-          .getVoices()
-          .find((v) => v.voiceURI === voiceConfig.voiceURI);
-        if (match) utt.voice = match;
-      }
-      utt.onend = () => {
-        if (token === speechTokenRef.current) {
-          setSpeakingMsgId(null);
-          utteranceRef.current = null;
-        }
-      };
-      utt.onerror = () => {
-        if (token === speechTokenRef.current) {
-          setSpeakingMsgId(null);
-          utteranceRef.current = null;
-        }
-      };
-      utteranceRef.current = utt;
-      window.speechSynthesis.speak(utt);
+      void playNeuralPreview({
+        text: cleanText,
+        profileId: voiceConfig?.voiceProfileId || 'clara-us',
+        rate: Math.max(0.75, Math.min(1.8, rate)),
+        pitch: voiceConfig?.voicePitch
+          ? Math.max(0.7, Math.min(1.35, voiceConfig.voicePitch))
+          : 1,
+        volume: voiceConfig?.audioVolume ?? 0.92,
+        onEnd: () => {
+          if (token === speechTokenRef.current) {
+            setSpeakingMsgId(null);
+          }
+        },
+        onError: (msg) => {
+          if (token === speechTokenRef.current) {
+            setSpeakingMsgId(null);
+            onNotice?.(msg);
+          }
+        },
+      });
     },
     [onNotice, playbackRate, voiceConfig]
   );
@@ -328,12 +257,12 @@ export function BookCompanionPanel({
 
       const token = speechTokenRef.current;
       setSpeakingMsgId(msgId);
-      speakWithBrowserFallback(msgId, clean, token);
+      speakWithNeuralVoice(msgId, clean, token);
     },
     [
       isBookPlaying,
       onPauseBook,
-      speakWithBrowserFallback,
+      speakWithNeuralVoice,
       speakingMsgId,
       stopSpeaking,
     ]

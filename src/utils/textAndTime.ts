@@ -4,10 +4,6 @@ import type { Chapter, SentenceSpan } from '../types/audiobook';
 export const BASE_WPM = 152;
 /** Maximum characters per individual Web Speech utterance so Chromium never freezes mid-sentence */
 const MAX_UTTERANCE_CHARS = 210;
-/** Ideal smooth narration block size so prosody flows naturally across paragraphs */
-export const ELEVENLABS_BATCH_MAX_CHARS = 950;
-/** Hard safety cap below the server's 2,000-char limit */
-export const ELEVENLABS_HARD_MAX_CHARS = 1600;
 
 const CHAPTER_HEADING_RE =
   /^(?:chapter|part|book|section|act|prologue|epilogue)\s+(?:\d+|[ivxlcdm]+)\b.{0,80}$|^#{1,3}\s+.{1,90}$/i;
@@ -196,89 +192,6 @@ export function buildChapterSentences(chapter: Chapter): SentenceSpan[] {
 
   chapterSentenceCache.set(chapter, spans);
   return spans;
-}
-
-export interface ElevenLabsBatch {
-  text: string;
-  startIdx: number;
-  endIdx: number;
-  paragraphIndex: number;
-  spans: SentenceSpan[];
-  estimatedStartSec: number;
-  estimatedDurationSec: number;
-  charWeights: number[];
-  totalWeight: number;
-}
-
-/**
- * Groups consecutive sentence spans within the same paragraph into one smooth, natural
- * narration block for ElevenLabs (up to ~680 chars, never breaking a sentence in the middle
- * unless it exceeds the hard cap). Eliminates robotic mid-sentence and clip-gap pauses.
- */
-export function buildElevenLabsBatch(
-  spans: SentenceSpan[],
-  startIdx: number,
-  maxChars = ELEVENLABS_BATCH_MAX_CHARS,
-  allowMultiParagraph = false
-): ElevenLabsBatch | null {
-  if (spans.length === 0 || startIdx < 0 || startIdx >= spans.length) return null;
-
-  const first = spans[startIdx];
-  const group: SentenceSpan[] = [first];
-  let combinedLen = first.text.length;
-  let idx = startIdx + 1;
-
-  while (idx < spans.length) {
-    const next = spans[idx];
-    if (!allowMultiParagraph && next.paragraphIndex !== first.paragraphIndex) break;
-
-    const candidateLen = combinedLen + 2 + next.text.length;
-    const prevText = group[group.length - 1].text;
-    const prevWasMidSentenceCut = !isCompleteSentenceEnd(prevText);
-
-    // Always finish an incomplete sentence fragment up to the hard cap
-    if (prevWasMidSentenceCut && candidateLen <= ELEVENLABS_HARD_MAX_CHARS) {
-      group.push(next);
-      combinedLen = candidateLen;
-      idx++;
-      continue;
-    }
-
-    if (candidateLen > maxChars) break;
-
-    group.push(next);
-    combinedLen = candidateLen;
-    idx++;
-  }
-
-  const joinedParts: string[] = [];
-  for (let i = 0; i < group.length; i++) {
-    const cur = group[i];
-    const next = group[i + 1];
-    let chunkText = cur.text;
-    if (next && next.paragraphIndex !== cur.paragraphIndex && !isCompleteSentenceEnd(chunkText)) {
-      // Ensure headings/list items pause naturally before the following paragraph
-      chunkText = `${chunkText}.`;
-    }
-    joinedParts.push(chunkText);
-  }
-
-  const text = normalizeSpeechText(joinedParts.join(' '));
-  const charWeights = group.map((s) => Math.max(8, s.text.length));
-  const totalWeight = charWeights.reduce((sum, w) => sum + w, 0);
-  const estimatedDurationSec = group.reduce((sum, s) => sum + s.estimatedDurationSec, 0);
-
-  return {
-    text,
-    startIdx,
-    endIdx: startIdx + group.length - 1,
-    paragraphIndex: first.paragraphIndex,
-    spans: group,
-    estimatedStartSec: first.estimatedStartSec,
-    estimatedDurationSec,
-    charWeights,
-    totalWeight,
-  };
 }
 
 export function formatDuration(seconds: number): string {

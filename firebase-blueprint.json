@@ -46,7 +46,7 @@
         "preferredVoiceEngine": {
           "type": "string",
           "description": "Preferred narration engine.",
-          "enum": ["browser", "elevenlabs", "deepgram"]
+          "enum": ["browser", "elevenlabs", "deepgram", "neural"]
         },
         "preferredTheme": {
           "type": "string",
@@ -555,9 +555,13 @@
           "type": "string",
           "enum": ["light", "dark"]
         },
+        "roomMood": {
+          "type": "string",
+          "enum": ["normal", "storm"]
+        },
         "voiceEngine": {
           "type": "string",
-          "enum": ["browser", "elevenlabs", "deepgram"]
+          "enum": ["browser", "elevenlabs", "deepgram", "neural"]
         },
         "elevenLabsVoiceId": { "type": "string", "maxLength": 128 },
         "elevenLabsVoiceName": { "type": "string", "maxLength": 120 },
