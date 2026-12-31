@@ -836,7 +836,7 @@ export function useAudioEngine({
       setSpeechNotice(null);
 
       const profileId = voiceProfileIdRef.current || 'clara-us';
-      const rate = Math.max(0.6, Math.min(2.0, playbackRateRef.current || 0.98));
+      const rate = Math.max(0.6, Math.min(2.0, playbackRateRef.current || 1.5));
       const pitch = voicePitchRef.current;
 
       if (!span.text.trim()) {
@@ -880,6 +880,10 @@ export function useAudioEngine({
         const thirdSpan = spans[clampedIdx + 2];
         if (thirdSpan) {
           prefetchNeuralSpeech({ text: thirdSpan.text, profileId, rate, pitch });
+        }
+        const fourthSpan = spans[clampedIdx + 3];
+        if (fourthSpan) {
+          prefetchNeuralSpeech({ text: fourthSpan.text, profileId, rate, pitch });
         }
       } else if (targetChIdx + 1 < chapters.length) {
         const nextChapter = chapters[targetChIdx + 1];
@@ -1829,11 +1833,17 @@ export function useAudioEngine({
         nextSpan && nextSpan.paragraphIndex !== span.paragraphIndex
       );
       const pauseMs = Math.max(
-        40,
+        0,
         isParagraphBreak ? paragraphPauseRef.current : sentencePauseRef.current
       );
 
       if (nextSpan) {
+        if (pauseMs <= 0) {
+          if (sessionId === speechSessionRef.current && isPlayingRef.current) {
+            speakFrom(chIdx, sentIdx + 1);
+          }
+          return;
+        }
         sentenceTimerRef.current = window.setTimeout(() => {
           sentenceTimerRef.current = null;
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
@@ -1849,12 +1859,13 @@ export function useAudioEngine({
         return;
       }
       if (!isLastChapter) {
+        const chapterPauseMs = Math.max(120, paragraphPauseRef.current);
         sentenceTimerRef.current = window.setTimeout(() => {
           sentenceTimerRef.current = null;
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
             speakFrom(chIdx + 1, 0);
           }
-        }, Math.max(350, paragraphPauseRef.current));
+        }, chapterPauseMs);
         return;
       }
       persistProgress(book, chIdx, sentIdx, span.estimatedStartSec, true);

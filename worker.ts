@@ -394,7 +394,7 @@ export default {
     if (url.pathname === '/api/free-tts/speak') {
       let text = '';
       let profileId = 'clara-us';
-      let rate = 0.98;
+      let rate = 1.5;
       let pitch = 1.0;
 
       if (request.method === 'POST') {
@@ -412,7 +412,7 @@ export default {
       } else {
         text = (url.searchParams.get('text') || '').trim();
         profileId = (url.searchParams.get('profileId') || 'clara-us').trim() || 'clara-us';
-        rate = Number(url.searchParams.get('rate') ?? 0.98);
+        rate = Number(url.searchParams.get('rate') ?? 1.5);
         pitch = Number(url.searchParams.get('pitch') ?? 1.0);
       }
 
@@ -421,7 +421,7 @@ export default {
       }
 
       const entry = FREE_NEURAL_VOICE_MAP[profileId] ?? FREE_NEURAL_VOICE_MAP['clara-us'];
-      const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 0.98));
+      const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 1.5));
       const clampedPitch = Math.max(0.7, Math.min(1.35, Number.isFinite(pitch) ? pitch : 1.0));
       const ratePct = Math.round((clampedRate - 1) * 100);
       const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;

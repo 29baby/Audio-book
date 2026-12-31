@@ -461,9 +461,9 @@ export function VoiceAudioStudioView({
           <SliderRow
             label="Paragraph Pause"
             valueLabel={`${preferences.paragraphPauseMs} ms`}
-            min={150}
+            min={0}
             max={1600}
-            step={50}
+            step={25}
             value={preferences.paragraphPauseMs}
             onChange={(v) => onUpdatePrefs({ paragraphPauseMs: v })}
           />

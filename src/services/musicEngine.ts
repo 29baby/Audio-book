@@ -16,6 +16,7 @@ import {
   clearStoredTrackCovers,
   ensureTrackCover,
   getCachedTrackCoverUrl,
+  hasOfflineTrackCoverBlob,
   hydrateTrackCoversFromIdb,
   saveTrackCoverForOffline,
 } from './musicCoverStore';
@@ -1181,15 +1182,18 @@ class MusicPlayerEngine {
         for (const id of warmIds) {
           this.warmOfflineTrack(id);
         }
-        // Hydrate cached album covers from IndexedDB and gently backfill missing covers (capped per session)
+        // Hydrate cached album covers from IndexedDB and backfill real offline blobs for downloaded songs
         void hydrateTrackCoversFromIdb().then(async () => {
           if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
           let fetched = 0;
           for (const item of metaList) {
-            if (fetched >= 10) break;
-            if (getCachedTrackCoverUrl(item.id)) continue;
+            if (fetched >= 40) break;
+            if (hasOfflineTrackCoverBlob(item.id)) continue;
             fetched += 1;
-            await ensureTrackCover(item.id);
+            await saveTrackCoverForOffline(item.id, {
+              title: item.title,
+              artist: item.artist,
+            });
           }
         });
         this.emit();
@@ -2839,8 +2843,12 @@ class MusicPlayerEngine {
       return false;
     }
     if (this.downloadedIds.has(track.id)) {
-      if (!getCachedTrackCoverUrl(track.id)) {
-        void saveTrackCoverForOffline(track.id);
+      if (!hasOfflineTrackCoverBlob(track.id)) {
+        void saveTrackCoverForOffline(track.id, {
+          artworkUrl: track.artworkUrl,
+          title: track.title,
+          artist: track.artist,
+        });
       }
       return true;
     }
@@ -2928,7 +2936,11 @@ class MusicPlayerEngine {
           this.rebuildQueue(this.currentTrack?.id, true);
         }
         this.notifyCloudChange();
-        void saveTrackCoverForOffline(track.id);
+        void saveTrackCoverForOffline(track.id, {
+          artworkUrl: track.artworkUrl,
+          title: track.title,
+          artist: track.artist,
+        });
         return true;
       } catch {
         this.error = `Could not download "${track.title}" right now. Try again on a stronger connection.`;

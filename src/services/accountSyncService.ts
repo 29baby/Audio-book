@@ -24,7 +24,12 @@ import type {
   UserPreferences,
 } from '../types/audiobook';
 import { db, handleFirestoreError, OperationType, withFirestoreRetry } from './firebase';
-import { DEFAULT_PREFERENCES, loadBookChapters, saveBookChapters } from './storage';
+import {
+  DEFAULT_PREFERENCES,
+  loadBookChapters,
+  normalizeLegacyPausePrefs,
+  saveBookChapters,
+} from './storage';
 
 export interface CloudMusicState {
   volume: number;
@@ -687,12 +692,12 @@ export async function savePreferencesToCloud(
       elevenLabsStyle: 0.1,
       deepgramVoiceId: '',
       deepgramVoiceName: '',
-      playbackRate: clampNum(prefs.playbackRate, 0.5, 3, 0.98),
+      playbackRate: clampNum(prefs.playbackRate, 0.5, 3, 1.5),
       voicePitch: clampNum(prefs.voicePitch, 0.5, 2, 1),
       voiceProfileId: clampStr(prefs.voiceProfileId, 120),
       voiceURI: clampStr(prefs.voiceURI, 240),
-      sentencePauseMs: clampInt(prefs.sentencePauseMs, 0, 5000, 320),
-      paragraphPauseMs: clampInt(prefs.paragraphPauseMs, 0, 5000, 650),
+      sentencePauseMs: clampInt(prefs.sentencePauseMs, 0, 5000, 0),
+      paragraphPauseMs: clampInt(prefs.paragraphPauseMs, 0, 5000, 180),
       ambientSound: clampStr(prefs.ambientSound, 60) || 'off',
       ambientVolume: clampNum(prefs.ambientVolume, 0, 1, 0.2),
       audioVolume: clampNum(prefs.audioVolume, 0, 1, 0.92),
@@ -1046,44 +1051,47 @@ export async function loadFullAccountSnapshot(uid: string): Promise<CloudAccount
       typeof data.lastActiveBookId === 'string' && data.lastActiveBookId
         ? data.lastActiveBookId
         : null;
-    preferences = {
-      ...DEFAULT_PREFERENCES,
-      theme: data.theme === 'dark' ? 'dark' : 'light',
-      roomMood: sanitizeRoomMood(data.roomMood),
-      voiceEngine: 'neural',
-      playbackRate: Number(data.playbackRate ?? DEFAULT_PREFERENCES.playbackRate),
-      voicePitch: Number(data.voicePitch ?? DEFAULT_PREFERENCES.voicePitch),
-      voiceProfileId: String(data.voiceProfileId || DEFAULT_PREFERENCES.voiceProfileId),
-      voiceURI: String(data.voiceURI || ''),
-      sentencePauseMs: Number(data.sentencePauseMs ?? DEFAULT_PREFERENCES.sentencePauseMs),
-      paragraphPauseMs: Number(data.paragraphPauseMs ?? DEFAULT_PREFERENCES.paragraphPauseMs),
-      ambientSound: (data.ambientSound || 'off') as UserPreferences['ambientSound'],
-      ambientVolume: Number(data.ambientVolume ?? DEFAULT_PREFERENCES.ambientVolume),
-      audioVolume: Number(data.audioVolume ?? DEFAULT_PREFERENCES.audioVolume),
-      eq: {
-        bassGain: Number(data.bassGain ?? 0),
-        midGain: Number(data.midGain ?? 0),
-        trebleGain: Number(data.trebleGain ?? 0),
-        voiceBoost: Boolean(data.voiceBoost),
+    preferences = normalizeLegacyPausePrefs(
+      {
+        ...DEFAULT_PREFERENCES,
+        theme: data.theme === 'dark' ? 'dark' : 'light',
+        roomMood: sanitizeRoomMood(data.roomMood),
+        voiceEngine: 'neural',
+        playbackRate: Number(data.playbackRate ?? DEFAULT_PREFERENCES.playbackRate),
+        voicePitch: Number(data.voicePitch ?? DEFAULT_PREFERENCES.voicePitch),
+        voiceProfileId: String(data.voiceProfileId || DEFAULT_PREFERENCES.voiceProfileId),
+        voiceURI: String(data.voiceURI || ''),
+        sentencePauseMs: Number(data.sentencePauseMs ?? DEFAULT_PREFERENCES.sentencePauseMs),
+        paragraphPauseMs: Number(data.paragraphPauseMs ?? DEFAULT_PREFERENCES.paragraphPauseMs),
+        ambientSound: (data.ambientSound || 'off') as UserPreferences['ambientSound'],
+        ambientVolume: Number(data.ambientVolume ?? DEFAULT_PREFERENCES.ambientVolume),
+        audioVolume: Number(data.audioVolume ?? DEFAULT_PREFERENCES.audioVolume),
+        eq: {
+          bassGain: Number(data.bassGain ?? 0),
+          midGain: Number(data.midGain ?? 0),
+          trebleGain: Number(data.trebleGain ?? 0),
+          voiceBoost: Boolean(data.voiceBoost),
+        },
+        eqPreset: String(data.eqPreset || DEFAULT_PREFERENCES.eqPreset),
+        transcriptSize:
+          data.transcriptSize === 'sm' || data.transcriptSize === 'lg'
+            ? data.transcriptSize
+            : 'md',
+        autoScrollTranscript:
+          typeof data.autoScrollTranscript === 'boolean' ? data.autoScrollTranscript : true,
+        dailyGoalMinutes: Number(data.dailyGoalMinutes ?? DEFAULT_PREFERENCES.dailyGoalMinutes),
+        weeklyGoalDays: Number(data.weeklyGoalDays ?? DEFAULT_PREFERENCES.weeklyGoalDays),
+        celebrateGoals:
+          typeof data.celebrateGoals === 'boolean' ? data.celebrateGoals : true,
+        lastCelebratedDailyDate: data.lastCelebratedDailyDate
+          ? String(data.lastCelebratedDailyDate)
+          : undefined,
+        lastCelebratedWeeklyKey: data.lastCelebratedWeeklyKey
+          ? String(data.lastCelebratedWeeklyKey)
+          : undefined,
       },
-      eqPreset: String(data.eqPreset || DEFAULT_PREFERENCES.eqPreset),
-      transcriptSize:
-        data.transcriptSize === 'sm' || data.transcriptSize === 'lg'
-          ? data.transcriptSize
-          : 'md',
-      autoScrollTranscript:
-        typeof data.autoScrollTranscript === 'boolean' ? data.autoScrollTranscript : true,
-      dailyGoalMinutes: Number(data.dailyGoalMinutes ?? DEFAULT_PREFERENCES.dailyGoalMinutes),
-      weeklyGoalDays: Number(data.weeklyGoalDays ?? DEFAULT_PREFERENCES.weeklyGoalDays),
-      celebrateGoals:
-        typeof data.celebrateGoals === 'boolean' ? data.celebrateGoals : true,
-      lastCelebratedDailyDate: data.lastCelebratedDailyDate
-        ? String(data.lastCelebratedDailyDate)
-        : undefined,
-      lastCelebratedWeeklyKey: data.lastCelebratedWeeklyKey
-        ? String(data.lastCelebratedWeeklyKey)
-        : undefined,
-    };
+      `cloud_${uid}`
+    );
   }
 
   let musicState: CloudMusicState | null = null;

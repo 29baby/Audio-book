@@ -38,6 +38,19 @@ export function SongCoverThumb({
     resolvedCoverUrl ?? getCachedTrackCoverUrl(track.id) ?? track.artworkUrl ?? null;
 
   useEffect(() => {
+    if (failedUrl && cachedOrDirect && cachedOrDirect.startsWith('blob:')) {
+      setFailedUrl(null);
+    }
+  }, [cachedOrDirect, failedUrl]);
+
+  useEffect(() => {
+    if (!failedUrl || typeof window === 'undefined') return;
+    const handleOnline = () => setFailedUrl(null);
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [failedUrl]);
+
+  useEffect(() => {
     if (cachedOrDirect) return;
     const node = containerRef.current;
     if (!node) return;

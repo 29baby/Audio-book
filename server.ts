@@ -3109,7 +3109,7 @@ async function startServer() {
     pitch: number
   ): Promise<Buffer> => {
     const entry = FREE_NEURAL_VOICE_MAP[profileId] ?? FREE_NEURAL_VOICE_MAP['clara-us'];
-    const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 0.98));
+    const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 1.5));
     const clampedPitch = Math.max(0.7, Math.min(1.35, Number.isFinite(pitch) ? pitch : 1));
     const ratePct = Math.round((clampedRate - 1) * 100);
     const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
@@ -3173,7 +3173,7 @@ async function startServer() {
       typeof source.profileId === 'string' && source.profileId.trim()
         ? source.profileId.trim()
         : 'clara-us';
-    const rate = Number(source.rate ?? 0.98);
+    const rate = Number(source.rate ?? 1.5);
     const pitch = Number(source.pitch ?? 1.0);
 
     try {

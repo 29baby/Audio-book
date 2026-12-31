@@ -4,7 +4,63 @@ import type { BookDigest, Chapter, StoredState, UserPreferences } from '../types
 const STORAGE_KEY = 'folio_audiobook_state_v2';
 const USER_STORAGE_PREFIX = 'folio_audiobook_state_v3_';
 const MIGRATION_FLAG_KEY = 'folio_legacy_migrated_v1';
+const TIGHT_PAUSE_MIGRATION_KEY = 'folio_tight_pauses_v1';
+const RATE_15_MIGRATION_KEY = 'folio_rate_15_v1';
 const LEGACY_KEYS = ['folio_audiobook_state_v1'];
+
+export function normalizeLegacyPausePrefs(
+  prefs: UserPreferences,
+  scopeKey = 'global'
+): UserPreferences {
+  let next = prefs;
+
+  const pauseFlagKey = `${TIGHT_PAUSE_MIGRATION_KEY}_${scopeKey}`;
+  let shouldMigratePauses = false;
+  try {
+    if (window.localStorage.getItem(pauseFlagKey) !== '1') {
+      window.localStorage.setItem(pauseFlagKey, '1');
+      shouldMigratePauses = true;
+    }
+  } catch {
+    shouldMigratePauses = true;
+  }
+  if (shouldMigratePauses) {
+    const nextSentence =
+      next.sentencePauseMs >= 180 && next.sentencePauseMs <= 360
+        ? 0
+        : next.sentencePauseMs;
+    const nextParagraph =
+      next.paragraphPauseMs >= 500 && next.paragraphPauseMs <= 850
+        ? 180
+        : next.paragraphPauseMs;
+    if (nextSentence !== next.sentencePauseMs || nextParagraph !== next.paragraphPauseMs) {
+      next = {
+        ...next,
+        sentencePauseMs: nextSentence,
+        paragraphPauseMs: nextParagraph,
+      };
+    }
+  }
+
+  const rateFlagKey = `${RATE_15_MIGRATION_KEY}_${scopeKey}`;
+  let shouldMigrateRate = false;
+  try {
+    if (window.localStorage.getItem(rateFlagKey) !== '1') {
+      window.localStorage.setItem(rateFlagKey, '1');
+      shouldMigrateRate = true;
+    }
+  } catch {
+    shouldMigrateRate = true;
+  }
+  if (shouldMigrateRate && next.playbackRate >= 0.9 && next.playbackRate <= 1.05) {
+    next = {
+      ...next,
+      playbackRate: 1.5,
+    };
+  }
+
+  return next;
+}
 const DB_NAME = 'folio_audio_blobs_v1';
 const DB_VERSION = 3;
 const AUDIO_STORE = 'audio_files';
@@ -15,7 +71,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'light',
   roomMood: 'normal',
   voiceEngine: 'neural',
-  playbackRate: 0.98,
+  playbackRate: 1.5,
   voicePitch: VOICE_PROFILES[0].defaultPitch,
   voiceProfileId: VOICE_PROFILES[0].id,
   voiceURI: '',
@@ -120,16 +176,19 @@ export function loadStoredState(): StoredState {
           ? parsed.listeningLog
           : {},
       lastActiveBookId: lastActive,
-      preferences: {
-        ...DEFAULT_PREFERENCES,
-        ...(parsed.preferences ?? {}),
-        voiceEngine: 'neural',
-        roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
-        eq: {
-          ...DEFAULT_PREFERENCES.eq,
-          ...(parsed.preferences?.eq ?? {}),
+      preferences: normalizeLegacyPausePrefs(
+        {
+          ...DEFAULT_PREFERENCES,
+          ...(parsed.preferences ?? {}),
+          voiceEngine: 'neural',
+          roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
+          eq: {
+            ...DEFAULT_PREFERENCES.eq,
+            ...(parsed.preferences?.eq ?? {}),
+          },
         },
-      },
+        'global'
+      ),
     };
   } catch {
     return DEFAULT_STATE;
@@ -215,16 +274,19 @@ export function loadStoredStateForUser(uid: string): StoredState {
           ? parsed.listeningLog
           : {},
       lastActiveBookId: lastActive,
-      preferences: {
-        ...DEFAULT_PREFERENCES,
-        ...(parsed.preferences ?? {}),
-        voiceEngine: 'neural',
-        roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
-        eq: {
-          ...DEFAULT_PREFERENCES.eq,
-          ...(parsed.preferences?.eq ?? {}),
+      preferences: normalizeLegacyPausePrefs(
+        {
+          ...DEFAULT_PREFERENCES,
+          ...(parsed.preferences ?? {}),
+          voiceEngine: 'neural',
+          roomMood: parsed.preferences?.roomMood === 'storm' ? 'storm' : 'normal',
+          eq: {
+            ...DEFAULT_PREFERENCES.eq,
+            ...(parsed.preferences?.eq ?? {}),
+          },
         },
-      },
+        uid
+      ),
     };
   } catch {
     return DEFAULT_STATE;

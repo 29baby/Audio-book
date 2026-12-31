@@ -5,18 +5,163 @@ export interface NeuralSpeechParams {
   pitch?: number;
 }
 
-const MAX_BLOB_CACHE_ENTRIES = 80;
+const MAX_BLOB_CACHE_ENTRIES = 48;
 const REQUEST_TIMEOUT_MS = 12_000;
+const SILENCE_THRESHOLD = 0.008; // ~ -42 dBFS: trims dead air without clipping soft consonants
+const LEAD_IN_MS = 18;
+const LEAD_OUT_MS = 48;
+const MIN_TRIM_SAVED_MS = 45;
+const MIN_REMAINING_MS = 120;
+const TAIL_FADE_MS = 6;
 
 const blobCache = new Map<string, Blob>();
 const inFlightRequests = new Map<string, Promise<Blob>>();
+
+type OfflineAudioCtor = new (
+  numberOfChannels: number,
+  length: number,
+  sampleRate: number
+) => OfflineAudioContext;
+
+let cachedDecodeCtx: OfflineAudioContext | null = null;
+
+function getDecodeContext(): OfflineAudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (cachedDecodeCtx) return cachedDecodeCtx;
+  const Ctor = (
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext?: OfflineAudioCtor })
+      .webkitOfflineAudioContext
+  ) as OfflineAudioCtor | undefined;
+  if (!Ctor) return null;
+  try {
+    cachedDecodeCtx = new Ctor(1, 1, 24000);
+    return cachedDecodeCtx;
+  } catch {
+    return null;
+  }
+}
+
+function encodeMonoWav16(
+  samples: Float32Array,
+  startSample: number,
+  endSample: number,
+  sampleRate: number
+): Blob {
+  const frameCount = Math.max(1, endSample - startSample);
+  const fadeSamples = Math.min(frameCount, Math.round((TAIL_FADE_MS / 1000) * sampleRate));
+  const dataLength = frameCount * 2;
+  const buffer = new ArrayBuffer(44 + dataLength);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, dataLength, true);
+
+  let offset = 44;
+  for (let i = 0; i < frameCount; i++) {
+    let s = samples[startSample + i];
+    // Apply a tiny tail fade-out to avoid any micro-click on back-to-back sentences
+    const fromEnd = frameCount - 1 - i;
+    if (fadeSamples > 0 && fromEnd < fadeSamples) {
+      s *= fromEnd / fadeSamples;
+    }
+    if (s > 1) s = 1;
+    else if (s < -1) s = -1;
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+async function trimSpeechSilence(rawBlob: Blob): Promise<Blob> {
+  const ctx = getDecodeContext();
+  if (!ctx) return rawBlob;
+  try {
+    const arrayBuffer = await rawBlob.arrayBuffer();
+    if (arrayBuffer.byteLength < 128) return rawBlob;
+    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    const totalFrames = decoded.length;
+    const sampleRate = decoded.sampleRate;
+    if (totalFrames < 100 || sampleRate <= 0) return rawBlob;
+
+    // Mix to mono Float32Array (Edge TTS is already mono; handle multi-channel safely)
+    let mono: Float32Array;
+    if (decoded.numberOfChannels === 1) {
+      mono = decoded.getChannelData(0);
+    } else {
+      mono = new Float32Array(totalFrames);
+      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+        const data = decoded.getChannelData(ch);
+        for (let i = 0; i < totalFrames; i++) {
+          mono[i] += data[i];
+        }
+      }
+      const inv = 1 / decoded.numberOfChannels;
+      for (let i = 0; i < totalFrames; i++) {
+        mono[i] *= inv;
+      }
+    }
+
+    let firstLoud = -1;
+    for (let i = 0; i < totalFrames; i++) {
+      if (Math.abs(mono[i]) >= SILENCE_THRESHOLD) {
+        firstLoud = i;
+        break;
+      }
+    }
+    if (firstLoud < 0) return rawBlob;
+
+    let lastLoud = firstLoud;
+    for (let i = totalFrames - 1; i > firstLoud; i--) {
+      if (Math.abs(mono[i]) >= SILENCE_THRESHOLD) {
+        lastLoud = i;
+        break;
+      }
+    }
+
+    const leadInSamples = Math.round((LEAD_IN_MS / 1000) * sampleRate);
+    const leadOutSamples = Math.round((LEAD_OUT_MS / 1000) * sampleRate);
+    const startSample = Math.max(0, firstLoud - leadInSamples);
+    const endSample = Math.min(totalFrames, lastLoud + 1 + leadOutSamples);
+
+    const savedSamples = startSample + (totalFrames - endSample);
+    const savedMs = (savedSamples / sampleRate) * 1000;
+    const remainingMs = ((endSample - startSample) / sampleRate) * 1000;
+
+    if (savedMs < MIN_TRIM_SAVED_MS || remainingMs < MIN_REMAINING_MS) {
+      return rawBlob;
+    }
+
+    return encodeMonoWav16(mono, startSample, endSample, sampleRate);
+  } catch {
+    return rawBlob;
+  }
+}
 
 function normalizeSpeechParams(params: NeuralSpeechParams) {
   const text = params.text.replace(/\s+/g, ' ').trim().slice(0, 1800);
   const profileId = (params.profileId || 'clara-us').trim() || 'clara-us';
   const rate = Math.max(
     0.6,
-    Math.min(2.0, Number.isFinite(params.rate) ? (params.rate as number) : 0.98)
+    Math.min(2.0, Number.isFinite(params.rate) ? (params.rate as number) : 1.5)
   );
   const pitch = Math.max(
     0.7,
@@ -125,11 +270,13 @@ async function requestNeuralSpeechBlob(
       throw new Error(msg);
     }
 
-    const blob = await res.blob();
-    if (!blob || blob.size < 64) {
+    const rawBlob = await res.blob();
+    if (!rawBlob || rawBlob.size < 64) {
       throw new Error('Voice audio returned empty data.');
     }
 
+    // Trim hidden Edge TTS leading/trailing silence so sentences flow straight through
+    const blob = await trimSpeechSilence(rawBlob);
     storeBlobCache(params.cacheKey, blob);
     return blob;
   })().finally(() => {

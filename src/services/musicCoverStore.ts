@@ -18,10 +18,17 @@ type CoverListener = () => void;
 
 const listeners = new Set<CoverListener>();
 const objectUrlByTrackId = new Map<string, string>();
+const remoteFallbackUrlByTrackId = new Map<string, string>();
 const dataUrlByTrackId = new Map<string, string>();
 const dataUrlInFlightByTrackId = new Map<string, Promise<string | null>>();
 const inFlightByTrackId = new Map<string, Promise<string | null>>();
 const MAX_DATA_URL_CACHE_ITEMS = 16;
+
+export interface CoverTrackHint {
+  artworkUrl?: string;
+  title?: string;
+  artist?: string;
+}
 let missingCache: Record<string, number> | null = null;
 let idbHydrated = false;
 let idbHydratePromise: Promise<void> | null = null;
@@ -328,10 +335,18 @@ function getBundledArtworkUrl(trackId: string | undefined | null): string | null
   return null;
 }
 
+export function hasOfflineTrackCoverBlob(trackId: string | undefined | null): boolean {
+  if (!trackId) return false;
+  const mem = objectUrlByTrackId.get(trackId);
+  return Boolean(mem && mem.startsWith('blob:'));
+}
+
 export function getCachedTrackCoverUrl(trackId: string | undefined | null): string | null {
   if (!trackId) return null;
   const mem = objectUrlByTrackId.get(trackId);
   if (mem) return mem;
+  const remoteFallback = remoteFallbackUrlByTrackId.get(trackId);
+  if (remoteFallback) return remoteFallback;
   return getBundledArtworkUrl(trackId);
 }
 
@@ -377,16 +392,64 @@ export async function ensureTrackCoverDataUrl(
   return task;
 }
 
+async function fetchCoverImageBlob(url: string): Promise<Blob | null> {
+  if (!url || !url.startsWith('https://')) return null;
+  try {
+    const resp = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!resp.ok) return null;
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (contentType && !contentType.startsWith('image/')) return null;
+    const blob = await resp.blob();
+    if (blob.size >= 500) {
+      return blob;
+    }
+  } catch {
+    // CORS or transient network error
+  }
+  return null;
+}
+
+async function lookupFallbackCoverUrl(
+  trackId: string,
+  hint?: CoverTrackHint
+): Promise<{ url: string | null; transientError: boolean }> {
+  const catalogTrack = MUSIC_CATALOG.find((t) => t.id === trackId);
+  const rawTitle = hint?.title || catalogTrack?.title || '';
+  const rawArtist = hint?.artist || catalogTrack?.artist || '';
+  if (!rawTitle && !rawArtist) {
+    return { url: null, transientError: false };
+  }
+  const cleanTitle = rawTitle
+    .replace(/\(.*?\)|\[.*?\]/g, '')
+    .replace(/\b(?:feat\.?|ft\.?|live|remix|version|audio|hd)\b.*/i, '')
+    .replace(/[-–—/]+/g, ' ')
+    .trim();
+  const primaryArtist = rawArtist
+    .split(/\s+(?:&|x|\+)\s+/i)[0]
+    .replace(/\(.*?\)/g, '')
+    .trim();
+
+  const primaryLookup = await queryItunesCover(`${primaryArtist} ${cleanTitle}`);
+  if (primaryLookup.url) return primaryLookup;
+  if (!primaryLookup.transientError && primaryArtist) {
+    return queryItunesCover(primaryArtist);
+  }
+  return primaryLookup;
+}
+
 export async function ensureTrackCover(
   trackId: string | undefined | null,
-  options?: { forceNetwork?: boolean }
+  options?: { forceNetwork?: boolean; hint?: CoverTrackHint }
 ): Promise<string | null> {
   if (!trackId) return null;
 
   const mem = objectUrlByTrackId.get(trackId);
-  if (mem && !options?.forceNetwork) return mem;
+  if (mem && mem.startsWith('blob:')) return mem;
 
-  const direct = getBundledArtworkUrl(trackId);
+  const direct =
+    (options?.hint?.artworkUrl && options.hint.artworkUrl.startsWith('https://')
+      ? options.hint.artworkUrl
+      : null) ?? getBundledArtworkUrl(trackId);
   if (direct && (direct.startsWith('https://img.youtube.com/') || !options?.forceNetwork)) {
     return direct;
   }
@@ -404,7 +467,7 @@ export async function ensureTrackCover(
         return url;
       }
 
-      // 2. If offline or already known missing (unless forced on explicit download), skip network
+      // 2. If offline or already known missing (unless forced on explicit download/backfill), skip network
       if (!options?.forceNetwork && isKnownMissing(trackId)) {
         return null;
       }
@@ -416,33 +479,9 @@ export async function ensureTrackCover(
       let remoteCoverUrl: string | null = direct;
       let sawTransientError = false;
       if (!remoteCoverUrl) {
-        const track = MUSIC_CATALOG.find((t) => t.id === trackId);
-        if (track) {
-          const cleanTitle = track.title
-            .replace(/\(.*?\)|\[.*?\]/g, '')
-            .replace(/\b(?:feat\.?|ft\.?|live|remix|version|audio|hd)\b.*/i, '')
-            .replace(/[-–—/]+/g, ' ')
-            .trim();
-          const primaryArtist = track.artist
-            .split(/\s+(?:&|x|\+)\s+/i)[0]
-            .replace(/\(.*?\)/g, '')
-            .trim();
-
-          const primaryLookup = await queryItunesCover(`${primaryArtist} ${cleanTitle}`);
-          if (primaryLookup.url) {
-            remoteCoverUrl = primaryLookup.url;
-          } else {
-            sawTransientError = primaryLookup.transientError;
-            if (!sawTransientError && primaryArtist) {
-              const artistLookup = await queryItunesCover(primaryArtist);
-              if (artistLookup.url) {
-                remoteCoverUrl = artistLookup.url;
-              } else {
-                sawTransientError = artistLookup.transientError;
-              }
-            }
-          }
-        }
+        const lookup = await lookupFallbackCoverUrl(trackId, options?.hint);
+        remoteCoverUrl = lookup.url;
+        sawTransientError = lookup.transientError;
       }
 
       if (!remoteCoverUrl) {
@@ -452,26 +491,31 @@ export async function ensureTrackCover(
         return null;
       }
 
-      // 4. Cache the image blob into IndexedDB for offline playback; fall back to direct HTTPS URL if blocked/unavailable
-      try {
-        const resp = await fetch(remoteCoverUrl);
-        if (resp.ok) {
-          const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-          if (contentType.startsWith('image/')) {
-            const blob = await resp.blob();
-            if (blob.size >= 1500) {
-              await writeCoverBlobToIdb(trackId, blob);
-              const url = registerObjectUrl(trackId, blob);
-              emit();
-              return url;
-            }
+      // 4. Download and persist the image blob into IndexedDB for true offline playback
+      let blob = await fetchCoverImageBlob(remoteCoverUrl);
+
+      // If the bundled URL couldn't be fetched as a blob, try a fresh iTunes lookup
+      if (!blob && direct) {
+        const fallback = await lookupFallbackCoverUrl(trackId, options?.hint);
+        if (fallback.url && fallback.url !== remoteCoverUrl) {
+          const fallbackBlob = await fetchCoverImageBlob(fallback.url);
+          if (fallbackBlob) {
+            blob = fallbackBlob;
+            remoteCoverUrl = fallback.url;
           }
         }
-      } catch {
-        // Fall through to direct HTTPS URL
       }
 
-      objectUrlByTrackId.set(trackId, remoteCoverUrl);
+      if (blob) {
+        await writeCoverBlobToIdb(trackId, blob);
+        const url = registerObjectUrl(trackId, blob);
+        remoteFallbackUrlByTrackId.delete(trackId);
+        emit();
+        return url;
+      }
+
+      // Keep remote URL separate so hasOfflineTrackCoverBlob() stays strictly accurate
+      remoteFallbackUrlByTrackId.set(trackId, remoteCoverUrl);
       clearMissing(trackId);
       emit();
       return remoteCoverUrl;
@@ -490,20 +534,26 @@ export async function ensureTrackCover(
  * Fetches and persists the cover blob in IndexedDB whenever a song is downloaded
  * so offline playback always displays its artwork with zero network dependency.
  */
-export async function saveTrackCoverForOffline(trackId: string): Promise<void> {
+export async function saveTrackCoverForOffline(
+  trackId: string,
+  hint?: CoverTrackHint
+): Promise<void> {
   if (!trackId) return;
-  await ensureTrackCover(trackId, { forceNetwork: true });
+  await ensureTrackCover(trackId, { forceNetwork: true, hint });
 }
 
 export async function clearStoredTrackCovers(): Promise<void> {
   for (const url of objectUrlByTrackId.values()) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-      // ignore
+    if (url.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
     }
   }
   objectUrlByTrackId.clear();
+  remoteFallbackUrlByTrackId.clear();
   dataUrlByTrackId.clear();
   missingCache = {};
   try {
