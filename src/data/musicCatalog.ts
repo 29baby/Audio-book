@@ -1,12 +1,14 @@
 import { HITS_SONGS_DATA } from './hitsSongs.ts';
 import { POPULAR_SONGS_DATA } from './popularSongs.ts';
 import { TRENDING_SONGS_DATA } from './trendingSongs.ts';
+import { MUSICALS_SONGS_DATA } from './musicalsSongs.ts';
 import { CATALOG_ARTWORK_BY_ID } from './catalogArtwork.ts';
 
 export type MusicGenre =
   | "Hits"
   | "Popular Songs"
   | "Trending"
+  | "Musicals"
   | "Classical"
   | "Opera & Vocals"
   | "Orchestral Pop & Choral Soul"
@@ -32,6 +34,7 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
   "Hits",
   "Popular Songs",
   "Trending",
+  "Musicals",
   "Classical",
   "Opera & Vocals",
   "Orchestral Pop & Choral Soul",
@@ -77,6 +80,17 @@ const RAW_MUSIC_CATALOG: RawMusicTrack[] = [
     title: t.title,
     artist: t.artist,
     genre: "Trending" as const,
+    streamUrl: t.streamUrl,
+    ...(t.artworkUrl ? { artworkUrl: t.artworkUrl } : {}),
+    ...(typeof t.duration === "number" ? { duration: t.duration } : {}),
+  })),
+
+  // --- Musicals (64) ---
+  ...MUSICALS_SONGS_DATA.map((t) => ({
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    genre: "Musicals" as const,
     streamUrl: t.streamUrl,
     ...(t.artworkUrl ? { artworkUrl: t.artworkUrl } : {}),
     ...(typeof t.duration === "number" ? { duration: t.duration } : {}),

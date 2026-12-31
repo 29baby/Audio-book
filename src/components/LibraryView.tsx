@@ -262,6 +262,11 @@ export function LibraryView({
     setShelfRowOffset((prev) => Math.min(maxShelfOffset, prev + 1));
   };
 
+  const handleShelfPrevRow = () => {
+    if (!hasShelfOverflow || clampedShelfOffset <= 0) return;
+    setShelfRowOffset((prev) => Math.max(0, prev - 1));
+  };
+
   const handleShelfBackToTop = () => {
     setShelfRowOffset(0);
   };
@@ -988,35 +993,36 @@ export function LibraryView({
             </div>
             </div>
 
-            {/* Teaser row actuator button — slides the next row up smoothly (manual scrolling has no effect) */}
+            {/* Teaser row actuator button — single extended pill button containing both down and up controls side by side with auto-return timer */}
             {hasShelfOverflow && !isAtShelfBottom && (
               <div className="folio-main-shelf-teaser-fade pointer-events-none absolute inset-x-0 bottom-0 z-20 flex h-[68px] sm:h-[86px] items-end justify-center pb-2.5 sm:pb-3.5">
-                <button
-                  type="button"
-                  onClick={handleShelfAction}
-                  aria-label="Slide shelf to reveal the next row of books"
-                  className="folio-shelf-actuator-btn pointer-events-auto"
-                >
-                  <span className="folio-shelf-actuator-icon folio-shelf-actuator-icon--down" aria-hidden="true">
-                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={2.75} />
-                  </span>
-                  <span className="text-xs sm:text-[13px] font-semibold tracking-[0.02em]">
-                    Show next row
-                  </span>
-                  {totalShelfSteps <= 7 && (
-                    <span className="ml-0.5 flex items-center gap-1" aria-hidden="true">
-                      {Array.from({ length: totalShelfSteps }).map((_, idx) => (
-                        <span
-                          key={idx}
-                          className={`h-1.5 rounded-full transition-all duration-300 ${
-                            idx === clampedShelfOffset
-                              ? 'w-3.5 bg-[#fff2f4]'
-                              : 'w-1.5 bg-[#fff2f4]/35'
-                          }`}
-                        />
-                      ))}
+                <div className="pointer-events-auto relative inline-flex items-center rounded-full border border-[rgba(255,206,214,0.54)] bg-gradient-to-b from-[#e83b4c] via-[#dc2c3b] to-[#bf2031] text-[#fff8f9] shadow-[inset_0_1px_0_rgba(255,232,236,0.42),inset_0_-1px_0_rgba(122,16,29,0.48),0_8px_22px_rgba(92,16,26,0.34),0_2px_6px_rgba(24,14,6,0.24)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={handleShelfPrevRow}
+                    disabled={!isShelfScrolled}
+                    aria-label="Move shelf up one row"
+                    title={isShelfScrolled ? 'Move row up' : 'Already at top row'}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-[13px] font-semibold tracking-[0.02em] hover:bg-white/15 active:bg-black/10 disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer border-r border-white/20 transition-colors whitespace-nowrap"
+                  >
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/20 border border-white/30 text-white">
+                      <ChevronUp className="h-3.5 w-3.5" strokeWidth={2.75} />
                     </span>
-                  )}
+                    <span>Up</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleShelfAction}
+                    aria-label="Slide shelf to reveal the next row of books"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-[13px] font-semibold tracking-[0.02em] hover:bg-white/15 active:bg-black/10 cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    <span>Show next row</span>
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/20 border border-white/30 text-white">
+                      <ChevronDown className="h-3.5 w-3.5" strokeWidth={2.75} />
+                    </span>
+                  </button>
+
                   {isShelfScrolled && (
                     <span
                       key={`shelf-timer-${clampedShelfOffset}`}
@@ -1024,7 +1030,7 @@ export function LibraryView({
                       className="folio-shelf-countdown-line pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
                     />
                   )}
-                </button>
+                </div>
               </div>
             )}
           </div>
@@ -1038,7 +1044,7 @@ export function LibraryView({
               type="button"
               onClick={handleShelfBackToTop}
               aria-label="Return shelf to the main 4 rows"
-              className="folio-shelf-actuator-btn"
+              className="folio-shelf-actuator-btn folio-shelf-actuator-btn--compact"
             >
               <span className="folio-shelf-actuator-icon folio-shelf-actuator-icon--up" aria-hidden="true">
                 <ChevronUp className="h-3.5 w-3.5" strokeWidth={2.75} />
@@ -1046,20 +1052,6 @@ export function LibraryView({
               <span className="text-xs sm:text-[13px] font-semibold tracking-[0.02em]">
                 Back to top
               </span>
-              {totalShelfSteps <= 7 && (
-                <span className="ml-0.5 flex items-center gap-1" aria-hidden="true">
-                  {Array.from({ length: totalShelfSteps }).map((_, idx) => (
-                    <span
-                      key={idx}
-                      className={`h-1.5 rounded-full transition-all duration-300 ${
-                        idx === clampedShelfOffset
-                          ? 'w-3.5 bg-[#fff2f4]'
-                          : 'w-1.5 bg-[#fff2f4]/35'
-                      }`}
-                    />
-                  ))}
-                </span>
-              )}
               <span
                 key={`shelf-timer-${clampedShelfOffset}`}
                 aria-hidden="true"

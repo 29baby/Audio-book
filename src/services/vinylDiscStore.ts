@@ -562,6 +562,7 @@ export function subscribeVinylState(listener: VinylListener): () => void {
 const VINYL_GENRE_BASE_DEG_PER_SEC: Record<MusicGenre, number> = {
   'Opera & Vocals': 27,
   Classical: 31,
+  Musicals: 35,
   'Orchestral Pop & Choral Soul': 35,
   'Post-Dubstep & Emotive R&B': 36,
   Indie: 38,

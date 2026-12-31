@@ -213,14 +213,16 @@ function WallArtFrame({
 
   return (
     <div className="relative aspect-square w-full">
-      {/* Soft diffuse directional wall shadow matching the right-side window light */}
+      {/* Soft diffuse directional wall shadow (strictly left-side & crisp on side wall, diagonal down-left on back wall) */}
       <div
         aria-hidden="true"
         className={`${
-          isSideWall ? 'folio-side-frame-wall-shadow' : 'folio-frame-wall-shadow'
-        } pointer-events-none absolute -inset-[3%] rounded-[2px] blur-[4px] sm:blur-[7px] transition-[background] duration-300`}
+          isSideWall
+            ? 'folio-side-frame-wall-shadow inset-y-[2px] left-0 w-[44%] rounded-[1px] blur-[1.5px] sm:blur-[2px]'
+            : 'folio-frame-wall-shadow -inset-[3%] rounded-[2px] blur-[4px] sm:blur-[7px]'
+        } pointer-events-none absolute transition-[background] duration-300`}
         style={{
-          transform: isSideWall ? 'translate(4px, 3.5px)' : 'translate(-5px, 3.5px)',
+          transform: isSideWall ? 'translate(-4px, 0px)' : 'translate(-5px, 3.5px)',
         }}
       />
 
@@ -239,7 +241,7 @@ function WallArtFrame({
         aria-label={`${isPlayingThis ? 'Pause' : 'Play'} ${spec.title} by ${spec.artist}`}
         aria-pressed={isPlayingThis}
         className={`group/frame relative block h-full w-full overflow-hidden rounded-[1px] cursor-pointer transition-[transform,filter,box-shadow] duration-300 hover:scale-[1.035] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a3b2b]/80 ${
-          isSideWall ? 'pointer-events-auto border-r-[2.5px] border-r-[#090807]' : ''
+          isSideWall ? 'pointer-events-auto border-r-[2px] border-r-[#221e1a]' : ''
         } ${
           isNormalMood ? 'dark:brightness-[0.38] dark:contrast-[1.16] dark:saturate-[0.84]' : ''
         }`}
