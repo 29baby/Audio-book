@@ -7,12 +7,15 @@ export interface NeuralSpeechParams {
 
 const MAX_BLOB_CACHE_ENTRIES = 48;
 const REQUEST_TIMEOUT_MS = 12_000;
-const SILENCE_THRESHOLD = 0.008; // ~ -42 dBFS: trims dead air without clipping soft consonants
-const LEAD_IN_MS = 18;
-const LEAD_OUT_MS = 48;
-const MIN_TRIM_SAVED_MS = 45;
-const MIN_REMAINING_MS = 120;
-const TAIL_FADE_MS = 6;
+const RMS_WINDOW_MS = 5;
+const SILENCE_RMS_THRESHOLD = 0.014; // ~ -37 dBFS: ignores MP3 tail hiss while keeping soft consonants
+const LEAD_IN_MS = 10;
+const LEAD_OUT_MS = 20;
+const MAX_INTERNAL_SILENCE_MS = 150;
+const TARGET_INTERNAL_SILENCE_MS = 90;
+const MIN_TRIM_SAVED_MS = 25;
+const MIN_REMAINING_MS = 100;
+const TAIL_FADE_MS = 5;
 
 const blobCache = new Map<string, Blob>();
 const inFlightRequests = new Map<string, Promise<Blob>>();
@@ -25,9 +28,8 @@ type OfflineAudioCtor = new (
 
 let cachedDecodeCtx: OfflineAudioContext | null = null;
 
-function getDecodeContext(): OfflineAudioContext | null {
+function createFreshDecodeContext(): OfflineAudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (cachedDecodeCtx) return cachedDecodeCtx;
   const Ctor = (
     window.OfflineAudioContext ||
     (window as unknown as { webkitOfflineAudioContext?: OfflineAudioCtor })
@@ -35,20 +37,60 @@ function getDecodeContext(): OfflineAudioContext | null {
   ) as OfflineAudioCtor | undefined;
   if (!Ctor) return null;
   try {
-    cachedDecodeCtx = new Ctor(1, 1, 24000);
-    return cachedDecodeCtx;
+    return new Ctor(1, 1, 24000);
   } catch {
     return null;
   }
 }
 
-function encodeMonoWav16(
-  samples: Float32Array,
-  startSample: number,
-  endSample: number,
-  sampleRate: number
-): Blob {
-  const frameCount = Math.max(1, endSample - startSample);
+function getDecodeContext(): OfflineAudioContext | null {
+  if (cachedDecodeCtx) return cachedDecodeCtx;
+  cachedDecodeCtx = createFreshDecodeContext();
+  return cachedDecodeCtx;
+}
+
+function decodeWithContext(
+  ctx: OfflineAudioContext,
+  arrayBuffer: ArrayBuffer
+): Promise<AudioBuffer> {
+  return new Promise<AudioBuffer>((resolve, reject) => {
+    try {
+      const maybePromise = ctx.decodeAudioData(
+        arrayBuffer,
+        (buf) => resolve(buf),
+        (err) => reject(err ?? new Error('decodeAudioData failed'))
+      );
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(resolve, reject);
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function decodeAudioBufferSafe(arrayBuffer: ArrayBuffer): Promise<AudioBuffer | null> {
+  const ctx = getDecodeContext();
+  if (ctx) {
+    try {
+      return await decodeWithContext(ctx, arrayBuffer.slice(0));
+    } catch {
+      cachedDecodeCtx = null;
+    }
+  }
+  const fresh = createFreshDecodeContext();
+  if (!fresh) return null;
+  try {
+    const buf = await decodeWithContext(fresh, arrayBuffer.slice(0));
+    cachedDecodeCtx = fresh;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function encodeMonoWav16(samples: Float32Array, sampleRate: number): Blob {
+  const frameCount = Math.max(1, samples.length);
   const fadeSamples = Math.min(frameCount, Math.round((TAIL_FADE_MS / 1000) * sampleRate));
   const dataLength = frameCount * 2;
   const buffer = new ArrayBuffer(44 + dataLength);
@@ -76,8 +118,7 @@ function encodeMonoWav16(
 
   let offset = 44;
   for (let i = 0; i < frameCount; i++) {
-    let s = samples[startSample + i];
-    // Apply a tiny tail fade-out to avoid any micro-click on back-to-back sentences
+    let s = samples[i];
     const fromEnd = frameCount - 1 - i;
     if (fadeSamples > 0 && fromEnd < fadeSamples) {
       s *= fromEnd / fadeSamples;
@@ -91,66 +132,128 @@ function encodeMonoWav16(
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
+function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Array | null {
+  const totalFrames = mono.length;
+  const winSize = Math.max(16, Math.round((RMS_WINDOW_MS / 1000) * sampleRate));
+  const numWins = Math.ceil(totalFrames / winSize);
+  if (numWins < 4) return null;
+
+  const isLoud = new Uint8Array(numWins);
+  const thresholdSq = SILENCE_RMS_THRESHOLD * SILENCE_RMS_THRESHOLD;
+  let firstLoudWin = -1;
+  let lastLoudWin = -1;
+
+  for (let w = 0; w < numWins; w++) {
+    const start = w * winSize;
+    const end = Math.min(totalFrames, start + winSize);
+    let sumSq = 0;
+    for (let i = start; i < end; i++) {
+      sumSq += mono[i] * mono[i];
+    }
+    const meanSq = sumSq / Math.max(1, end - start);
+    if (meanSq >= thresholdSq) {
+      isLoud[w] = 1;
+      if (firstLoudWin < 0) firstLoudWin = w;
+      lastLoudWin = w;
+    }
+  }
+
+  if (firstLoudWin < 0) return null;
+
+  const leadInSamples = Math.round((LEAD_IN_MS / 1000) * sampleRate);
+  const leadOutSamples = Math.round((LEAD_OUT_MS / 1000) * sampleRate);
+  const startSample = Math.max(0, firstLoudWin * winSize - leadInSamples);
+  const endSample = Math.min(totalFrames, (lastLoudWin + 1) * winSize + leadOutSamples);
+
+  const maxSilentWins = Math.max(1, Math.round(MAX_INTERNAL_SILENCE_MS / RMS_WINDOW_MS));
+  const keepSilentSamples = Math.max(0, Math.round((TARGET_INTERNAL_SILENCE_MS / 1000) * sampleRate));
+  const keepHead = Math.floor(keepSilentSamples / 2);
+  const keepTail = keepSilentSamples - keepHead;
+
+  // Build compacted ranges inside [startSample, endSample]
+  const ranges: Array<[number, number]> = [];
+  let cursor = startSample;
+  let w = firstLoudWin;
+  while (w <= lastLoudWin) {
+    if (isLoud[w]) {
+      w++;
+      continue;
+    }
+    const runStart = w;
+    while (w <= lastLoudWin && !isLoud[w]) w++;
+    const runLen = w - runStart;
+    if (runLen > maxSilentWins) {
+      const gapStart = Math.max(cursor, runStart * winSize);
+      const gapEnd = Math.min(endSample, w * winSize);
+      const cutStart = gapStart + keepHead;
+      const cutEnd = gapEnd - keepTail;
+      if (cutEnd > cutStart) {
+        if (cutStart > cursor) ranges.push([cursor, cutStart]);
+        cursor = cutEnd;
+      }
+    }
+  }
+  if (endSample > cursor) ranges.push([cursor, endSample]);
+
+  let outLen = 0;
+  for (const [s, e] of ranges) outLen += e - s;
+  const savedMs = ((totalFrames - outLen) / sampleRate) * 1000;
+  const remainingMs = (outLen / sampleRate) * 1000;
+  if (savedMs < MIN_TRIM_SAVED_MS || remainingMs < MIN_REMAINING_MS) {
+    return null;
+  }
+
+  const out = new Float32Array(outLen);
+  const crossSamples = Math.min(Math.round(0.004 * sampleRate), 96);
+  let writePos = 0;
+  for (let r = 0; r < ranges.length; r++) {
+    const [s, e] = ranges[r];
+    const len = e - s;
+    out.set(mono.subarray(s, e), writePos);
+    if (r > 0 && crossSamples > 0) {
+      const fade = Math.min(crossSamples, len);
+      for (let i = 0; i < fade; i++) {
+        out[writePos + i] *= i / fade;
+      }
+    }
+    if (r < ranges.length - 1 && crossSamples > 0) {
+      const fade = Math.min(crossSamples, len);
+      for (let i = 0; i < fade; i++) {
+        out[writePos + len - 1 - i] *= i / fade;
+      }
+    }
+    writePos += len;
+  }
+  return out;
+}
+
 async function trimSpeechSilence(rawBlob: Blob): Promise<Blob> {
-  const ctx = getDecodeContext();
-  if (!ctx) return rawBlob;
   try {
     const arrayBuffer = await rawBlob.arrayBuffer();
     if (arrayBuffer.byteLength < 128) return rawBlob;
-    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
-    const totalFrames = decoded.length;
-    const sampleRate = decoded.sampleRate;
-    if (totalFrames < 100 || sampleRate <= 0) return rawBlob;
+    const decoded = await decodeAudioBufferSafe(arrayBuffer);
+    if (!decoded || decoded.length < 100 || decoded.sampleRate <= 0) return rawBlob;
 
-    // Mix to mono Float32Array (Edge TTS is already mono; handle multi-channel safely)
     let mono: Float32Array;
     if (decoded.numberOfChannels === 1) {
       mono = decoded.getChannelData(0);
     } else {
-      mono = new Float32Array(totalFrames);
+      mono = new Float32Array(decoded.length);
       for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
         const data = decoded.getChannelData(ch);
-        for (let i = 0; i < totalFrames; i++) {
+        for (let i = 0; i < decoded.length; i++) {
           mono[i] += data[i];
         }
       }
       const inv = 1 / decoded.numberOfChannels;
-      for (let i = 0; i < totalFrames; i++) {
+      for (let i = 0; i < decoded.length; i++) {
         mono[i] *= inv;
       }
     }
 
-    let firstLoud = -1;
-    for (let i = 0; i < totalFrames; i++) {
-      if (Math.abs(mono[i]) >= SILENCE_THRESHOLD) {
-        firstLoud = i;
-        break;
-      }
-    }
-    if (firstLoud < 0) return rawBlob;
-
-    let lastLoud = firstLoud;
-    for (let i = totalFrames - 1; i > firstLoud; i--) {
-      if (Math.abs(mono[i]) >= SILENCE_THRESHOLD) {
-        lastLoud = i;
-        break;
-      }
-    }
-
-    const leadInSamples = Math.round((LEAD_IN_MS / 1000) * sampleRate);
-    const leadOutSamples = Math.round((LEAD_OUT_MS / 1000) * sampleRate);
-    const startSample = Math.max(0, firstLoud - leadInSamples);
-    const endSample = Math.min(totalFrames, lastLoud + 1 + leadOutSamples);
-
-    const savedSamples = startSample + (totalFrames - endSample);
-    const savedMs = (savedSamples / sampleRate) * 1000;
-    const remainingMs = ((endSample - startSample) / sampleRate) * 1000;
-
-    if (savedMs < MIN_TRIM_SAVED_MS || remainingMs < MIN_REMAINING_MS) {
-      return rawBlob;
-    }
-
-    return encodeMonoWav16(mono, startSample, endSample, sampleRate);
+    const compacted = compactSpeechSamples(mono, decoded.sampleRate);
+    if (!compacted) return rawBlob;
+    return encodeMonoWav16(compacted, decoded.sampleRate);
   } catch {
     return rawBlob;
   }
@@ -169,6 +272,16 @@ function normalizeSpeechParams(params: NeuralSpeechParams) {
   );
   const cacheKey = `${profileId}|${rate.toFixed(2)}|${pitch.toFixed(2)}|${text}`;
   return { text, profileId, rate, pitch, cacheKey };
+}
+
+export function getCachedNeuralSpeechBlob(params: NeuralSpeechParams): Blob | null {
+  const normalized = normalizeSpeechParams(params);
+  if (!normalized.text) return null;
+  const cached = blobCache.get(normalized.cacheKey);
+  if (!cached) return null;
+  blobCache.delete(normalized.cacheKey);
+  blobCache.set(normalized.cacheKey, cached);
+  return cached;
 }
 
 function storeBlobCache(key: string, blob: Blob): void {

@@ -13,6 +13,7 @@ import {
 } from '../services/vinylDiscStore';
 import {
   fetchNeuralSpeechBlob,
+  getCachedNeuralSpeechBlob,
   prefetchNeuralSpeech,
   stopNeuralPreview,
 } from '../services/neuralTts';
@@ -872,7 +873,6 @@ export function useAudioEngine({
       };
 
       audioModeRef.current = 'tts';
-      setIsBuffering(true);
 
       // Prefetch upcoming sentences so narration continues seamlessly
       if (nextSpan) {
@@ -900,6 +900,105 @@ export function useAudioEngine({
         }
       }
 
+      const playSpeechBlob = (blob: Blob): void => {
+        const el = audioRef.current;
+        if (!el) return;
+
+        const nextUrl = URL.createObjectURL(blob);
+        if (
+          abortController.signal.aborted ||
+          sessionId !== speechSessionRef.current ||
+          !isPlayingRef.current
+        ) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
+
+        const prevTtsUrl = ttsObjectUrlRef.current;
+        ttsObjectUrlRef.current = nextUrl;
+
+        isPrimingAudioRef.current = false;
+        pendingSeekMuteRef.current = false;
+        markProgrammaticAudioChange(250);
+        el.src = nextUrl;
+        el.preservesPitch = true;
+        el.playbackRate = 1.0;
+        applyBookVolume(el, audioVolumeRef.current, true);
+
+        if (prevTtsUrl) {
+          window.setTimeout(() => {
+            try {
+              URL.revokeObjectURL(prevTtsUrl);
+            } catch {
+              // Ignore
+            }
+          }, 1000);
+        }
+
+        if (ttsStallTimerRef.current !== null) {
+          window.clearTimeout(ttsStallTimerRef.current);
+        }
+        ttsStallTimerRef.current = window.setTimeout(() => {
+          ttsStallTimerRef.current = null;
+          if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
+          setIsBuffering(false);
+          setSpeechNotice('Voice audio took too long to start. Tap Play to try again.');
+          stopAll();
+        }, 12000);
+
+        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
+          void bookAudioCtxRef.current.resume().catch(() => {});
+        }
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              if (ttsStallTimerRef.current !== null) {
+                window.clearTimeout(ttsStallTimerRef.current);
+                ttsStallTimerRef.current = null;
+              }
+              if (sessionId === speechSessionRef.current) {
+                setIsBuffering(false);
+              }
+            })
+            .catch((err) => {
+              if (ttsStallTimerRef.current !== null) {
+                window.clearTimeout(ttsStallTimerRef.current);
+                ttsStallTimerRef.current = null;
+              }
+              if (sessionId === speechSessionRef.current) {
+                setIsBuffering(false);
+              }
+              if (err instanceof DOMException && err.name === 'AbortError') return;
+              if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
+              if (err instanceof DOMException && err.name === 'NotAllowedError') {
+                setSpeechNotice('Playback was blocked. Tap Play again to continue.');
+              } else {
+                setSpeechNotice(
+                  err instanceof Error && err.message
+                    ? err.message
+                    : 'Could not play neural voice audio right now.'
+                );
+              }
+              stopAll();
+            });
+        }
+      };
+
+      // Synchronous zero-gap handoff when the next sentence is already prefetched & trimmed
+      const cachedBlob = getCachedNeuralSpeechBlob({
+        text: span.text,
+        profileId,
+        rate,
+        pitch,
+      });
+      if (cachedBlob) {
+        setIsBuffering(false);
+        playSpeechBlob(cachedBlob);
+        return;
+      }
+
+      setIsBuffering(true);
       void (async () => {
         try {
           const blob = await fetchNeuralSpeechBlob(
@@ -921,60 +1020,7 @@ export function useAudioEngine({
             return;
           }
 
-          const el = audioRef.current;
-          if (!el) return;
-
-          const nextUrl = URL.createObjectURL(blob);
-          if (
-            abortController.signal.aborted ||
-            sessionId !== speechSessionRef.current ||
-            !isPlayingRef.current
-          ) {
-            URL.revokeObjectURL(nextUrl);
-            return;
-          }
-
-          const prevTtsUrl = ttsObjectUrlRef.current;
-          ttsObjectUrlRef.current = nextUrl;
-
-          isPrimingAudioRef.current = false;
-          pendingSeekMuteRef.current = false;
-          markProgrammaticAudioChange(250);
-          el.src = nextUrl;
-          el.preservesPitch = true;
-          el.playbackRate = 1.0;
-          applyBookVolume(el, audioVolumeRef.current, true);
-
-          if (prevTtsUrl) {
-            try {
-              URL.revokeObjectURL(prevTtsUrl);
-            } catch {
-              // Ignore
-            }
-          }
-
-          if (ttsStallTimerRef.current !== null) {
-            window.clearTimeout(ttsStallTimerRef.current);
-          }
-          ttsStallTimerRef.current = window.setTimeout(() => {
-            ttsStallTimerRef.current = null;
-            if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-            setIsBuffering(false);
-            setSpeechNotice('Voice audio took too long to start. Tap Play to try again.');
-            stopAll();
-          }, 12000);
-
-          if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
-            void bookAudioCtxRef.current.resume().catch(() => {});
-          }
-          await el.play();
-          if (ttsStallTimerRef.current !== null) {
-            window.clearTimeout(ttsStallTimerRef.current);
-            ttsStallTimerRef.current = null;
-          }
-          if (sessionId === speechSessionRef.current) {
-            setIsBuffering(false);
-          }
+          playSpeechBlob(blob);
         } catch (err) {
           if (ttsStallTimerRef.current !== null) {
             window.clearTimeout(ttsStallTimerRef.current);
@@ -985,15 +1031,11 @@ export function useAudioEngine({
           }
           if (err instanceof DOMException && err.name === 'AbortError') return;
           if (sessionId !== speechSessionRef.current || !isPlayingRef.current) return;
-          if (err instanceof DOMException && err.name === 'NotAllowedError') {
-            setSpeechNotice('Playback was blocked. Tap Play again to continue.');
-          } else {
-            setSpeechNotice(
-              err instanceof Error && err.message
-                ? err.message
-                : 'Could not play neural voice audio right now.'
-            );
-          }
+          setSpeechNotice(
+            err instanceof Error && err.message
+              ? err.message
+              : 'Could not play neural voice audio right now.'
+          );
           stopAll();
         }
       })();
@@ -1898,6 +1940,7 @@ export function useAudioEngine({
 
   const songOwnsMediaSessionRef = useRef<boolean>(false);
   const lastMediaSessionKeyRef = useRef<string>('');
+  const lastMediaSessionActionModeRef = useRef<'song' | 'book' | null>(null);
   const lastSongPosSyncAtRef = useRef<number>(0);
 
   const getActiveSongMediaSnapshot = useCallback(() => {
@@ -1981,6 +2024,106 @@ export function useAudioEngine({
     []
   );
 
+  const syncMediaSessionActionHandlers = useCallback(
+    (mode: 'song' | 'book') => {
+      if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+      if (lastMediaSessionActionModeRef.current === mode) return;
+      lastMediaSessionActionModeRef.current = mode;
+
+      const ms = navigator.mediaSession;
+      const setHandler = (
+        action: MediaSessionAction,
+        handler: MediaSessionActionHandler | null
+      ) => {
+        try {
+          ms.setActionHandler(action, handler);
+        } catch {
+          // Action unsupported on this browser
+        }
+      };
+
+      const songControlsNow = () =>
+        !isPlayingRef.current && Boolean(getActiveSongMediaSnapshot());
+
+      const handlePrevTrack: MediaSessionActionHandler = () => {
+        if (songControlsNow()) {
+          const song = getActiveSongMediaSnapshot();
+          if (song) {
+            if (song.isPreview) musicEngine.seekPreview(0);
+            else musicEngine.previous();
+            return;
+          }
+        }
+        if (activeBookRef.current?.sourceType === 'audio') {
+          seekToSeconds(0);
+        } else if (chapterIndexRef.current > 0) {
+          selectChapter(chapterIndexRef.current - 1, isPlayingRef.current);
+        } else {
+          seekToSeconds(0);
+        }
+      };
+
+      const handleNextTrack: MediaSessionActionHandler = () => {
+        if (songControlsNow()) {
+          const song = getActiveSongMediaSnapshot();
+          if (song) {
+            if (song.isPreview) musicEngine.seekPreview(0);
+            else musicEngine.next();
+            return;
+          }
+        }
+        if (activeBookRef.current?.sourceType === 'tts') {
+          const nextCh = chapterIndexRef.current + 1;
+          if (nextCh < effectiveChaptersRef.current.length) {
+            selectChapter(nextCh, isPlayingRef.current);
+          }
+        } else {
+          skipBy(30);
+        }
+      };
+
+      if (mode === 'song') {
+        // Unregister 10s/15s seek handlers first so iOS/Android lock screens show
+        // real Previous Track and Next Track buttons for songs instead of skip-10.
+        setHandler('seekbackward', null);
+        setHandler('seekforward', null);
+        setHandler('previoustrack', handlePrevTrack);
+        setHandler('nexttrack', handleNextTrack);
+      } else {
+        setHandler('seekbackward', (details) => {
+          const offset = details.seekOffset ?? 15;
+          if (songControlsNow()) {
+            const song = getActiveSongMediaSnapshot();
+            if (song) {
+              const next = Math.max(0, song.currentTime - offset);
+              if (song.isPreview) musicEngine.seekPreview(next);
+              else musicEngine.seek(next);
+              return;
+            }
+          }
+          skipBy(-offset);
+        });
+        setHandler('seekforward', (details) => {
+          const offset = details.seekOffset ?? 15;
+          if (songControlsNow()) {
+            const song = getActiveSongMediaSnapshot();
+            if (song) {
+              const maxDur = song.duration > 0 ? song.duration : song.currentTime + offset;
+              const next = Math.min(maxDur, song.currentTime + offset);
+              if (song.isPreview) musicEngine.seekPreview(next);
+              else musicEngine.seek(next);
+              return;
+            }
+          }
+          skipBy(offset);
+        });
+        setHandler('previoustrack', handlePrevTrack);
+        setHandler('nexttrack', handleNextTrack);
+      }
+    },
+    [getActiveSongMediaSnapshot, seekToSeconds, selectChapter, skipBy]
+  );
+
   const reassertBookMediaSession = useCallback(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
@@ -1993,6 +2136,7 @@ export function useAudioEngine({
       const song = getActiveSongMediaSnapshot();
       if (song) {
         songOwnsMediaSessionRef.current = true;
+        syncMediaSessionActionHandlers('song');
         void ensureTrackCoverDataUrl(song.track.id);
         const { artwork, artKey } = buildSongLockScreenArtwork(song.track);
         const key = `song:${song.track.id}:${song.isPreview ? 'p' : 'f'}:${artKey}`;
@@ -2022,6 +2166,7 @@ export function useAudioEngine({
     }
 
     songOwnsMediaSessionRef.current = false;
+    syncMediaSessionActionHandlers('book');
 
     if (!book) {
       lastMediaSessionKeyRef.current = 'none';
@@ -2060,7 +2205,12 @@ export function useAudioEngine({
         chapterDurationRef.current
       );
     }
-  }, [getActiveSongMediaSnapshot, syncMediaSessionPosition, syncSongMediaSessionPosition]);
+  }, [
+    getActiveSongMediaSnapshot,
+    syncMediaSessionActionHandlers,
+    syncMediaSessionPosition,
+    syncSongMediaSessionPosition,
+  ]);
 
   // Keep Media Session metadata, playbackState, and lock-screen controls in sync
   useEffect(() => {
@@ -2235,33 +2385,6 @@ export function useAudioEngine({
       }
       pause();
     });
-    setHandler('seekbackward', (details) => {
-      const offset = details.seekOffset ?? 15;
-      if (songControlsNow()) {
-        const song = getActiveSongMediaSnapshot();
-        if (song) {
-          const next = Math.max(0, song.currentTime - offset);
-          if (song.isPreview) musicEngine.seekPreview(next);
-          else musicEngine.seek(next);
-          return;
-        }
-      }
-      skipBy(-offset);
-    });
-    setHandler('seekforward', (details) => {
-      const offset = details.seekOffset ?? 15;
-      if (songControlsNow()) {
-        const song = getActiveSongMediaSnapshot();
-        if (song) {
-          const maxDur = song.duration > 0 ? song.duration : song.currentTime + offset;
-          const next = Math.min(maxDur, song.currentTime + offset);
-          if (song.isPreview) musicEngine.seekPreview(next);
-          else musicEngine.seek(next);
-          return;
-        }
-      }
-      skipBy(offset);
-    });
     setHandler('seekto', (details) => {
       if (typeof details.seekTime !== 'number') return;
       if (songControlsNow()) {
@@ -2274,42 +2397,14 @@ export function useAudioEngine({
       }
       seekToSeconds(details.seekTime);
     });
-    setHandler('previoustrack', () => {
-      if (songControlsNow()) {
-        const song = getActiveSongMediaSnapshot();
-        if (song) {
-          if (song.isPreview) musicEngine.seekPreview(0);
-          else musicEngine.previous();
-          return;
-        }
-      }
-      if (activeBookRef.current?.sourceType === 'audio') {
-        seekToSeconds(0);
-      } else if (chapterIndexRef.current > 0) {
-        selectChapter(chapterIndexRef.current - 1, isPlayingRef.current);
-      } else {
-        seekToSeconds(0);
-      }
-    });
-    setHandler('nexttrack', () => {
-      if (songControlsNow()) {
-        const song = getActiveSongMediaSnapshot();
-        if (song && !song.isPreview) {
-          musicEngine.next();
-          return;
-        }
-      }
-      if (activeBookRef.current?.sourceType === 'tts') {
-        const nextCh = chapterIndexRef.current + 1;
-        if (nextCh < effectiveChaptersRef.current.length) {
-          selectChapter(nextCh, isPlayingRef.current);
-        }
-      } else {
-        skipBy(30);
-      }
-    });
+
+    lastMediaSessionActionModeRef.current = null;
+    syncMediaSessionActionHandlers(
+      !isPlayingRef.current && Boolean(getActiveSongMediaSnapshot()) ? 'song' : 'book'
+    );
 
     return () => {
+      lastMediaSessionActionModeRef.current = null;
       setHandler('play', null);
       setHandler('pause', null);
       setHandler('stop', null);
@@ -2319,7 +2414,13 @@ export function useAudioEngine({
       setHandler('previoustrack', null);
       setHandler('nexttrack', null);
     };
-  }, [getActiveSongMediaSnapshot, pause, play, seekToSeconds, selectChapter, skipBy]);
+  }, [
+    getActiveSongMediaSnapshot,
+    pause,
+    play,
+    seekToSeconds,
+    syncMediaSessionActionHandlers,
+  ]);
 
   const restartVoiceNow = useCallback(
     (overrides?: {

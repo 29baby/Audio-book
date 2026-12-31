@@ -1423,7 +1423,7 @@ function AuthenticatedFolio({
             onOpenBookmarks={() => setActiveView('bookmarks')}
             onOpenMusicPage={handleOpenMusicPage}
             onNotice={showToast}
-            roomMood={state.preferences.roomMood ?? 'normal'}
+            roomMood={state.preferences.theme === 'dark' ? 'storm' : 'normal'}
           />
         </div>
 
@@ -1574,8 +1574,6 @@ function AuthenticatedFolio({
             onApplySyncedPreferences={({ theme, voiceEngine }) =>
               handleUpdatePrefs({ theme, voiceEngine })
             }
-            roomMood={state.preferences.roomMood ?? 'normal'}
-            onChangeRoomMood={(roomMood) => handleUpdatePrefs({ roomMood })}
             onShowToast={showToast}
           />
         )}

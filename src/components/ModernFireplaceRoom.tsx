@@ -631,10 +631,10 @@ export function ModernFireplaceRoom({
     <section
       aria-label="Modern Fireplace Living Room"
       data-room-mood={roomMood}
-      className="relative mb-6 sm:mb-8 w-full overflow-hidden rounded-none border-b border-[#b8b1a3] bg-[#0d0d0d] dark:border-[#2c322e]"
+      className="relative mb-6 sm:mb-8 w-full overflow-hidden rounded-none border-b border-[#b8b1a3] bg-[#0d0d0d] dark:border-b-0 dark:bg-[#141715]"
     >
       {/* Keep strict 16:9 ratio matching IMG_6258_40a1f191.png (1344x756) so hearth & wall shelf align exactly across mobile and desktop widths */}
-      <div className="relative w-full aspect-[16/9] overflow-hidden bg-[#12100e]">
+      <div className="relative w-full aspect-[16/9] overflow-hidden bg-[#12100e] dark:bg-[#141715]">
         {/* Room photograph: follows Light/Dark mode in Default, or natural weather/sky lighting when a mood is active */}
         <img
           src="/assets/aistudio/IMG_6258_40a1f191.png"
@@ -1144,7 +1144,9 @@ export function ModernFireplaceRoom({
           {/* Light directional wall shadow: windows on the right cast a soft shadow down-left, plus faint perimeter wall-contact AO */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -inset-[2px] rounded-[4px] blur-[5px] sm:blur-[8px] transition-opacity duration-300 dark:opacity-90"
+            className={`pointer-events-none absolute -inset-[2px] rounded-[4px] blur-[5px] sm:blur-[8px] transition-opacity duration-300 ${
+              isNormalMood ? 'dark:opacity-90' : ''
+            }`}
             style={{
               transform: 'translate(-5px, 3px)',
               background:
@@ -1153,7 +1155,9 @@ export function ModernFireplaceRoom({
           />
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-[2px] transition-opacity duration-300 dark:opacity-95"
+            className={`pointer-events-none absolute inset-0 rounded-[2px] transition-opacity duration-300 ${
+              isNormalMood ? 'dark:opacity-95' : ''
+            }`}
             style={{
               boxShadow:
                 '-12px 7px 22px -2px rgba(42, 35, 27, 0.18), -6px 4px 10px -1px rgba(42, 35, 27, 0.14), 0 8px 16px -4px rgba(40, 33, 25, 0.12), 0 0 7px 1px rgba(48, 40, 31, 0.10)',
@@ -1459,7 +1463,9 @@ export function ModernFireplaceRoom({
           {hoveredBook && (
             <div
               role="tooltip"
-              className="pointer-events-none absolute top-full mt-1.5 sm:top-auto sm:-top-8 sm:mt-0 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-lg bg-[#14261c]/95 px-2.5 py-1 text-[10px] sm:text-[11px] font-semibold text-[#fcfbf8] shadow-md dark:bg-[#fcfbf8]/95 dark:text-[#141f19]"
+              className={`pointer-events-none absolute top-full mt-1.5 sm:top-auto sm:-top-8 sm:mt-0 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-lg bg-[#14261c]/95 px-2.5 py-1 text-[10px] sm:text-[11px] font-semibold text-[#fcfbf8] shadow-md ${
+                isNormalMood ? 'dark:bg-[#fcfbf8]/95 dark:text-[#141f19]' : ''
+              }`}
             >
               {hoveredBook.title}
               {hoveredBook.isPlaying
@@ -1599,6 +1605,16 @@ export function ModernFireplaceRoom({
             </>
           )}
         </div>
+
+        {/* Seamless dark-mode transition blending the bottom edge of the room into #141715 & the shelf below */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-[26] h-5 opacity-0 transition-opacity duration-300 dark:opacity-100"
+          style={{
+            background:
+              'linear-gradient(to bottom, rgba(20, 23, 21, 0) 0%, rgba(20, 23, 21, 0.72) 68%, #141715 100%)',
+          }}
+        />
       </div>
     </section>
   );
