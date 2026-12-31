@@ -2,8 +2,8 @@ import type { Chapter, SentenceSpan } from '../types/audiobook';
 
 /** Approximate speaking rate at 1.0x speed (words per minute) */
 export const BASE_WPM = 152;
-/** Maximum characters per individual Web Speech utterance so Chromium never freezes mid-sentence */
-const MAX_UTTERANCE_CHARS = 210;
+/** Maximum characters per individual neural TTS request (Edge TTS supports up to 1800) */
+const MAX_UTTERANCE_CHARS = 900;
 
 const CHAPTER_HEADING_RE =
   /^(?:chapter|part|book|section|act|prologue|epilogue)\s+(?:\d+|[ivxlcdm]+)\b.{0,80}$|^#{1,3}\s+.{1,90}$/i;
@@ -125,7 +125,8 @@ function splitOverlongChunk(sentence: string, maxLen = MAX_UTTERANCE_CHARS): str
 }
 
 const ABBREVIATION_END_RE =
-  /(?:Mr|Mrs|Ms|Mx|Dr|St|Jr|Sr|Prof|Gen|Col|Lt|Capt|Sgt|Rev|Hon|No|Vol|Ch|Fig|Eq|Sec|Dept|Ave|Blvd|Rd|vs|etc|e\.g|i\.e|p|pp|U\.S|U\.K|[A-Z])\.$/i;
+  /\b(?:Mr|Mrs|Ms|Mx|Dr|St|Jr|Sr|Prof|Gen|Col|Lt|Capt|Sgt|Rev|Hon|No|Vol|Ch|Fig|Eq|Sec|Dept|Ave|Blvd|Rd|vs|etc|e\.g|i\.e|pp|p|U\.S|U\.K)\.$/i;
+const INITIAL_END_RE = /(?:^|\s)[B-HJ-Z]\.$/;
 
 export function splitParagraphIntoSentences(paragraph: string): string[] {
   const cleaned = normalizeSpeechText(paragraph);
@@ -143,12 +144,19 @@ export function splitParagraphIntoSentences(paragraph: string): string[] {
       if (
         prev &&
         (ABBREVIATION_END_RE.test(prev) ||
+          INITIAL_END_RE.test(prev) ||
+          // Keep decimal numbers like "3.5" together
+          (/\d\.$/.test(prev) && /^\d/.test(chunk)) ||
           // Keep ellipses followed by lowercase continuation in the same sentence
           (/\.{3}["'”’]?$/.test(prev) && /^[a-z]/.test(chunk)) ||
           // Keep very short stray punctuation chunks merged with the sentence before them
           /^["'”’)\]]+$/.test(chunk))
       ) {
-        acc[acc.length - 1] = `${prev} ${chunk}`;
+        const isDecimal = /\d\.$/.test(prev) && /^\d/.test(chunk);
+        const isCompactAbbrev =
+          /(?:^|[\s.])(?:U|e|i|a|p)\.$/i.test(prev) && /^(?:S|K|g|e|m)\.?(?:\s|$)/i.test(chunk) &&
+          /\b(?:U\.S|U\.K|e\.g|i\.e)\b/i.test(`${prev}${chunk}`);
+        acc[acc.length - 1] = isDecimal || isCompactAbbrev ? `${prev}${chunk}` : `${prev} ${chunk}`;
       } else {
         acc.push(chunk);
       }

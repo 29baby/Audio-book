@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   BookOpen,
@@ -1149,28 +1149,29 @@ export function NowPlayingView({
                               span.index >= selectedRangeInfo.startIdx &&
                               span.index <= selectedRangeInfo.endIdx;
                             return (
-                              <span
-                                key={span.index}
-                                ref={isActive ? activeSentenceRef : undefined}
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => handleSentenceInteraction(span.index)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    handleSentenceInteraction(span.index);
-                                  }
-                                }}
-                                className={`mr-1 cursor-pointer rounded px-1 py-0.5 transition-colors ${
-                                  isInSelectedRange
-                                    ? 'bg-[#c9ded0] text-[#0d2015] ring-1 ring-[#1a3b2b]/35 dark:bg-[#2a4334] dark:text-[#f5f2eb] dark:ring-[#b8cfc0]/30'
-                                    : isActive
-                                    ? 'bg-[#dde8e0] text-[#112318] dark:bg-[#24342a] dark:text-[#f0ede6]'
-                                    : 'hover:bg-[#ebe6dc] dark:hover:bg-[#232825]'
-                                }`}
-                              >
-                                {span.text}
-                              </span>
+                              <Fragment key={span.index}>
+                                <span
+                                  ref={isActive ? activeSentenceRef : undefined}
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => handleSentenceInteraction(span.index)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      handleSentenceInteraction(span.index);
+                                    }
+                                  }}
+                                  className={`cursor-pointer rounded px-0.5 py-0.5 box-decoration-clone transition-colors ${
+                                    isInSelectedRange
+                                      ? 'bg-[#c9ded0] text-[#0d2015] ring-1 ring-[#1a3b2b]/35 dark:bg-[#2a4334] dark:text-[#f5f2eb] dark:ring-[#b8cfc0]/30'
+                                      : isActive
+                                      ? 'bg-[#dde8e0] text-[#112318] dark:bg-[#24342a] dark:text-[#f0ede6]'
+                                      : 'hover:bg-[#ebe6dc] dark:hover:bg-[#232825]'
+                                  }`}
+                                >
+                                  {span.text}
+                                </span>{' '}
+                              </Fragment>
                             );
                           })}
                         </p>
