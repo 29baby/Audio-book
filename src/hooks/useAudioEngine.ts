@@ -479,7 +479,11 @@ export function useAudioEngine({
           el.muted = false;
         }
         const ctx = bookAudioCtxRef.current;
-        if (ctx) {
+        if (ctx && ctx.state === 'closed') {
+          bookAudioCtxRef.current = null;
+          bookGainNodeRef.current = null;
+          bookRoutedElRef.current = null;
+        } else if (ctx) {
           if (ctx.state !== 'running' && isPlayingRef.current) {
             void ctx.resume().catch(() => {});
           }
@@ -575,8 +579,8 @@ export function useAudioEngine({
     el.setAttribute('webkit-playsinline', 'true');
   }, []);
 
-  // Must be invoked synchronously inside click/tap handlers before async React/IndexedDB hops
-  const unlockAudioElement = useCallback(() => {
+  // Must be invoked synchronously inside click/tap/lock-screen handlers before async React/IndexedDB/TTS hops
+  const unlockAudioElement = useCallback((keepLiveAcrossAsync = false) => {
     const el = audioRef.current;
     if (!el) return;
     ensureNativeAudioReady();
@@ -586,7 +590,7 @@ export function useAudioEngine({
     }
     if (
       (el.currentSrc && el.currentSrc !== SILENT_WAV_DATA_URI && !el.error && el.readyState >= 1) ||
-      (el.src && el.src.startsWith('blob:'))
+      (el.src && el.src.startsWith('blob:') && !el.error && el.readyState >= 1)
     ) {
       isPrimingAudioRef.current = false;
       return;
@@ -598,7 +602,12 @@ export function useAudioEngine({
       const p = el.play();
       if (p && typeof p.then === 'function') {
         p.then(() => {
-          if (isPrimingAudioRef.current && audioRef.current === el && el.src === SILENT_WAV_DATA_URI) {
+          if (
+            !keepLiveAcrossAsync &&
+            isPrimingAudioRef.current &&
+            audioRef.current === el &&
+            el.src === SILENT_WAV_DATA_URI
+          ) {
             markProgrammaticAudioChange(150);
             try {
               el.pause();
@@ -949,8 +958,11 @@ export function useAudioEngine({
             setIsBuffering(false);
             setSpeechNotice('Voice audio took too long to start. Tap Play to try again.');
             stopAll();
-          }, 7000);
+          }, 12000);
 
+          if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
+            void bookAudioCtxRef.current.resume().catch(() => {});
+          }
           await el.play();
           if (ttsStallTimerRef.current !== null) {
             window.clearTimeout(ttsStallTimerRef.current);
@@ -1333,13 +1345,19 @@ export function useAudioEngine({
         !objectUrlRef.current ||
         el.src === SILENT_WAV_DATA_URI ||
         Boolean(el.error) ||
+        el.readyState === 0 ||
+        (!el.getAttribute('src') && !el.currentSrc) ||
         el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE;
 
       if (!needsRehydrate && el) {
         isPrimingAudioRef.current = false;
         pendingSeekMuteRef.current = false;
         applyBookVolume(el, audioVolumeRef.current, true);
-        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
+        if (bookAudioCtxRef.current && bookAudioCtxRef.current.state === 'closed') {
+          bookAudioCtxRef.current = null;
+          bookGainNodeRef.current = null;
+          bookRoutedElRef.current = null;
+        } else if (bookAudioCtxRef.current && bookAudioCtxRef.current.state !== 'running') {
           void bookAudioCtxRef.current.resume().catch(() => {});
         }
         try {
@@ -1350,6 +1368,7 @@ export function useAudioEngine({
           if (err instanceof DOMException && err.name === 'NotAllowedError') {
             setIsPlaying(false);
             isPlayingRef.current = false;
+            musicEngine.setBookPlaying(false);
             releaseWakeLock();
             setAudioError('Playback was blocked. Click Play again to start audio.');
             return;
@@ -1392,9 +1411,9 @@ export function useAudioEngine({
       }
 
       pendingPlayAudioRef.current = book.id;
-      unlockAudioElement();
+      unlockAudioElement(true);
     } else {
-      unlockAudioElement();
+      unlockAudioElement(true);
       const chaptersInMemory = !bookHasMissingParagraphs(book);
       const hasHydratedForBook =
         hydratedStateRef.current?.bookId === book.id &&

@@ -1,6 +1,7 @@
 import { HITS_SONGS_DATA } from './hitsSongs.ts';
 import { POPULAR_SONGS_DATA } from './popularSongs.ts';
 import { TRENDING_SONGS_DATA } from './trendingSongs.ts';
+import { CATALOG_ARTWORK_BY_ID } from './catalogArtwork.ts';
 
 export type MusicGenre =
   | "Hits"
@@ -48,7 +49,7 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
 type RawMusicTrack = Omit<MusicTrack, 'streamUrl'> & { streamUrl?: string };
 
 const RAW_MUSIC_CATALOG: RawMusicTrack[] = [
-  // --- Hits (100) ---
+  // --- Hits (241) ---
   ...HITS_SONGS_DATA.map((t) => ({
     id: t.id,
     title: t.title,
@@ -749,7 +750,12 @@ export const MUSIC_CATALOG: MusicTrack[] = RAW_MUSIC_CATALOG.map((track) => {
   const resolvedUrl = direct && /^https?:\/\//i.test(direct)
     ? direct
     : track.streamUrl ?? '';
-  return { ...track, streamUrl: resolvedUrl };
+  const artworkUrl = track.artworkUrl ?? CATALOG_ARTWORK_BY_ID[track.id];
+  return {
+    ...track,
+    streamUrl: resolvedUrl,
+    ...(artworkUrl ? { artworkUrl } : {}),
+  };
 });
 
 /**
@@ -766,7 +772,7 @@ export function resolveDirectMusicStreamUrl(
 }
 
 export const MUSIC_ARTWORK_URLS: Record<string, string> = Object.fromEntries(
-  [...HITS_SONGS_DATA, ...POPULAR_SONGS_DATA, ...TRENDING_SONGS_DATA]
+  MUSIC_CATALOG
     .filter((t) => Boolean(t.artworkUrl))
     .map((t) => [t.id, t.artworkUrl as string])
 );

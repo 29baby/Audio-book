@@ -3,8 +3,10 @@ import { MUSIC_ARTWORK_URLS, MUSIC_CATALOG } from '../data/musicCatalog';
 const DB_NAME = 'folio-music-covers-db';
 const DB_VERSION = 1;
 const STORE_NAME = 'covers';
-const MISS_STORAGE_KEY = 'folio.music.coverMisses.v1';
-const MISS_TTL_MS = 12 * 60 * 60 * 1000;
+const MISS_STORAGE_KEY = 'folio.music.coverMisses.v2';
+const MISS_TTL_MS = 30 * 60 * 1000;
+const ITUNES_MAX_CONCURRENT = 3;
+const ITUNES_MIN_SPACING_MS = 80;
 
 interface StoredCoverRecord {
   trackId: string;
@@ -251,15 +253,86 @@ export async function hydrateTrackCoversFromIdb(): Promise<void> {
   return idbHydratePromise;
 }
 
+const itunesQueue: Array<() => void> = [];
+let itunesActive = 0;
+let lastItunesStart = 0;
+const remoteCoverUrlByQuery = new Map<string, string>();
+
+function scheduleItunesTask<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      const now = Date.now();
+      const waitMs = Math.max(0, ITUNES_MIN_SPACING_MS - (now - lastItunesStart));
+      itunesActive += 1;
+      window.setTimeout(() => {
+        lastItunesStart = Date.now();
+        fn()
+          .then(resolve, reject)
+          .finally(() => {
+            itunesActive -= 1;
+            const next = itunesQueue.shift();
+            if (next) next();
+          });
+      }, waitMs);
+    };
+
+    if (itunesActive < ITUNES_MAX_CONCURRENT) {
+      run();
+    } else {
+      itunesQueue.push(run);
+    }
+  });
+}
+
+async function queryItunesCover(
+  term: string
+): Promise<{ url: string | null; transientError: boolean }> {
+  const cleaned = term.trim();
+  if (!cleaned) return { url: null, transientError: false };
+  const cacheKey = cleaned.toLowerCase();
+  const cached = remoteCoverUrlByQuery.get(cacheKey);
+  if (cached) return { url: cached, transientError: false };
+
+  return scheduleItunesTask(async () => {
+    try {
+      const resp = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(cleaned)}&media=music&entity=song&limit=3`
+      );
+      if (!resp.ok) {
+        return { url: null, transientError: resp.status === 429 || resp.status >= 500 };
+      }
+      const data = (await resp.json()) as {
+        results?: Array<{ artworkUrl100?: string }>;
+      };
+      const art = data.results?.find(
+        (r) => typeof r.artworkUrl100 === 'string' && r.artworkUrl100.startsWith('https://')
+      )?.artworkUrl100;
+      if (art) {
+        const hiRes = art.replace(/100x100bb/i, '600x600bb');
+        remoteCoverUrlByQuery.set(cacheKey, hiRes);
+        return { url: hiRes, transientError: false };
+      }
+      return { url: null, transientError: false };
+    } catch {
+      return { url: null, transientError: true };
+    }
+  });
+}
+
+function getBundledArtworkUrl(trackId: string | undefined | null): string | null {
+  if (!trackId) return null;
+  const direct = MUSIC_ARTWORK_URLS[trackId];
+  if (direct && direct.startsWith('https://')) {
+    return direct;
+  }
+  return null;
+}
+
 export function getCachedTrackCoverUrl(trackId: string | undefined | null): string | null {
   if (!trackId) return null;
   const mem = objectUrlByTrackId.get(trackId);
   if (mem) return mem;
-  const direct = MUSIC_ARTWORK_URLS[trackId];
-  if (direct && direct.startsWith('https://img.youtube.com/')) {
-    return direct;
-  }
-  return null;
+  return getBundledArtworkUrl(trackId);
 }
 
 export function getCachedTrackCoverDataUrl(trackId: string | undefined | null): string | null {
@@ -274,7 +347,7 @@ export async function ensureTrackCoverDataUrl(
   const existing = dataUrlByTrackId.get(trackId);
   if (existing) return existing;
 
-  const direct = MUSIC_ARTWORK_URLS[trackId];
+  const direct = getBundledArtworkUrl(trackId);
   if (direct && direct.startsWith('https://img.youtube.com/')) {
     return null;
   }
@@ -311,10 +384,10 @@ export async function ensureTrackCover(
   if (!trackId) return null;
 
   const mem = objectUrlByTrackId.get(trackId);
-  if (mem) return mem;
+  if (mem && !options?.forceNetwork) return mem;
 
-  const direct = MUSIC_ARTWORK_URLS[trackId];
-  if (direct && direct.startsWith('https://img.youtube.com/')) {
+  const direct = getBundledArtworkUrl(trackId);
+  if (direct && (direct.startsWith('https://img.youtube.com/') || !options?.forceNetwork)) {
     return direct;
   }
 
@@ -339,63 +412,69 @@ export async function ensureTrackCover(
         return null;
       }
 
-      // 3. Look up directly client-side (bundled artwork URL first, then CORS-enabled iTunes Search API)
-      let remoteCoverUrl: string | null = MUSIC_ARTWORK_URLS[trackId] ?? null;
+      // 3. Look up directly client-side (bundled artwork URL first, then throttled iTunes Search API)
+      let remoteCoverUrl: string | null = direct;
+      let sawTransientError = false;
       if (!remoteCoverUrl) {
         const track = MUSIC_CATALOG.find((t) => t.id === trackId);
         if (track) {
-          const cleanTitle = track.title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
-          const query = encodeURIComponent(`${track.artist} ${cleanTitle}`.trim());
-          try {
-            const itunesResp = await fetch(
-              `https://itunes.apple.com/search?term=${query}&media=music&entity=song&limit=1`
-            );
-            if (itunesResp.ok) {
-              const data = (await itunesResp.json()) as {
-                results?: Array<{ artworkUrl100?: string }>;
-              };
-              const art = data.results?.[0]?.artworkUrl100;
-              if (typeof art === 'string' && art.startsWith('https://')) {
-                remoteCoverUrl = art.replace(/100x100bb/i, '600x600bb');
+          const cleanTitle = track.title
+            .replace(/\(.*?\)|\[.*?\]/g, '')
+            .replace(/\b(?:feat\.?|ft\.?|live|remix|version|audio|hd)\b.*/i, '')
+            .replace(/[-–—/]+/g, ' ')
+            .trim();
+          const primaryArtist = track.artist
+            .split(/\s+(?:&|x|\+)\s+/i)[0]
+            .replace(/\(.*?\)/g, '')
+            .trim();
+
+          const primaryLookup = await queryItunesCover(`${primaryArtist} ${cleanTitle}`);
+          if (primaryLookup.url) {
+            remoteCoverUrl = primaryLookup.url;
+          } else {
+            sawTransientError = primaryLookup.transientError;
+            if (!sawTransientError && primaryArtist) {
+              const artistLookup = await queryItunesCover(primaryArtist);
+              if (artistLookup.url) {
+                remoteCoverUrl = artistLookup.url;
+              } else {
+                sawTransientError = artistLookup.transientError;
               }
             }
-          } catch {
-            // Fall through cleanly
           }
         }
       }
 
       if (!remoteCoverUrl) {
-        markMissing(trackId);
+        if (!sawTransientError) {
+          markMissing(trackId);
+        }
         return null;
       }
 
+      // 4. Cache the image blob into IndexedDB for offline playback; fall back to direct HTTPS URL if blocked/unavailable
       try {
         const resp = await fetch(remoteCoverUrl);
-        if (!resp.ok) {
-          markMissing(trackId);
-          return null;
+        if (resp.ok) {
+          const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+          if (contentType.startsWith('image/')) {
+            const blob = await resp.blob();
+            if (blob.size >= 1500) {
+              await writeCoverBlobToIdb(trackId, blob);
+              const url = registerObjectUrl(trackId, blob);
+              emit();
+              return url;
+            }
+          }
         }
-        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-        if (!contentType.startsWith('image/')) {
-          markMissing(trackId);
-          return null;
-        }
-        const blob = await resp.blob();
-        if (blob.size < 1500) {
-          markMissing(trackId);
-          return null;
-        }
-        await writeCoverBlobToIdb(trackId, blob);
-        const url = registerObjectUrl(trackId, blob);
-        emit();
-        return url;
       } catch {
-        // Fallback to direct HTTPS image URL if CORS fetch is blocked
-        objectUrlByTrackId.set(trackId, remoteCoverUrl);
-        emit();
-        return remoteCoverUrl;
+        // Fall through to direct HTTPS URL
       }
+
+      objectUrlByTrackId.set(trackId, remoteCoverUrl);
+      clearMissing(trackId);
+      emit();
+      return remoteCoverUrl;
     } catch {
       return null;
     } finally {
