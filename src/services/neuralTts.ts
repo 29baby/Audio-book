@@ -5,19 +5,25 @@ export interface NeuralSpeechParams {
   pitch?: number;
 }
 
-const MAX_BLOB_CACHE_ENTRIES = 48;
+const MAX_BLOB_CACHE_ENTRIES = 64;
 const REQUEST_TIMEOUT_MS = 12_000;
-const RMS_WINDOW_MS = 5;
-const SILENCE_RMS_THRESHOLD = 0.014; // ~ -37 dBFS: ignores MP3 tail hiss while keeping soft consonants
-const LEAD_IN_MS = 10;
-const LEAD_OUT_MS = 20;
-const MAX_INTERNAL_SILENCE_MS = 150;
-const TARGET_INTERNAL_SILENCE_MS = 90;
-const MIN_TRIM_SAVED_MS = 25;
-const MIN_REMAINING_MS = 100;
-const TAIL_FADE_MS = 5;
+const RMS_WINDOW_MS = 4;
+const SILENCE_RMS_THRESHOLD = 0.019; // ~ -34 dBFS: trims Edge TTS end fade-out tails while keeping soft consonants
+const LEAD_IN_MS = 4;
+const LEAD_OUT_MS = 6;
+const MAX_INTERNAL_SILENCE_MS = 100;
+const TARGET_INTERNAL_SILENCE_MS = 45;
+const MIN_TRIM_SAVED_MS = 10;
+const MIN_REMAINING_MS = 80;
+const TAIL_FADE_MS = 4;
+
+interface CachedPcmEntry {
+  samples: Float32Array;
+  sampleRate: number;
+}
 
 const blobCache = new Map<string, Blob>();
+const pcmCache = new Map<string, CachedPcmEntry>();
 const inFlightRequests = new Map<string, Promise<Blob>>();
 
 type OfflineAudioCtor = new (
@@ -227,16 +233,20 @@ function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Ar
   return out;
 }
 
-async function trimSpeechSilence(rawBlob: Blob): Promise<Blob> {
+async function trimSpeechSilence(
+  rawBlob: Blob
+): Promise<{ blob: Blob; pcm: CachedPcmEntry | null }> {
   try {
     const arrayBuffer = await rawBlob.arrayBuffer();
-    if (arrayBuffer.byteLength < 128) return rawBlob;
+    if (arrayBuffer.byteLength < 128) return { blob: rawBlob, pcm: null };
     const decoded = await decodeAudioBufferSafe(arrayBuffer);
-    if (!decoded || decoded.length < 100 || decoded.sampleRate <= 0) return rawBlob;
+    if (!decoded || decoded.length < 100 || decoded.sampleRate <= 0) {
+      return { blob: rawBlob, pcm: null };
+    }
 
     let mono: Float32Array;
     if (decoded.numberOfChannels === 1) {
-      mono = decoded.getChannelData(0);
+      mono = new Float32Array(decoded.getChannelData(0));
     } else {
       mono = new Float32Array(decoded.length);
       for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
@@ -252,10 +262,18 @@ async function trimSpeechSilence(rawBlob: Blob): Promise<Blob> {
     }
 
     const compacted = compactSpeechSamples(mono, decoded.sampleRate);
-    if (!compacted) return rawBlob;
-    return encodeMonoWav16(compacted, decoded.sampleRate);
+    if (!compacted) {
+      return {
+        blob: rawBlob,
+        pcm: { samples: mono, sampleRate: decoded.sampleRate },
+      };
+    }
+    return {
+      blob: encodeMonoWav16(compacted, decoded.sampleRate),
+      pcm: { samples: compacted, sampleRate: decoded.sampleRate },
+    };
   } catch {
-    return rawBlob;
+    return { blob: rawBlob, pcm: null };
   }
 }
 
@@ -281,18 +299,135 @@ export function getCachedNeuralSpeechBlob(params: NeuralSpeechParams): Blob | nu
   if (!cached) return null;
   blobCache.delete(normalized.cacheKey);
   blobCache.set(normalized.cacheKey, cached);
+  const pcm = pcmCache.get(normalized.cacheKey);
+  if (pcm) {
+    pcmCache.delete(normalized.cacheKey);
+    pcmCache.set(normalized.cacheKey, pcm);
+  }
   return cached;
 }
 
-function storeBlobCache(key: string, blob: Blob): void {
+export function getCachedNeuralSpeechPcm(params: NeuralSpeechParams): CachedPcmEntry | null {
+  const normalized = normalizeSpeechParams(params);
+  if (!normalized.text) return null;
+  const cached = pcmCache.get(normalized.cacheKey);
+  if (!cached) return null;
+  pcmCache.delete(normalized.cacheKey);
+  pcmCache.set(normalized.cacheKey, cached);
+  return cached;
+}
+
+export interface StitchSegmentInput {
+  samples: Float32Array;
+  sampleRate: number;
+  gapAfterMs: number;
+}
+
+export interface StitchedSpeechResult {
+  blob: Blob;
+  segments: Array<{ startSec: number; endSec: number }>;
+  totalDurationSec: number;
+}
+
+export function stitchNeuralSpeechSegments(
+  inputs: StitchSegmentInput[]
+): StitchedSpeechResult | null {
+  if (inputs.length === 0) return null;
+  const sampleRate = inputs[0].sampleRate;
+  if (sampleRate <= 0) return null;
+
+  let totalFrames = 0;
+  const segments: Array<{ startSec: number; endSec: number }> = [];
+  const gapFramesList: number[] = [];
+
+  for (let i = 0; i < inputs.length; i++) {
+    const item = inputs[i];
+    if (item.sampleRate !== sampleRate || item.samples.length === 0) return null;
+    const startSec = totalFrames / sampleRate;
+    totalFrames += item.samples.length;
+    const endSec = totalFrames / sampleRate;
+    segments.push({ startSec, endSec });
+
+    const gapFrames =
+      i < inputs.length - 1
+        ? Math.max(0, Math.round((Math.max(0, item.gapAfterMs) / 1000) * sampleRate))
+        : 0;
+    gapFramesList.push(gapFrames);
+    totalFrames += gapFrames;
+  }
+
+  if (totalFrames <= 0) return null;
+
+  const dataLength = totalFrames * 2;
+  const buffer = new ArrayBuffer(44 + dataLength);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataLength, true);
+
+  const edgeFadeSamples = Math.min(96, Math.round((TAIL_FADE_MS / 1000) * sampleRate));
+  let byteOffset = 44;
+
+  for (let i = 0; i < inputs.length; i++) {
+    const samples = inputs[i].samples;
+    const len = samples.length;
+    const fadeLen = Math.min(edgeFadeSamples, Math.floor(len / 4));
+    for (let j = 0; j < len; j++) {
+      let s = samples[j];
+      if (fadeLen > 0) {
+        if (j < fadeLen) s *= j / fadeLen;
+        else if (len - 1 - j < fadeLen) s *= (len - 1 - j) / fadeLen;
+      }
+      if (s > 1) s = 1;
+      else if (s < -1) s = -1;
+      view.setInt16(byteOffset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      byteOffset += 2;
+    }
+    const gapFrames = gapFramesList[i];
+    if (gapFrames > 0) {
+      // ArrayBuffer is zero-initialized, so advancing byteOffset leaves clean digital silence
+      byteOffset += gapFrames * 2;
+    }
+  }
+
+  return {
+    blob: new Blob([buffer], { type: 'audio/wav' }),
+    segments,
+    totalDurationSec: totalFrames / sampleRate,
+  };
+}
+
+function storeBlobCache(key: string, blob: Blob, pcm: CachedPcmEntry | null): void {
   if (blobCache.has(key)) {
     blobCache.delete(key);
   }
   blobCache.set(key, blob);
+  if (pcm) {
+    if (pcmCache.has(key)) pcmCache.delete(key);
+    pcmCache.set(key, pcm);
+  }
   while (blobCache.size > MAX_BLOB_CACHE_ENTRIES) {
     const oldest = blobCache.keys().next().value;
     if (oldest === undefined) break;
     blobCache.delete(oldest);
+    pcmCache.delete(oldest);
   }
 }
 
@@ -389,8 +524,8 @@ async function requestNeuralSpeechBlob(
     }
 
     // Trim hidden Edge TTS leading/trailing silence so sentences flow straight through
-    const blob = await trimSpeechSilence(rawBlob);
-    storeBlobCache(params.cacheKey, blob);
+    const { blob, pcm } = await trimSpeechSilence(rawBlob);
+    storeBlobCache(params.cacheKey, blob, pcm);
     return blob;
   })().finally(() => {
     if (typeof window !== 'undefined') window.clearTimeout(timeoutId);

@@ -16,6 +16,7 @@ import {
   getCachedTrackCoverUrl,
   subscribeTrackCovers,
 } from '../services/musicCoverStore';
+import { MUSIC_CATALOG, type MusicTrack } from '../data/musicCatalog';
 import type { Audiobook, BookProgress, RoomMood } from '../types/audiobook';
 import {
   buildCoverCssBackground,
@@ -98,6 +99,245 @@ const ROOM_VINYL_FILTER_BY_MOOD: Record<Exclude<RoomMood, 'normal'>, string> = {
 const ROOM_SHELF_FILTER_BY_MOOD: Record<Exclude<RoomMood, 'normal'>, string> = {
   storm: 'brightness(0.52) contrast(1.12) saturate(0.72)',
 };
+
+const ROOM_FRAMES_FILTER_BY_MOOD: Record<Exclude<RoomMood, 'normal'>, string> = {
+  storm: 'brightness(0.56) contrast(1.13) saturate(0.76)',
+};
+
+interface WallFrameSpec {
+  trackId: string;
+  title: string;
+  artist: string;
+  fallbackArt: string;
+  fallbackGradient: string;
+}
+
+const FIREPLACE_WALL_FRAME_SPECS: WallFrameSpec[] = [
+  {
+    trackId: 'hit-ia-tyler-the-creator-i-think',
+    title: 'I THINK',
+    artist: 'Tyler, The Creator',
+    fallbackArt:
+      'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/0c/06/05/0c060581-6242-6a2a-a677-20170f2cf8da/886447710180.jpg/600x600bb.jpg',
+    fallbackGradient: 'linear-gradient(135deg, #f3a6b8 0%, #c85c77 100%)',
+  },
+  {
+    trackId: 'hit-ia-james-blake-lil-yachty-run-away-from-the-rabbit',
+    title: 'Run Away From The Rabbit',
+    artist: 'James Blake & Lil Yachty',
+    fallbackArt:
+      'https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/69/22/f9/6922f922-c3cd-9e7f-e924-05930c9789a1/24UMGIM50479.rgb.jpg/600x600bb.jpg',
+    fallbackGradient: 'linear-gradient(135deg, #27323f 0%, #0f1419 100%)',
+  },
+  {
+    trackId: 'hit-ia-drake-shabang',
+    title: 'Shabang',
+    artist: 'Drake',
+    fallbackArt:
+      'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/7f/39/61/7f396123-be56-bc11-eaab-976441808e58/26UMGIM63622.rgb.jpg/600x600bb.jpg',
+    fallbackGradient: 'linear-gradient(135deg, #433a35 0%, #1c1816 100%)',
+  },
+  {
+    trackId: 'trd-13',
+    title: 'Nikes',
+    artist: 'Frank Ocean',
+    fallbackArt:
+      'https://cdn-images.dzcdn.net/images/cover/f798a866107715dd6dc1049e498ce21f/500x500-000000-80-0-0.jpg',
+    fallbackGradient: 'linear-gradient(135deg, #d7dbd7 0%, #4b5d4e 100%)',
+  },
+];
+
+const SIDE_WALL_FRAME_SPECS: WallFrameSpec[] = [
+  {
+    trackId: 'hit-ia-earl-sweatshirt-chum',
+    title: 'Chum',
+    artist: 'Earl Sweatshirt',
+    fallbackArt:
+      'https://cdn-images.dzcdn.net/images/cover/cdb4b70aedc8e36df31a54127f5b528d/500x500-000000-80-0-0.jpg',
+    fallbackGradient: 'linear-gradient(135deg, #2d2d2d 0%, #101010 100%)',
+  },
+  {
+    trackId: 'alt-freddie-gibbs-something-to-rap-about-feat-tyler-th',
+    title: 'Something to Rap About',
+    artist: 'Freddie Gibbs',
+    fallbackArt:
+      'https://cdn-images.dzcdn.net/images/cover/7d0ded017a9ef5ee44b30367c2dbe486/500x500-000000-80-0-0.jpg',
+    fallbackGradient: 'linear-gradient(135deg, #dfd7c7 0%, #241f1c 100%)',
+  },
+  {
+    trackId: 'pop-tyler-the-creator-glitter',
+    title: 'Glitter',
+    artist: 'Tyler, The Creator',
+    fallbackArt:
+      'https://cdn-images.dzcdn.net/images/cover/a7a16b8f63b1ec0e9fbd327619966737/500x500-000000-80-0-0.jpg',
+    fallbackGradient: 'linear-gradient(135deg, #f19a38 0%, #7d4714 100%)',
+  },
+];
+
+function WallArtFrame({
+  spec,
+  track,
+  cachedUrl,
+  isPlayingThis,
+  isBottomRow,
+  isNormalMood,
+  activeMood,
+  shadowVariant = 'back-wall',
+  onActivate,
+}: {
+  spec: WallFrameSpec;
+  track?: MusicTrack;
+  cachedUrl: string | null;
+  isPlayingThis: boolean;
+  isBottomRow: boolean;
+  isNormalMood: boolean;
+  activeMood: Exclude<RoomMood, 'normal'> | null;
+  shadowVariant?: 'back-wall' | 'side-wall';
+  onActivate: () => void;
+}) {
+  const directRemote = track?.artworkUrl || spec.fallbackArt;
+  const preferredSrc = cachedUrl || directRemote;
+  const [stage, setStage] = useState<'primary' | 'proxy' | 'fallback'>('primary');
+  const isSideWall = shadowVariant === 'side-wall';
+
+  useEffect(() => {
+    setStage('primary');
+  }, [preferredSrc]);
+
+  const imgSrc =
+    stage === 'primary'
+      ? preferredSrc
+      : stage === 'proxy' && /^https?:\/\//i.test(directRemote)
+      ? buildCoverProxyUrl(directRemote)
+      : '';
+
+  return (
+    <div className="relative aspect-square w-full">
+      {/* Soft diffuse directional wall shadow matching the right-side window light */}
+      <div
+        aria-hidden="true"
+        className={`${
+          isSideWall ? 'folio-side-frame-wall-shadow' : 'folio-frame-wall-shadow'
+        } pointer-events-none absolute -inset-[3%] rounded-[2px] blur-[4px] sm:blur-[7px] transition-[background] duration-300`}
+        style={{
+          transform: isSideWall ? 'translate(4px, 3.5px)' : 'translate(-5px, 3.5px)',
+        }}
+      />
+
+      {/* Tighter perimeter contact ambient occlusion & depth shadow cast onto the plaster wall */}
+      <div
+        aria-hidden="true"
+        className={`${
+          isSideWall ? 'folio-side-frame-wall-ao' : 'folio-frame-wall-ao'
+        } pointer-events-none absolute inset-0 rounded-[1px] transition-shadow duration-300`}
+      />
+
+      <button
+        type="button"
+        onClick={onActivate}
+        title={`${spec.title} — ${spec.artist}`}
+        aria-label={`${isPlayingThis ? 'Pause' : 'Play'} ${spec.title} by ${spec.artist}`}
+        aria-pressed={isPlayingThis}
+        className={`group/frame relative block h-full w-full overflow-hidden rounded-[1px] cursor-pointer transition-[transform,filter,box-shadow] duration-300 hover:scale-[1.035] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a3b2b]/80 ${
+          isSideWall ? 'pointer-events-auto border-r-[2.5px] border-r-[#090807]' : ''
+        } ${
+          isNormalMood ? 'dark:brightness-[0.38] dark:contrast-[1.16] dark:saturate-[0.84]' : ''
+        }`}
+        style={{
+          padding: '6.2%',
+          background:
+            'linear-gradient(228deg, #1b1815 0%, #0e0c0b 52%, #070606 100%)',
+          boxShadow: isPlayingThis
+            ? 'inset -1px 1px 0 rgba(255, 240, 216, 0.16), inset 1px -1px 0 rgba(0, 0, 0, 0.9), 0 0 0 1.5px rgba(255, 168, 76, 0.55)'
+            : 'inset -1px 1px 0 rgba(255, 242, 224, 0.10), inset 1px -1px 0 rgba(0, 0, 0, 0.92), 0 0 0 0.5px rgba(0, 0, 0, 0.72)',
+          filter: activeMood ? ROOM_FRAMES_FILTER_BY_MOOD[activeMood] : undefined,
+        }}
+      >
+        {/* Sculpted mitered dark-wood moulding bevel & subtle timber sheen */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'conic-gradient(from 45deg, rgba(255, 246, 234, 0.08) 0deg, rgba(255, 246, 234, 0.05) 90deg, rgba(0, 0, 0, 0.36) 90deg, rgba(0, 0, 0, 0.48) 180deg, rgba(0, 0, 0, 0.54) 270deg, rgba(255, 246, 234, 0.04) 270deg, rgba(255, 246, 234, 0.08) 360deg)',
+          }}
+        />
+
+        {/* Stepped inner dark rabbet & chamfered charcoal lip (zero white mat!) */}
+        <div
+          className="relative h-full w-full overflow-hidden"
+          style={{
+            padding: '2.4%',
+            background: 'linear-gradient(225deg, #171412 0%, #090807 100%)',
+            boxShadow:
+              'inset -1px 1px 1.5px rgba(0, 0, 0, 0.85), inset 1px -1px 1px rgba(255, 242, 222, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.85)',
+          }}
+        >
+          {/* Full-bleed album artwork recessed inside the dark frame */}
+          <div
+            className="relative h-full w-full overflow-hidden"
+            style={{
+              background: spec.fallbackGradient,
+            }}
+          >
+            {imgSrc && (
+              <img
+                src={imgSrc}
+                alt={`${spec.title} cover art`}
+                referrerPolicy="no-referrer"
+                draggable={false}
+                onError={() => {
+                  if (stage === 'primary' && /^https?:\/\//i.test(directRemote)) {
+                    setStage('proxy');
+                  } else {
+                    setStage('fallback');
+                  }
+                }}
+                className="h-full w-full object-cover object-center select-none pointer-events-none"
+              />
+            )}
+
+            {/* Subtle glass daylight glint across the recessed cover */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(224deg, rgba(255, 252, 245, 0.14) 0%, rgba(255, 252, 245, 0.03) 32%, transparent 54%)',
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Warm hearth firelight grazing the lower frame edge in evening/storm mode */}
+        {isBottomRow && (activeMood === 'storm' || isNormalMood) && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 mix-blend-screen transition-opacity duration-300 ${
+              activeMood === 'storm' ? 'opacity-100' : 'opacity-0 dark:opacity-100'
+            }`}
+            style={{
+              background:
+                'linear-gradient(0deg, rgba(255, 134, 42, 0.16) 0%, transparent 38%)',
+            }}
+          />
+        )}
+
+        {/* Synchronized storm lightning bounce on dark frame & glass */}
+        {activeMood === 'storm' && (
+          <div
+            aria-hidden="true"
+            className="room-anim-lightning-bounce pointer-events-none absolute inset-0 mix-blend-screen"
+            style={{
+              background:
+                'linear-gradient(240deg, rgba(230, 244, 255, 0.36) 0%, rgba(164, 204, 248, 0.12) 36%, transparent 68%)',
+            }}
+          />
+        )}
+      </button>
+    </div>
+  );
+}
 
 function WindowPaneAtmosphere({
   mood,
@@ -453,7 +693,23 @@ export function ModernFireplaceRoom({
   const [musicState, setMusicState] = useState<MusicPlayerState>(() =>
     musicEngine.getState()
   );
+  const roomBoxRef = useRef<HTMLDivElement | null>(null);
+  const [roomWidthPx, setRoomWidthPx] = useState(1100);
   const shelfScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = roomBoxRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const syncWidth = () => {
+      const next = el.getBoundingClientRect().width;
+      if (next > 0) setRoomWidthPx(next);
+    };
+    syncWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const [vinylState, setVinylState] = useState<VinylCollectionState>(() =>
     getVinylState()
@@ -494,6 +750,32 @@ export function ModernFireplaceRoom({
     if (!activeTrackId) return;
     void ensureTrackCover(activeTrackId);
   }, [activeTrackId]);
+
+  useEffect(() => {
+    FIREPLACE_WALL_FRAME_SPECS.forEach((spec) => {
+      void ensureTrackCover(spec.trackId);
+    });
+    SIDE_WALL_FRAME_SPECS.forEach((spec) => {
+      void ensureTrackCover(spec.trackId);
+    });
+  }, []);
+
+  const { wallFrameTracks, sideWallFrameTracks } = useMemo(() => {
+    const byId = new Map<string, MusicTrack>();
+    for (const t of MUSIC_CATALOG) {
+      byId.set(t.id, t);
+    }
+    return {
+      wallFrameTracks: FIREPLACE_WALL_FRAME_SPECS.map((spec) => ({
+        spec,
+        track: byId.get(spec.trackId),
+      })),
+      sideWallFrameTracks: SIDE_WALL_FRAME_SPECS.map((spec) => ({
+        spec,
+        track: byId.get(spec.trackId),
+      })),
+    };
+  }, []);
 
   const rawSongCoverUrl = useMemo(() => {
     void coverVersion;
@@ -634,7 +916,10 @@ export function ModernFireplaceRoom({
       className="relative mb-6 sm:mb-8 w-full overflow-hidden rounded-none border-b border-[#b8b1a3] bg-[#0d0d0d] dark:border-b-0 dark:bg-[#141715]"
     >
       {/* Keep strict 16:9 ratio matching IMG_6258_40a1f191.png (1344x756) so hearth & wall shelf align exactly across mobile and desktop widths */}
-      <div className="relative w-full aspect-[16/9] overflow-hidden bg-[#12100e] dark:bg-[#141715]">
+      <div
+        ref={roomBoxRef}
+        className="relative w-full aspect-[16/9] overflow-hidden bg-[#12100e] dark:bg-[#141715]"
+      >
         {/* Room photograph: follows Light/Dark mode in Default, or natural weather/sky lighting when a mood is active */}
         <img
           src="/assets/aistudio/IMG_6258_40a1f191.png"
@@ -752,6 +1037,75 @@ export function ModernFireplaceRoom({
             />
           </>
         )}
+
+        {/* ====================================================================
+            THREE PERSPECTIVE GALLERY FRAMES ON THE LEFT SIDE WALL
+            Mounted flat along the receding left wall facing the emerald chair beside the vinyl
+           ==================================================================== */}
+        <div
+          className="pointer-events-none absolute inset-0 z-10"
+          style={{
+            perspective: `${Math.max(220, roomWidthPx * 0.72).toFixed(1)}px`,
+            perspectiveOrigin: '50.5% 43.5%',
+          }}
+        >
+          <div
+            aria-label="Framed album covers on side wall facing the chair"
+            className="pointer-events-none absolute"
+            style={{
+              left: '1.70%',
+              top: '0%',
+              width: '15.34%',
+              height: '100%',
+              transformOrigin: '100% 50%',
+              transform: 'rotateY(89.5deg)',
+            }}
+          >
+            <div
+              className="pointer-events-none absolute flex flex-col"
+              style={{
+                left: '27.25%',
+                top: '12.0%',
+                width: '43.5%',
+              }}
+            >
+              {sideWallFrameTracks.map(({ spec, track }, idx) => {
+                void coverVersion;
+                const cachedUrl = getCachedTrackCoverUrl(spec.trackId);
+                const isPlayingThis = Boolean(
+                  vinylActive && activeTrack?.id === spec.trackId
+                );
+                return (
+                  <div
+                    key={spec.trackId}
+                    className="w-full"
+                    style={idx > 0 ? { marginTop: '24%' } : undefined}
+                  >
+                    <WallArtFrame
+                      spec={spec}
+                      track={track}
+                      cachedUrl={cachedUrl}
+                      isPlayingThis={isPlayingThis}
+                      isBottomRow={idx === sideWallFrameTracks.length - 1}
+                      isNormalMood={isNormalMood}
+                      activeMood={activeMood}
+                      shadowVariant="side-wall"
+                      onActivate={() => {
+                        if (activeTrack?.id === spec.trackId) {
+                          musicEngine.togglePlayPause();
+                          return;
+                        }
+                        if (track) {
+                          musicEngine.playTrack(track);
+                        }
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
 
         {/* ====================================================================
             WALL-MOUNTED REALISTIC PICTURE-DISC VINYL RECORD PLAYER
@@ -1123,6 +1477,50 @@ export function ModernFireplaceRoom({
               <span className="absolute inset-[28%] rounded-full bg-[#1a1816] shadow-inner" />
             </div>
           </div>
+        </div>
+
+        {/* ====================================================================
+            ARCHITECTURAL 2x2 GALLERY WALL FRAMES ABOVE THE FIREPLACE
+            Centered squarely on the chimney breast plaster wall above the mantle
+           ==================================================================== */}
+        <div
+          aria-label="Framed album covers above the fireplace"
+          className="absolute z-10 aspect-square grid grid-cols-2 grid-rows-2 gap-[9.5%]"
+          style={{
+            left: '49.95%',
+            top: '7.4%',
+            width: '16.4%',
+            transform: 'translateX(-50%)',
+          }}
+        >
+          {wallFrameTracks.map(({ spec, track }, idx) => {
+            void coverVersion;
+            const cachedUrl = getCachedTrackCoverUrl(spec.trackId);
+            const isPlayingThis = Boolean(
+              vinylActive && activeTrack?.id === spec.trackId
+            );
+            return (
+              <WallArtFrame
+                key={spec.trackId}
+                spec={spec}
+                track={track}
+                cachedUrl={cachedUrl}
+                isPlayingThis={isPlayingThis}
+                isBottomRow={idx >= 2}
+                isNormalMood={isNormalMood}
+                activeMood={activeMood}
+                onActivate={() => {
+                  if (activeTrack?.id === spec.trackId) {
+                    musicEngine.togglePlayPause();
+                    return;
+                  }
+                  if (track) {
+                    musicEngine.playTrack(track);
+                  }
+                }}
+              />
+            );
+          })}
         </div>
 
         {/* ====================================================================

@@ -14,7 +14,9 @@ import {
 import {
   fetchNeuralSpeechBlob,
   getCachedNeuralSpeechBlob,
+  getCachedNeuralSpeechPcm,
   prefetchNeuralSpeech,
+  stitchNeuralSpeechSegments,
   stopNeuralPreview,
 } from '../services/neuralTts';
 import { fetchBookChaptersFromCloud } from '../services/accountSyncService';
@@ -309,8 +311,16 @@ export function useAudioEngine({
     bookId: string;
     chIdx: number;
     sentIdx: number;
+    batchEndSentIdx: number;
     span: SentenceSpan;
     nextSpan?: SentenceSpan;
+    segments?: Array<{
+      sentIdx: number;
+      span: SentenceSpan;
+      startSec: number;
+      endSec: number;
+    }>;
+    activeSegIdx: number;
     isLastChapter: boolean;
   } | null>(null);
   const loadedBookIdRef = useRef<string | null>(null);
@@ -859,6 +869,28 @@ export function useAudioEngine({
           // Ignore
         }
       }
+      const prefetchFrom = (startIdx: number) => {
+        let queued = 0;
+        for (let idx = startIdx; idx < spans.length && queued < 8; idx++) {
+          const s = spans[idx];
+          if (!s.text.trim()) continue;
+          prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
+          queued++;
+        }
+        if (queued < 4 && targetChIdx + 1 < chapters.length) {
+          const nextChapter = chapters[targetChIdx + 1];
+          if (nextChapter && nextChapter.paragraphs?.length) {
+            const nextChapterSpans = buildChapterSentences(nextChapter);
+            for (let idx = 0; idx < nextChapterSpans.length && queued < 8; idx++) {
+              const s = nextChapterSpans[idx];
+              if (!s.text.trim()) continue;
+              prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
+              queued++;
+            }
+          }
+        }
+      };
+
       const abortController = new AbortController();
       ttsAbortRef.current = abortController;
 
@@ -867,38 +899,14 @@ export function useAudioEngine({
         bookId: targetBookId,
         chIdx: targetChIdx,
         sentIdx: clampedIdx,
+        batchEndSentIdx: clampedIdx,
         span,
         nextSpan,
+        activeSegIdx: 0,
         isLastChapter: targetChIdx + 1 >= chapters.length,
       };
 
       audioModeRef.current = 'tts';
-
-      // Prefetch upcoming sentences so narration continues seamlessly
-      if (nextSpan) {
-        prefetchNeuralSpeech({ text: nextSpan.text, profileId, rate, pitch });
-        const thirdSpan = spans[clampedIdx + 2];
-        if (thirdSpan) {
-          prefetchNeuralSpeech({ text: thirdSpan.text, profileId, rate, pitch });
-        }
-        const fourthSpan = spans[clampedIdx + 3];
-        if (fourthSpan) {
-          prefetchNeuralSpeech({ text: fourthSpan.text, profileId, rate, pitch });
-        }
-      } else if (targetChIdx + 1 < chapters.length) {
-        const nextChapter = chapters[targetChIdx + 1];
-        if (nextChapter && nextChapter.paragraphs?.length) {
-          const nextChapterSpans = buildChapterSentences(nextChapter);
-          if (nextChapterSpans[0]) {
-            prefetchNeuralSpeech({
-              text: nextChapterSpans[0].text,
-              profileId,
-              rate,
-              pitch,
-            });
-          }
-        }
-      }
 
       const playSpeechBlob = (blob: Blob): void => {
         const el = audioRef.current;
@@ -985,7 +993,83 @@ export function useAudioEngine({
         }
       };
 
-      // Synchronous zero-gap handoff when the next sentence is already prefetched & trimmed
+      // Assemble contiguous cached trimmed PCM sentences into one gapless WAV batch
+      const tryPlayStitchedBatch = (): boolean => {
+        const items: Array<{
+          sentIdx: number;
+          span: SentenceSpan;
+          samples: Float32Array;
+          sampleRate: number;
+        }> = [];
+        let totalChars = 0;
+        let totalSamples = 0;
+        let baseSampleRate = 0;
+
+        for (let idx = clampedIdx; idx < spans.length && items.length < 8; idx++) {
+          const s = spans[idx];
+          if (!s.text.trim()) break;
+          const pcm = getCachedNeuralSpeechPcm({ text: s.text, profileId, rate, pitch });
+          if (!pcm) break;
+          if (baseSampleRate === 0) baseSampleRate = pcm.sampleRate;
+          else if (pcm.sampleRate !== baseSampleRate) break;
+
+          if (items.length > 0 && (totalChars + s.text.length > 2400 || (totalSamples + pcm.samples.length) / baseSampleRate > 36)) {
+            break;
+          }
+          items.push({ sentIdx: idx, span: s, samples: pcm.samples, sampleRate: pcm.sampleRate });
+          totalChars += s.text.length;
+          totalSamples += pcm.samples.length;
+        }
+
+        if (items.length < 2) return false;
+
+        const stitchInputs = items.map((item, k) => {
+          const nextItem = items[k + 1];
+          let gapAfterMs = 0;
+          if (nextItem) {
+            const isParaBreak = nextItem.span.paragraphIndex !== item.span.paragraphIndex;
+            gapAfterMs = isParaBreak
+              ? Math.max(0, paragraphPauseRef.current)
+              : sentencePauseRef.current > 0
+              ? sentencePauseRef.current
+              : 14;
+          }
+          return {
+            samples: item.samples,
+            sampleRate: item.sampleRate,
+            gapAfterMs,
+          };
+        });
+
+        const stitched = stitchNeuralSpeechSegments(stitchInputs);
+        if (!stitched) return false;
+
+        const lastItem = items[items.length - 1];
+        ttsActiveSpanRef.current = {
+          sessionId,
+          bookId: targetBookId,
+          chIdx: targetChIdx,
+          sentIdx: clampedIdx,
+          batchEndSentIdx: lastItem.sentIdx,
+          span,
+          nextSpan: spans[lastItem.sentIdx + 1],
+          segments: items.map((item, idx) => ({
+            sentIdx: item.sentIdx,
+            span: item.span,
+            startSec: stitched.segments[idx].startSec,
+            endSec: stitched.segments[idx].endSec,
+          })),
+          activeSegIdx: 0,
+          isLastChapter: targetChIdx + 1 >= chapters.length,
+        };
+
+        prefetchFrom(lastItem.sentIdx + 1);
+        setIsBuffering(false);
+        playSpeechBlob(stitched.blob);
+        return true;
+      };
+
+      // Synchronous zero-gap handoff when the next sentence(s) are already prefetched & trimmed
       const cachedBlob = getCachedNeuralSpeechBlob({
         text: span.text,
         profileId,
@@ -993,11 +1077,17 @@ export function useAudioEngine({
         pitch,
       });
       if (cachedBlob) {
+        if (tryPlayStitchedBatch()) {
+          return;
+        }
+        prefetchFrom(clampedIdx + 1);
         setIsBuffering(false);
         playSpeechBlob(cachedBlob);
         return;
       }
 
+      // Prefetch upcoming sentences immediately in parallel so subsequent periods stitch gaplessly
+      prefetchFrom(clampedIdx + 1);
       setIsBuffering(true);
       void (async () => {
         try {
@@ -1020,6 +1110,9 @@ export function useAudioEngine({
             return;
           }
 
+          if (tryPlayStitchedBatch()) {
+            return;
+          }
           playSpeechBlob(blob);
         } catch (err) {
           if (ttsStallTimerRef.current !== null) {
@@ -1763,6 +1856,32 @@ export function useAudioEngine({
         ttsStallTimerRef.current = null;
       }
       setIsBuffering(false);
+      if (active.segments && active.segments.length > 0) {
+        const t = el.currentTime;
+        let segIdx = active.activeSegIdx;
+        if (segIdx >= active.segments.length || t + 0.05 < active.segments[segIdx].startSec) {
+          segIdx = 0;
+        }
+        while (
+          segIdx + 1 < active.segments.length &&
+          t >= active.segments[segIdx + 1].startSec - 0.03
+        ) {
+          segIdx++;
+        }
+        const seg = active.segments[segIdx];
+        if (segIdx !== active.activeSegIdx) {
+          active.activeSegIdx = segIdx;
+          active.sentIdx = seg.sentIdx;
+          active.span = seg.span;
+          setSentenceIndex(seg.sentIdx);
+          sentenceIndexRef.current = seg.sentIdx;
+          persistProgress(book, active.chIdx, seg.sentIdx, seg.span.estimatedStartSec, false);
+        }
+        const segDur = Math.max(0.05, seg.endSec - seg.startSec);
+        const frac = Math.max(0, Math.min(1, (t - seg.startSec) / segDur));
+        setCurrentTime(seg.span.estimatedStartSec + frac * seg.span.estimatedDurationSec);
+        return;
+      }
       if (Number.isFinite(el.duration) && el.duration > 0) {
         const frac = Math.max(0, Math.min(1, el.currentTime / el.duration));
         setCurrentTime(active.span.estimatedStartSec + frac * active.span.estimatedDurationSec);
@@ -1869,10 +1988,11 @@ export function useAudioEngine({
         return;
       }
 
-      const { sessionId, chIdx, sentIdx, span, nextSpan, isLastChapter } = active;
+      const { sessionId, chIdx, batchEndSentIdx, span, nextSpan, segments, isLastChapter } = active;
+      const lastBatchSpan = segments && segments.length > 0 ? segments[segments.length - 1].span : span;
       ttsActiveSpanRef.current = null;
       const isParagraphBreak = Boolean(
-        nextSpan && nextSpan.paragraphIndex !== span.paragraphIndex
+        nextSpan && nextSpan.paragraphIndex !== lastBatchSpan.paragraphIndex
       );
       const pauseMs = Math.max(
         0,
@@ -1882,14 +2002,14 @@ export function useAudioEngine({
       if (nextSpan) {
         if (pauseMs <= 0) {
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-            speakFrom(chIdx, sentIdx + 1);
+            speakFrom(chIdx, batchEndSentIdx + 1);
           }
           return;
         }
         sentenceTimerRef.current = window.setTimeout(() => {
           sentenceTimerRef.current = null;
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-            speakFrom(chIdx, sentIdx + 1);
+            speakFrom(chIdx, batchEndSentIdx + 1);
           }
         }, pauseMs);
         return;
@@ -1901,7 +2021,7 @@ export function useAudioEngine({
         return;
       }
       if (!isLastChapter) {
-        const chapterPauseMs = Math.max(120, paragraphPauseRef.current);
+        const chapterPauseMs = Math.max(80, paragraphPauseRef.current);
         sentenceTimerRef.current = window.setTimeout(() => {
           sentenceTimerRef.current = null;
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
@@ -1910,7 +2030,7 @@ export function useAudioEngine({
         }, chapterPauseMs);
         return;
       }
-      persistProgress(book, chIdx, sentIdx, span.estimatedStartSec, true);
+      persistProgress(book, chIdx, batchEndSentIdx, lastBatchSpan.estimatedStartSec, true);
       stopAll();
       return;
     }
