@@ -14,6 +14,7 @@ import {
 import {
   clearPendingBlockPrefetches,
   clearPendingNeuralPrefetches,
+  computeNaturalSentencePauseMs,
   fetchNeuralSpeechBlock,
   getCachedNeuralSpeechBlock,
   prefetchNeuralSpeechBlock,
@@ -2204,11 +2205,19 @@ export function useAudioEngine({
       const isParagraphBreak = Boolean(
         nextSpan && nextSpan.paragraphIndex !== lastBatchSpan.paragraphIndex
       );
+      const naturalSentencePauseMs = computeNaturalSentencePauseMs(
+        playbackRateRef.current || 1.5
+      );
+      // Account for ~45ms audio-element src-swap and lead-in/out latency so block boundaries
+      // match the exact rhythm of periods inside a block.
+      const defaultBlockBreakMs = Math.max(80, naturalSentencePauseMs - 45);
       const pauseMs = Math.max(
         0,
         isParagraphBreak && paragraphPauseRef.current > PARAGRAPH_SPLIT_THRESHOLD_MS
           ? paragraphPauseRef.current
-          : sentencePauseRef.current
+          : sentencePauseRef.current > 0
+            ? sentencePauseRef.current
+            : defaultBlockBreakMs
       );
 
       if (nextSpan) {

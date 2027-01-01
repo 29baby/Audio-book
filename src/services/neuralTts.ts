@@ -15,15 +15,24 @@ const MAX_CONCURRENT_BLOCK_REQUESTS = 2;
 const MAX_CONCURRENT_BLOCK_PREFETCH = 1;
 const MAX_GET_URL_LENGTH = 1400;
 const RMS_WINDOW_MS = 4;
-const SILENCE_RMS_THRESHOLD = 0.022; // ~ -33 dBFS: cuts Edge TTS full-stop dead air while preserving soft consonants
-const LEAD_IN_MS = 4;
-const LEAD_OUT_MS = 6;
-const MAX_INTERNAL_SILENCE_MS = 72;
-const TARGET_INTERNAL_SILENCE_MS = 22;
+const SILENCE_RMS_THRESHOLD = 0.018; // ~ -35 dBFS: preserves soft trailing consonants while detecting real pauses
+const LEAD_IN_MS = 6;
+const LEAD_OUT_MS = 12;
+const MAX_INTERNAL_SILENCE_MS = 140; // Mid-sentence comma/clause pauses
+const TARGET_INTERNAL_SILENCE_MS = 90;
 const MIN_TRIM_SAVED_MS = 10;
 const MIN_REMAINING_MS = 80;
 const TAIL_FADE_MS = 5;
 const CROSSFADE_MS = 5;
+
+/**
+ * Natural, crisp audiobook full-stop breath scaled smoothly to reading speed.
+ * (~250ms at 1.0x, ~221ms at 1.25x, ~200ms at 1.5x, ~184ms at 1.75x)
+ */
+export function computeNaturalSentencePauseMs(rate: number): number {
+  const safeRate = Math.max(0.75, Math.min(1.85, Number.isFinite(rate) ? rate : 1.5));
+  return Math.round(Math.max(165, Math.min(280, 250 / Math.pow(safeRate, 0.55))));
+}
 
 interface CachedPcmEntry {
   samples: Float32Array;
@@ -176,6 +185,10 @@ function encodeMonoWav16(samples: Float32Array, sampleRate: number): Blob {
 interface CompactionOptions {
   maxInternalSilenceMs?: number;
   targetInternalSilenceMs?: number;
+  sentenceBreakOffsetsMs?: number[];
+  maxSentenceSilenceMs?: number;
+  targetSentenceSilenceMs?: number;
+  heuristicSentenceGapMs?: number;
 }
 
 interface CompactionWithMapResult {
@@ -221,28 +234,104 @@ function compactSpeechSamplesWithMap(
   const startSample = Math.max(0, firstLoudWin * winSize - leadInSamples);
   const endSample = Math.min(totalFrames, (lastLoudWin + 1) * winSize + leadOutSamples);
 
-  const maxSilenceMs = opts?.maxInternalSilenceMs ?? MAX_INTERNAL_SILENCE_MS;
-  const targetSilenceMs = opts?.targetInternalSilenceMs ?? TARGET_INTERNAL_SILENCE_MS;
-  const maxSilentWins = Math.max(1, Math.round(maxSilenceMs / RMS_WINDOW_MS));
-  const keepSilentSamples = Math.max(0, Math.round((targetSilenceMs / 1000) * sampleRate));
-  const keepHead = Math.floor(keepSilentSamples / 2);
-  const keepTail = keepSilentSamples - keepHead;
+  const maxCommaSilenceMs = opts?.maxInternalSilenceMs ?? MAX_INTERNAL_SILENCE_MS;
+  const targetCommaSilenceMs = opts?.targetInternalSilenceMs ?? TARGET_INTERNAL_SILENCE_MS;
+  const hasSentenceTargets =
+    Number.isFinite(opts?.targetSentenceSilenceMs) && (opts?.targetSentenceSilenceMs as number) > 0;
+  const targetSentenceMs = hasSentenceTargets
+    ? (opts?.targetSentenceSilenceMs as number)
+    : targetCommaSilenceMs;
+  const maxSentenceMs = hasSentenceTargets
+    ? Math.max(targetSentenceMs, opts?.maxSentenceSilenceMs ?? targetSentenceMs + 35)
+    : maxCommaSilenceMs;
+  const heuristicSentenceGapMs = opts?.heuristicSentenceGapMs ?? 220;
+  const sentenceBreakOffsetsMs = opts?.sentenceBreakOffsetsMs ?? [];
+
+  // First collect all internal silent runs inside [firstLoudWin, lastLoudWin]
+  interface SilentRun {
+    runStart: number;
+    runEnd: number;
+    gapStart: number;
+    gapEnd: number;
+    gapStartMs: number;
+    gapEndMs: number;
+    durationMs: number;
+  }
+  const silentRuns: SilentRun[] = [];
+  let scan = firstLoudWin;
+  while (scan <= lastLoudWin) {
+    if (isLoud[scan]) {
+      scan++;
+      continue;
+    }
+    const runStart = scan;
+    while (scan <= lastLoudWin && !isLoud[scan]) scan++;
+    const gapStart = Math.max(startSample, runStart * winSize);
+    const gapEnd = Math.min(endSample, scan * winSize);
+    const gapStartMs = (gapStart / sampleRate) * 1000;
+    const gapEndMs = (gapEnd / sampleRate) * 1000;
+    silentRuns.push({
+      runStart,
+      runEnd: scan,
+      gapStart,
+      gapEnd,
+      gapStartMs,
+      gapEndMs,
+      durationMs: Math.max(0, gapEndMs - gapStartMs),
+    });
+  }
+
+  // Match each SentenceBoundary break to its best nearby silence run so nearby commas
+  // do not accidentally inherit a full-stop pause.
+  const sentenceRunIndices = new Set<number>();
+  if (hasSentenceTargets && sentenceBreakOffsetsMs.length > 0) {
+    for (const brk of sentenceBreakOffsetsMs) {
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      for (let i = 0; i < silentRuns.length; i++) {
+        const run = silentRuns[i];
+        // Ignore tiny consonant closures (< 65ms) when matching a sentence break
+        if (run.durationMs < 65) continue;
+        if (brk < run.gapStartMs - 360 || brk > run.gapEndMs + 360) continue;
+        const dist =
+          brk >= run.gapStartMs && brk <= run.gapEndMs
+            ? 0
+            : Math.min(Math.abs(brk - run.gapStartMs), Math.abs(brk - run.gapEndMs));
+        // Favor the closest real pause, lightly preferring longer pauses on ties
+        const score = dist - Math.min(run.durationMs, 350) * 0.45;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        sentenceRunIndices.add(bestIdx);
+      }
+    }
+  }
 
   // Build compacted ranges inside [startSample, endSample]
   const ranges: Array<[number, number]> = [];
   let cursor = startSample;
-  let w = firstLoudWin;
-  while (w <= lastLoudWin) {
-    if (isLoud[w]) {
-      w++;
-      continue;
-    }
-    const runStart = w;
-    while (w <= lastLoudWin && !isLoud[w]) w++;
-    const runLen = w - runStart;
+  for (let i = 0; i < silentRuns.length; i++) {
+    const run = silentRuns[i];
+    const isSentenceBreak =
+      hasSentenceTargets &&
+      (sentenceBreakOffsetsMs.length > 0
+        ? sentenceRunIndices.has(i) || run.durationMs >= 350
+        : run.durationMs >= heuristicSentenceGapMs);
+
+    const maxMs = isSentenceBreak ? maxSentenceMs : maxCommaSilenceMs;
+    const targetMs = isSentenceBreak ? targetSentenceMs : targetCommaSilenceMs;
+    const maxSilentWins = Math.max(1, Math.round(maxMs / RMS_WINDOW_MS));
+    const runLen = run.runEnd - run.runStart;
+
     if (runLen > maxSilentWins) {
-      const gapStart = Math.max(cursor, runStart * winSize);
-      const gapEnd = Math.min(endSample, w * winSize);
+      const keepSilentSamples = Math.max(0, Math.round((targetMs / 1000) * sampleRate));
+      const keepHead = Math.floor(keepSilentSamples / 2);
+      const keepTail = keepSilentSamples - keepHead;
+      const gapStart = Math.max(cursor, run.gapStart);
+      const gapEnd = Math.min(endSample, run.gapEnd);
       const cutStart = gapStart + keepHead;
       const cutEnd = gapEnd - keepTail;
       if (cutEnd > cutStart) {
@@ -314,8 +403,12 @@ function compactSpeechSamplesWithMap(
   };
 }
 
-function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Array | null {
-  return compactSpeechSamplesWithMap(mono, sampleRate)?.samples ?? null;
+function compactSpeechSamples(
+  mono: Float32Array,
+  sampleRate: number,
+  opts?: CompactionOptions
+): Float32Array | null {
+  return compactSpeechSamplesWithMap(mono, sampleRate, opts)?.samples ?? null;
 }
 
 function decodeAudioBufferToMono(decoded: AudioBuffer): Float32Array {
@@ -358,7 +451,13 @@ async function trimSpeechSilence(
     }
 
     const mono = decodeAudioBufferToMono(decoded);
-    const compacted = compactSpeechSamples(mono, decoded.sampleRate);
+    const compacted = compactSpeechSamples(mono, decoded.sampleRate, {
+      maxInternalSilenceMs: 170,
+      targetInternalSilenceMs: 110,
+      maxSentenceSilenceMs: 260,
+      targetSentenceSilenceMs: 220,
+      heuristicSentenceGapMs: 220,
+    });
     if (!compacted) {
       return {
         blob: rawBlob,
@@ -817,8 +916,9 @@ export function prefetchNeuralSpeech(params: NeuralSpeechParams): void {
 
 // =============================================================================
 // Continuous multi-sentence block synthesis (/api/free-tts/speak-block)
-// Synthesizes a multi-sentence block in one human prosodic stream, compacts
-// internal full-stop silences down to ~22ms, and remaps SentenceBoundary timings.
+// Synthesizes a multi-sentence block in one human prosodic stream, trims
+// bloated dead air while preserving natural full-stop and comma breaths, and
+// remaps SentenceBoundary timings.
 // =============================================================================
 
 export interface NeuralSpeechBlockParams {
@@ -927,7 +1027,8 @@ async function processBlockPayload(
   audioBase64: string,
   contentType: string,
   rawBoundaries: unknown,
-  sentencePauseMs: number
+  sentencePauseMs: number,
+  rate = 1.5
 ): Promise<NeuralSpeechBlockResult> {
   const boundaries: Array<[number, number]> = [];
   if (Array.isArray(rawBoundaries)) {
@@ -965,14 +1066,19 @@ async function processBlockPayload(
     }
 
     const mono = decodeAudioBufferToMono(decoded);
-    const targetInternalSilenceMs =
-      sentencePauseMs > 0 ? Math.max(TARGET_INTERNAL_SILENCE_MS, sentencePauseMs) : TARGET_INTERNAL_SILENCE_MS;
-    const maxInternalSilenceMs =
-      sentencePauseMs > 0 ? Math.max(MAX_INTERNAL_SILENCE_MS, targetInternalSilenceMs + 40) : MAX_INTERNAL_SILENCE_MS;
+    const naturalSentenceMs = computeNaturalSentencePauseMs(rate);
+    const targetSentenceSilenceMs =
+      sentencePauseMs > 0 ? Math.max(100, sentencePauseMs) : naturalSentenceMs;
+    const maxSentenceSilenceMs = targetSentenceSilenceMs + 35;
+    const sentenceBreakOffsetsMs = boundaries.slice(1).map((b) => b[0]);
 
     const compacted = compactSpeechSamplesWithMap(mono, decoded.sampleRate, {
-      maxInternalSilenceMs,
-      targetInternalSilenceMs,
+      maxInternalSilenceMs: MAX_INTERNAL_SILENCE_MS,
+      targetInternalSilenceMs: TARGET_INTERNAL_SILENCE_MS,
+      sentenceBreakOffsetsMs,
+      maxSentenceSilenceMs,
+      targetSentenceSilenceMs,
+      heuristicSentenceGapMs: 220,
     });
 
     if (!compacted) {
@@ -1084,7 +1190,8 @@ async function fetchAndCompactSpeechBlock(
         payload.audioBase64,
         payload.contentType || 'audio/mpeg',
         payload.boundaries,
-        params.sentencePauseMs
+        params.sentencePauseMs,
+        params.rate
       );
       storeBlockCache(params.cacheKey, result);
       return result;

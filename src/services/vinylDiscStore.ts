@@ -567,6 +567,7 @@ const VINYL_GENRE_BASE_DEG_PER_SEC: Record<MusicGenre, number> = {
   'Post-Dubstep & Emotive R&B': 36,
   Indie: 38,
   'Alt Hip-Hop, Neo-Soul & Alt R&B': 39,
+  'R&B': 39,
   'Soultronica & Psychedelic R&B': 40,
   Hits: 42,
   'Popular Songs': 42,

@@ -2,11 +2,13 @@ import { HITS_SONGS_DATA } from './hitsSongs.ts';
 import { POPULAR_SONGS_DATA } from './popularSongs.ts';
 import { TRENDING_SONGS_DATA } from './trendingSongs.ts';
 import { MUSICALS_SONGS_DATA } from './musicalsSongs.ts';
+import { EXPANDED_SONGS_DATA } from './expandedSongs.ts';
 import { CATALOG_ARTWORK_BY_ID } from './catalogArtwork.ts';
 
 export type MusicGenre =
   | "Hits"
   | "Popular Songs"
+  | "R&B"
   | "Trending"
   | "Musicals"
   | "Classical"
@@ -33,6 +35,7 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
   "All",
   "Hits",
   "Popular Songs",
+  "R&B",
   "Trending",
   "Musicals",
   "Classical",
@@ -51,6 +54,20 @@ export const MUSIC_GENRES: Array<"All" | MusicGenre> = [
  */
 type RawMusicTrack = Omit<MusicTrack, 'streamUrl'> & { streamUrl?: string };
 
+const POPULAR_TO_RB_ARTISTS = new Set<string>([
+  "Lauryn Hill",
+  "Tyler, The Creator",
+  "Lil Yachty",
+  "Marvin Gaye",
+  "Sade",
+  "Lil Nas X",
+  "Beyoncé",
+  "John Legend",
+  "Bruno Mars",
+  "OutKast",
+  "Kanye West",
+]);
+
 const RAW_MUSIC_CATALOG: RawMusicTrack[] = [
   // --- Hits (241) ---
   ...HITS_SONGS_DATA.map((t) => ({
@@ -63,12 +80,12 @@ const RAW_MUSIC_CATALOG: RawMusicTrack[] = [
     ...(typeof t.duration === "number" ? { duration: t.duration } : {}),
   })),
 
-  // --- Popular Songs (120) ---
+  // --- Popular Songs -> split requested artists into new "R&B" genre ---
   ...POPULAR_SONGS_DATA.map((t) => ({
     id: t.id,
     title: t.title,
     artist: t.artist,
-    genre: "Popular Songs" as const,
+    genre: POPULAR_TO_RB_ARTISTS.has(t.artist) ? ("R&B" as const) : ("Popular Songs" as const),
     streamUrl: t.streamUrl,
     ...(t.artworkUrl ? { artworkUrl: t.artworkUrl } : {}),
     ...(typeof t.duration === "number" ? { duration: t.duration } : {}),
@@ -423,12 +440,24 @@ const RAW_MUSIC_CATALOG: RawMusicTrack[] = [
   { id: "pdub-bj-rk-glingglo1990-08-30-soundboard-master-t-3", title: "GlingGlo1990-08-30 Soundboard Master t03", artist: "Björk", genre: "Post-Dubstep & Emotive R&B", duration: 171 },
   { id: "pdub-bj-rk-glingglo1990-08-30-soundboard-master-t-4", title: "GlingGlo1990-08-30 Soundboard Master t04", artist: "Björk", genre: "Post-Dubstep & Emotive R&B", duration: 304 },
   { id: "pdub-bj-rk-glingglo1990-08-30-soundboard-master-t-5", title: "GlingGlo1990-08-30 Soundboard Master t05", artist: "Björk", genre: "Post-Dubstep & Emotive R&B", duration: 198 },
+
+  // --- Similar-artist expansion across all 12 genres (+949, doubling every genre) ---
+  ...EXPANDED_SONGS_DATA.map((t) => ({
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    genre: t.genre,
+    streamUrl: t.streamUrl,
+    ...(t.artworkUrl ? { artworkUrl: t.artworkUrl } : {}),
+    duration: t.duration,
+  })),
 ];
 
 export const MUSIC_STREAM_URLS: Record<string, { url: string; label: string }> = {
   ...Object.fromEntries(HITS_SONGS_DATA.map((t) => [t.id, { url: t.streamUrl, label: t.title }])),
   ...Object.fromEntries(POPULAR_SONGS_DATA.map((t) => [t.id, { url: t.streamUrl, label: t.title }])),
   ...Object.fromEntries(TRENDING_SONGS_DATA.map((t) => [t.id, { url: t.streamUrl, label: t.title }])),
+  ...Object.fromEntries(EXPANDED_SONGS_DATA.map((t) => [t.id, { url: t.streamUrl, label: t.title }])),
 
   // Classical
   "cl-1": { url: "https://archive.org/download/100ClassicalMusicMasterpieces/1685%20Purcell%20%2C%20Trumpet%20Tune%20and%20Air.mp3", label: "Trumpet Tune and Air" },
