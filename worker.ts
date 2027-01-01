@@ -7,6 +7,7 @@ interface AssetsBinding {
 
 interface WorkerEnv {
   ASSETS?: AssetsBinding;
+  GEMINI_API_KEY?: string;
 }
 
 interface WorkerExecutionContext {
@@ -25,6 +26,7 @@ const TTS_IN_FLIGHT = new Map<string, Promise<Uint8Array>>();
 
 interface WorkerBlockResult {
   audioBase64: string;
+  contentType: string;
   boundaries: Array<[number, number]>;
 }
 const MAX_BLOCK_CACHE_ITEMS = 28;
@@ -50,6 +52,198 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...sub);
   }
   return btoa(binary);
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+
+interface GeminiStepContentItem {
+  type?: string;
+  text?: string;
+  data?: string;
+  mime_type?: string;
+}
+
+interface GeminiInteractionResponse {
+  steps?: Array<{
+    type?: string;
+    content?: GeminiStepContentItem[];
+  }>;
+  output_text?: string;
+  output_audio?: { data?: string; mime_type?: string };
+  error?: { message?: string; code?: number; status?: string };
+}
+
+function extractGeminiOutputText(data: GeminiInteractionResponse): string {
+  if (typeof data.output_text === 'string' && data.output_text.trim()) {
+    return data.output_text.trim();
+  }
+  const parts: string[] = [];
+  if (Array.isArray(data.steps)) {
+    for (const step of data.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const item of step.content) {
+          if (item?.type === 'text' && typeof item.text === 'string') {
+            parts.push(item.text);
+          }
+        }
+      }
+    }
+  }
+  return parts.join('').trim();
+}
+
+function extractGeminiOutputAudio(
+  data: GeminiInteractionResponse
+): { data: string; mimeType: string } | null {
+  if (data.output_audio?.data) {
+    return {
+      data: data.output_audio.data,
+      mimeType: data.output_audio.mime_type || 'audio/wav',
+    };
+  }
+  if (Array.isArray(data.steps)) {
+    for (let s = data.steps.length - 1; s >= 0; s--) {
+      const step = data.steps[s];
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (let c = step.content.length - 1; c >= 0; c--) {
+          const item = step.content[c];
+          if (item?.type === 'audio' && typeof item.data === 'string' && item.data.length > 64) {
+            return {
+              data: item.data,
+              mimeType: item.mime_type || 'audio/wav',
+            };
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function callGeminiInteraction(
+  apiKey: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 25_000
+): Promise<GeminiInteractionResponse> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(GEMINI_INTERACTIONS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+        'User-Agent': 'aistudio-build',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let parsed: GeminiInteractionResponse = {};
+    try {
+      parsed = JSON.parse(text) as GeminiInteractionResponse;
+    } catch {
+      // Non-JSON upstream error
+    }
+    if (!res.ok) {
+      const msg =
+        parsed?.error?.message ||
+        `Gemini API error (${res.status}).`;
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return parsed;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function mapProfileToGeminiVoice(profileId: string): { voice: string; language: string } {
+  const id = (profileId || '').toLowerCase();
+  const language =
+    id.endsWith('-gb')
+      ? 'en-GB'
+      : id.endsWith('-au')
+      ? 'en-AU'
+      : id.endsWith('-ie')
+      ? 'en-IE'
+      : id.endsWith('-ca')
+      ? 'en-CA'
+      : 'en-US';
+  if (id.includes('andrew') || id.includes('brian') || id.includes('noah')) {
+    return { voice: 'Charon', language };
+  }
+  if (id.includes('marcus') || id.includes('roger') || id.includes('arthur')) {
+    return { voice: 'Fenrir', language };
+  }
+  if (id.includes('guy') || id.includes('eric') || id.includes('steffan') || id.includes('thomas') || id.includes('oliver') || id.includes('liam') || id.includes('william')) {
+    return { voice: 'Puck', language };
+  }
+  if (id.includes('emma') || id.includes('libby') || id.includes('hollie') || id.includes('chloe') || id.includes('aoife') || id.includes('emily') || id.includes('sienna')) {
+    return { voice: 'Zephyr', language };
+  }
+  return { voice: 'Kore', language };
+}
+
+async function synthesizeGeminiTtsFallback(
+  apiKey: string,
+  text: string,
+  profileId: string,
+  clampedRate: number
+): Promise<{ dataBase64: string; mimeType: string }> {
+  const { voice, language } = mapProfileToGeminiVoice(profileId);
+  const paceHint =
+    clampedRate >= 1.35
+      ? 'Brisk, fluent audiobook narrator, smooth steady flow with minimal pauses at full stops'
+      : clampedRate <= 0.85
+      ? 'Calm, unhurried audiobook narrator, smooth steady flow'
+      : 'Warm, fluent audiobook narrator, smooth steady flow with minimal pauses at full stops';
+
+  const data = await callGeminiInteraction(
+    apiKey,
+    {
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: paceHint,
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language,
+            voice,
+          },
+        ],
+      },
+      store: false,
+    },
+    28_000
+  );
+
+  const audio = extractGeminiOutputAudio(data);
+  if (!audio) {
+    throw new Error('Gemini TTS returned no audio data.');
+  }
+  return { dataBase64: audio.data, mimeType: audio.mimeType || 'audio/wav' };
 }
 
 const NO_CACHE_ASSET_PATHS = new Set([
@@ -341,7 +535,7 @@ async function synthesizeEdgeAudio(
   const decoder = new TextDecoder();
   const audioChunks: Uint8Array[] = [];
   const boundaries: Array<[number, number]> = [];
-  const timeoutMs = enableSentenceBoundaries ? 14_000 : 10_000;
+  const timeoutMs = enableSentenceBoundaries ? 8_000 : 6_500;
 
   return await new Promise<EdgeSynthOutput>((resolve, reject) => {
     let settled = false;
@@ -483,12 +677,13 @@ async function synthesizeEdgeAudioBytes(
 function buildAudioResponse(
   bytes: Uint8Array,
   request: Request,
-  cacheStatus: 'HIT' | 'EDGE' | 'MISS' = 'MISS'
+  cacheStatus: 'HIT' | 'EDGE' | 'MISS' = 'MISS',
+  contentType = 'audio/mpeg'
 ): Response {
   const total = bytes.byteLength;
   const isGet = request.method === 'GET';
   const headers = new Headers({
-    'Content-Type': 'audio/mpeg',
+    'Content-Type': contentType,
     'Accept-Ranges': 'bytes',
     'Cache-Control': isGet
       ? 'public, max-age=86400, s-maxage=86400'
@@ -524,7 +719,10 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
 
-    if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/free-tts/')) {
+    if (
+      request.method === 'OPTIONS' &&
+      (url.pathname.startsWith('/api/free-tts/') || url.pathname.startsWith('/api/book-companion'))
+    ) {
       return new Response(null, {
         status: 204,
         headers: {
@@ -650,10 +848,14 @@ export default {
               return bytes;
             } catch (err) {
               lastErr = err;
+              const msg = err instanceof Error ? err.message : String(err);
               console.error(
                 `[free-tts] worker synthesis error (${attempt.voice}):`,
-                err instanceof Error ? err.message : err
+                msg
               );
+              if (/upgrade failed \((401|403|429|503)\)/i.test(msg)) {
+                break;
+              }
             }
           }
           throw lastErr instanceof Error ? lastErr : new Error('Unknown synthesis error.');
@@ -665,13 +867,36 @@ export default {
 
       try {
         const bytes = await synthesisPromise;
-        return buildAudioResponse(bytes, request, 'MISS');
+        return buildAudioResponse(bytes, request, 'MISS', 'audio/mpeg');
       } catch (err) {
-        const detail = err instanceof Error ? err.message : 'Unknown synthesis error.';
+        const edgeDetail = err instanceof Error ? err.message : 'Unknown synthesis error.';
+        const geminiKey = env.GEMINI_API_KEY?.trim();
+        if (geminiKey) {
+          try {
+            const gemAudio = await synthesizeGeminiTtsFallback(
+              geminiKey,
+              cleanText,
+              profileId,
+              clampedRate
+            );
+            const wavBytes = base64ToUint8Array(gemAudio.dataBase64);
+            return buildAudioResponse(wavBytes, request, 'MISS', gemAudio.mimeType);
+          } catch (gemErr) {
+            const gemDetail = gemErr instanceof Error ? gemErr.message : 'Gemini TTS failed.';
+            console.error('[free-tts] worker Gemini fallback error:', gemDetail);
+            return Response.json(
+              {
+                error: 'Could not generate voice audio right now. Please try again.',
+                detail: `Edge: ${edgeDetail} | Gemini: ${gemDetail}`,
+              },
+              { status: 502 }
+            );
+          }
+        }
         return Response.json(
           {
             error: 'Could not generate voice audio right now. Please try again.',
-            detail,
+            detail: edgeDetail,
           },
           { status: 502 }
         );
@@ -721,7 +946,7 @@ export default {
         return Response.json(
           {
             audioBase64: memCached.audioBase64,
-            contentType: 'audio/mpeg',
+            contentType: memCached.contentType || 'audio/mpeg',
             boundaries: memCached.boundaries,
           },
           {
@@ -744,21 +969,19 @@ export default {
           if (hit) {
             const payload = (await hit.json()) as WorkerBlockResult;
             if (payload && typeof payload.audioBase64 === 'string' && payload.audioBase64.length > 64) {
-              storeWorkerBlockCache(memKey, payload);
-              return Response.json(
-                {
-                  audioBase64: payload.audioBase64,
-                  contentType: 'audio/mpeg',
-                  boundaries: Array.isArray(payload.boundaries) ? payload.boundaries : [],
+              const normalizedPayload: WorkerBlockResult = {
+                audioBase64: payload.audioBase64,
+                contentType: payload.contentType || 'audio/mpeg',
+                boundaries: Array.isArray(payload.boundaries) ? payload.boundaries : [],
+              };
+              storeWorkerBlockCache(memKey, normalizedPayload);
+              return Response.json(normalizedPayload, {
+                headers: {
+                  'Cache-Control': 'private, max-age=3600',
+                  'Access-Control-Allow-Origin': '*',
+                  'X-TTS-Cache': 'EDGE',
                 },
-                {
-                  headers: {
-                    'Cache-Control': 'private, max-age=3600',
-                    'Access-Control-Allow-Origin': '*',
-                    'X-TTS-Cache': 'EDGE',
-                  },
-                }
-              );
+              });
             }
           }
         } catch {
@@ -771,7 +994,6 @@ export default {
         synthesisPromise = (async () => {
           const attempts: Array<{ voice: string; backoffMs: number }> = [
             { voice: entry.voiceName, backoffMs: 0 },
-            { voice: entry.voiceName, backoffMs: 180 },
             { voice: entry.fallbackVoice, backoffMs: 120 },
           ];
           let lastErr: unknown = null;
@@ -788,6 +1010,7 @@ export default {
               );
               const payload: WorkerBlockResult = {
                 audioBase64: uint8ArrayToBase64(out.bytes),
+                contentType: 'audio/mpeg',
                 boundaries: out.boundaries,
               };
               storeWorkerBlockCache(memKey, payload);
@@ -809,11 +1032,31 @@ export default {
               return payload;
             } catch (err) {
               lastErr = err;
+              const msg = err instanceof Error ? err.message : String(err);
               console.error(
                 `[free-tts] worker block synthesis error (${attempt.voice}):`,
-                err instanceof Error ? err.message : err
+                msg
               );
+              if (/upgrade failed \((401|403|429|503)\)/i.test(msg)) {
+                break;
+              }
             }
+          }
+          const geminiKey = env.GEMINI_API_KEY?.trim();
+          if (geminiKey) {
+            const gemAudio = await synthesizeGeminiTtsFallback(
+              geminiKey,
+              cleanText,
+              profileId,
+              clampedRate
+            );
+            const payload: WorkerBlockResult = {
+              audioBase64: gemAudio.dataBase64,
+              contentType: gemAudio.mimeType || 'audio/wav',
+              boundaries: [],
+            };
+            storeWorkerBlockCache(memKey, payload);
+            return payload;
           }
           throw lastErr instanceof Error ? lastErr : new Error('Unknown synthesis error.');
         })().finally(() => {
@@ -827,7 +1070,7 @@ export default {
         return Response.json(
           {
             audioBase64: result.audioBase64,
-            contentType: 'audio/mpeg',
+            contentType: result.contentType || 'audio/mpeg',
             boundaries: result.boundaries,
           },
           {
@@ -846,6 +1089,458 @@ export default {
             detail,
           },
           { status: 502 }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/book-companion/learn') {
+      if (request.method !== 'POST') {
+        return Response.json({ error: 'Method not allowed.' }, { status: 405 });
+      }
+      const geminiKey = env.GEMINI_API_KEY?.trim();
+      if (!geminiKey) {
+        return Response.json(
+          { error: 'The AI book companion needs GEMINI_API_KEY configured in Cloudflare.' },
+          { status: 503 }
+        );
+      }
+      try {
+        const body = (await request.json()) as Record<string, unknown> | null;
+        if (!body || typeof body !== 'object') {
+          return Response.json({ error: 'Invalid request body.' }, { status: 400 });
+        }
+        const bookTitle =
+          typeof body.bookTitle === 'string'
+            ? body.bookTitle.trim().slice(0, 240)
+            : 'Untitled Book';
+        const bookAuthor =
+          typeof body.bookAuthor === 'string'
+            ? body.bookAuthor.trim().slice(0, 160)
+            : 'Unknown author';
+        const hasTranscript = body.hasTranscript !== false;
+        const sourceText =
+          typeof body.sourceText === 'string'
+            ? body.sourceText.trim().slice(0, 260_000)
+            : '';
+
+        if (!sourceText) {
+          return Response.json({ error: 'No book content provided to learn.' }, { status: 400 });
+        }
+
+        const learnSchema = {
+          type: 'object',
+          properties: {
+            overview: { type: 'string', description: 'Concise 2-3 sentence summary of the book.' },
+            setting: { type: 'string', description: 'Time period, locations, atmosphere, and tone.' },
+            spoilerFreeTeaser: {
+              type: 'string',
+              description:
+                'Strictly spoiler-free 2-3 sentence intro suitable before reading Chapter 1 (premise, mood, setting only — zero twists, deaths, hidden motives, betrayals, or endings).',
+            },
+            mainPlotArc: {
+              type: 'string',
+              description: 'Clear chronological plot summary covering beginning, middle, climax, and ending (from provided text).',
+            },
+            themes: { type: 'array', items: { type: 'string' }, description: '3 to 6 core themes or ideas.' },
+            characters: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  role: { type: 'string' },
+                  summary: { type: 'string' },
+                  relationships: { type: 'string' },
+                  firstChapter: { type: 'integer' },
+                },
+                required: ['name', 'role', 'summary'],
+              },
+            },
+            chapterSummaries: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  number: { type: 'integer' },
+                  title: { type: 'string' },
+                  summary: {
+                    type: 'string',
+                    description: 'Chapter-local summary of ONLY what happens inside this chapter. Zero foreshadowing or references to later chapters.',
+                  },
+                  keyEvents: { type: 'array', items: { type: 'string' } },
+                  characters: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['number', 'title', 'summary', 'keyEvents', 'characters'],
+              },
+            },
+            keyTerms: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  term: { type: 'string' },
+                  meaning: { type: 'string' },
+                },
+                required: ['term', 'meaning'],
+              },
+            },
+          },
+          required: [
+            'overview',
+            'setting',
+            'spoilerFreeTeaser',
+            'mainPlotArc',
+            'themes',
+            'characters',
+            'chapterSummaries',
+            'keyTerms',
+          ],
+        };
+
+        const systemInstruction = [
+          `You are building a fast, accurate, reusable study memory for "${bookTitle}" by ${bookAuthor}.`,
+          hasTranscript
+            ? 'Extract facts strictly from the supplied book text. Look past blurbs/frontmatter noise to capture real characters, relationships, plot progression, chapter events, setting, and themes. Keep every entry crisp and dense so future Q&A can answer instantly.'
+            : 'Only limited metadata (title, author, description) is available. Fill concise entries carefully without inventing unverified plot details, and keep chapterSummaries empty if no chapters are provided.',
+          'STRICT SPOILER RULES FOR DIGEST: (1) spoilerFreeTeaser MUST reveal zero twists, deaths, betrayals, secret identities, or endings. (2) Every entry in chapterSummaries MUST describe ONLY events that occur within that specific chapter—NEVER add foreshadowing like "which later leads to" or mention future chapters.',
+          'Return only valid JSON matching the requested schema.',
+        ].join(' ');
+
+        const response = await callGeminiInteraction(
+          geminiKey,
+          {
+            model: 'gemini-3.5-flash-lite',
+            system_instruction: systemInstruction,
+            input: `Study this book content and produce its structured memory digest:\n\n"""\n${sourceText}\n"""`,
+            generation_config: { thinking_level: 'minimal' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: learnSchema,
+            },
+            store: false,
+          },
+          45_000
+        );
+
+        const rawJson = extractGeminiOutputText(response);
+        if (!rawJson) {
+          return Response.json(
+            { error: 'The learning step returned an empty summary. Please retry.' },
+            { status: 502 }
+          );
+        }
+
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        } catch {
+          return Response.json(
+            { error: 'Could not parse the learned book summary. Please retry.' },
+            { status: 502 }
+          );
+        }
+
+        const asStr = (v: unknown, max = 1200) =>
+          typeof v === 'string' ? v.trim().slice(0, max) : '';
+        const asStrArr = (v: unknown, limit: number, maxLen = 180) =>
+          Array.isArray(v)
+            ? v.map((x) => asStr(x, maxLen)).filter(Boolean).slice(0, limit)
+            : [];
+
+        const digest = {
+          overview: asStr(parsed.overview, 1000) || `${bookTitle} by ${bookAuthor}.`,
+          setting: asStr(parsed.setting, 500),
+          spoilerFreeTeaser: asStr(parsed.spoilerFreeTeaser, 800),
+          mainPlotArc: asStr(parsed.mainPlotArc, 2200),
+          themes: asStrArr(parsed.themes, 8, 80),
+          characters: Array.isArray(parsed.characters)
+            ? parsed.characters
+                .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+                .slice(0, 25)
+                .map((c) => ({
+                  name: asStr(c.name, 100),
+                  role: asStr(c.role, 100) || 'Character',
+                  summary: asStr(c.summary, 420),
+                  relationships: asStr(c.relationships, 260) || undefined,
+                  firstChapter:
+                    typeof c.firstChapter === 'number' && Number.isFinite(c.firstChapter) && c.firstChapter > 0
+                      ? Math.round(c.firstChapter)
+                      : undefined,
+                }))
+                .filter((c) => Boolean(c.name && c.summary))
+            : [],
+          chapterSummaries: Array.isArray(parsed.chapterSummaries)
+            ? parsed.chapterSummaries
+                .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+                .slice(0, 45)
+                .map((c, idx) => ({
+                  number:
+                    typeof c.number === 'number' && Number.isFinite(c.number) && c.number > 0
+                      ? Math.round(c.number)
+                      : idx + 1,
+                  title: asStr(c.title, 160),
+                  summary: asStr(c.summary, 460),
+                  keyEvents: asStrArr(c.keyEvents, 5, 180),
+                  characters: asStrArr(c.characters, 10, 80),
+                }))
+                .filter((c) => Boolean(c.summary))
+            : [],
+          keyTerms: Array.isArray(parsed.keyTerms)
+            ? parsed.keyTerms
+                .filter((k): k is Record<string, unknown> => Boolean(k) && typeof k === 'object')
+                .slice(0, 14)
+                .map((k) => ({
+                  term: asStr(k.term, 80),
+                  meaning: asStr(k.meaning, 260),
+                }))
+                .filter((k) => Boolean(k.term && k.meaning))
+            : [],
+        };
+
+        return Response.json({ digest });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unexpected learning error.';
+        const lower = msg.toLowerCase();
+        if (lower.includes('api_key') || lower.includes('permission_denied') || lower.includes('403')) {
+          return Response.json(
+            { error: 'Could not reach Gemini with the configured Cloudflare API key.' },
+            { status: 403 }
+          );
+        }
+        if (lower.includes('resource_exhausted') || lower.includes('429')) {
+          return Response.json(
+            { error: 'The AI companion is temporarily rate-limited. It will retry shortly.' },
+            { status: 429 }
+          );
+        }
+        console.error('[book-companion/learn] worker error:', msg);
+        return Response.json(
+          { error: 'Could not learn this book right now. Please retry.', detail: msg },
+          { status: 500 }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/book-companion') {
+      if (request.method !== 'POST') {
+        return Response.json({ error: 'Method not allowed.' }, { status: 405 });
+      }
+      const geminiKey = env.GEMINI_API_KEY?.trim();
+      if (!geminiKey) {
+        return Response.json(
+          { error: 'The AI book companion needs GEMINI_API_KEY configured in Cloudflare.' },
+          { status: 503 }
+        );
+      }
+      try {
+        const body = (await request.json()) as Record<string, unknown> | null;
+        if (!body || typeof body !== 'object') {
+          return Response.json({ error: 'Invalid request body.' }, { status: 400 });
+        }
+        const question =
+          typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+        if (!question) {
+          return Response.json({ error: 'Please enter a question about the book.' }, { status: 400 });
+        }
+
+        const rawMode = typeof body.mode === 'string' ? body.mode : 'up_to_spot';
+        const mode: 'before_reading' | 'up_to_spot' | 'full_book' =
+          rawMode === 'before_reading' || rawMode === 'up_to_spot' || rawMode === 'full_book'
+            ? rawMode
+            : 'up_to_spot';
+
+        const bookTitle =
+          typeof body.bookTitle === 'string'
+            ? body.bookTitle.trim().slice(0, 240)
+            : 'Untitled Book';
+        const bookAuthor =
+          typeof body.bookAuthor === 'string'
+            ? body.bookAuthor.trim().slice(0, 160)
+            : 'Unknown author';
+        const chapterLabel =
+          typeof body.chapterLabel === 'string' ? body.chapterLabel.trim().slice(0, 180) : '';
+        const spotPositionLabel =
+          typeof body.spotPositionLabel === 'string'
+            ? body.spotPositionLabel.trim().slice(0, 180)
+            : '';
+        const lastSentenceText =
+          typeof body.lastSentenceText === 'string'
+            ? body.lastSentenceText.trim().slice(0, 500)
+            : '';
+        const hasTranscript = body.hasTranscript !== false;
+        const hasDigest = body.hasDigest === true;
+        const contextText =
+          typeof body.contextText === 'string' ? body.contextText.trim().slice(0, 65_000) : '';
+        const targetedExcerpts =
+          typeof body.targetedExcerpts === 'string'
+            ? body.targetedExcerpts.trim().slice(0, 4_000)
+            : '';
+
+        const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
+        const historyTurns = rawHistory
+          .filter(
+            (item): item is { role: 'user' | 'assistant'; text: string } =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              ((item as { role?: unknown }).role === 'user' ||
+                (item as { role?: unknown }).role === 'assistant') &&
+              typeof (item as { text?: unknown }).text === 'string'
+          )
+          .map((item) => ({
+            role: item.role,
+            text: item.text.trim().slice(0, 2000),
+          }))
+          .filter((item) => item.text.length > 0);
+
+        const modeGuidance =
+          mode === 'before_reading'
+            ? [
+                'MODE: BEFORE READING (STRICT ZERO-SPOILER FIREWALL).',
+                '1. PURPOSE: Give a thorough, engaging orientation before the reader starts Chapter 1—covering the core premise, world/setting, mood, narrative style, major themes to watch for, historical/background context, and surface-level introductions to the starting cast.',
+                '2. ABSOLUTE SPOILER BAN: Reveal ZERO plot twists, later character arcs, hidden identities, secret motives, romances, betrayals, deaths, or endings. EVEN IF you recognize this published book from pre-training knowledge, completely ignore everything beyond the opening premise.',
+                '3. NO HINTS OR FORESHADOWING: Never tease ("keep an eye on...", "things soon turn dark for...", "little does she know...").',
+                '4. IF ASKED ABOUT LATER EVENTS OR SPOILERS: Politely decline to spoil in Before Reading mode, offer only safe thematic/premise framing, and note they can switch to Up to My Spot or Full Book.',
+              ].join('\n')
+            : mode === 'up_to_spot'
+            ? [
+                `MODE: UP TO MY SPOT (${spotPositionLabel || chapterLabel || 'Current spot'}) — HARD TEMPORAL SPOILER FIREWALL.`,
+                lastSentenceText
+                  ? `EXACT VOICE BOUNDARY: The narrator voice stopped at this exact line: "${lastSentenceText}". Treat this line as a solid brick wall in time. Everything before and including this line is KNOWN; everything after this line DOES NOT EXIST YET.`
+                  : 'EXACT VOICE BOUNDARY: Treat the supplied text as the complete universe of the story so far. Anything beyond it DOES NOT EXIST YET.',
+                '1. SUPPRESS OUTSIDE BOOK KNOWLEDGE: Even if this is a famous book you recognize from pre-training memory, you are STRICTLY FORBIDDEN from using any knowledge of later sentences in this chapter, future chapters, future character roles, secret motives, twists, deaths, betrayals, or the ending.',
+                '2. PRESENT-TENSE FRAMING ONLY: Explain characters, mysteries, and suspicions strictly as they stand up to the last voice-read sentence. Never hint, wink, or foreshadow ("for now", "at this point before...", "watch out for...", "she is secretly...").',
+                '3. BE COMPREHENSIVE WITHIN THE BOUNDARY: Give rich, thorough, well-structured answers grounded in every chapter and sentence already read—covering events in chronological order, character relationships and motives shown so far, important details/dialogue, and themes emerging so far.',
+                '4. UNREACHED CHARACTERS OR FUTURE QUESTIONS: If the reader asks about someone/something not yet reached up to the last spoken line, or asks what happens next, clearly state that the voice has not reached that part yet (referencing their current spot), refuse to spoil ahead, and invite them to switch to Full Book mode if they want spoilers.',
+              ].join('\n')
+            : [
+                'MODE: FULL BOOK (COMPLETE ANALYSIS).',
+                'Answer comprehensively using the full learned book memory and matching passages below. Connect characters, arcs, relationships, themes, payoffs, and chapter references clearly.',
+              ].join('\n');
+
+        const systemInstruction = [
+          `You are Folio's deeply knowledgeable, spoiler-disciplined reading companion for "${bookTitle}" by ${bookAuthor}.`,
+          modeGuidance,
+          hasTranscript
+            ? mode === 'up_to_spot'
+              ? 'Ground every single plot fact, character detail, and timeline point strictly in the supplied read-so-far text and passages—never invent or pull from unread sections.'
+              : hasDigest
+              ? 'Answer promptly and comprehensively from the pre-learned book memory and matching passages provided without violating the mode spoiler rules.'
+              : 'Ground every answer thoroughly in the supplied excerpt and state clearly if a detail is absent.'
+            : 'No full text transcript is attached yet. Answer carefully from the available metadata and chapter position without spoiling ahead.',
+          'Formatting: Write naturally, clearly, and thoroughly so answers work well both on screen and read aloud by a narrator voice. Use short paragraphs or clean numbered/plain points when helpful, and avoid markdown headers (#), tables, or code fences.',
+        ].join('\n\n');
+
+        const contextParts: string[] = [];
+        if (contextText) {
+          contextParts.push(
+            `${
+              mode === 'up_to_spot'
+                ? 'Authorized book text strictly up to the last sentence the voice read'
+                : hasDigest
+                ? 'Pre-learned book memory'
+                : 'Book excerpt'
+            }:\n"""\n${contextText}\n"""`
+          );
+        }
+        if (targetedExcerpts) {
+          contextParts.push(
+            `Relevant passages strictly within allowed reading scope:\n"""\n${targetedExcerpts}\n"""`
+          );
+        }
+        const contextBlock =
+          contextParts.length > 0 ? contextParts.join('\n\n') : 'No book text excerpt is available.';
+
+        const normalizedHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+        for (const turn of historyTurns) {
+          if (normalizedHistory.length === 0 && turn.role !== 'user') continue;
+          const prev = normalizedHistory[normalizedHistory.length - 1];
+          if (prev && prev.role === turn.role) {
+            normalizedHistory[normalizedHistory.length - 1] = turn;
+          } else {
+            normalizedHistory.push(turn);
+          }
+        }
+        if (
+          normalizedHistory.length > 0 &&
+          normalizedHistory[normalizedHistory.length - 1].role === 'user'
+        ) {
+          normalizedHistory.pop();
+        }
+
+        const inputMessages: Array<{
+          type: 'user_input' | 'model_output';
+          content: Array<{ type: 'text'; text: string }>;
+        }> = [];
+
+        if (normalizedHistory.length === 0) {
+          inputMessages.push({
+            type: 'user_input',
+            content: [{ type: 'text', text: `${contextBlock}\n\nReader question: ${question}` }],
+          });
+        } else {
+          inputMessages.push({
+            type: 'user_input',
+            content: [
+              {
+                type: 'text',
+                text: `${contextBlock}\n\nReader question: ${normalizedHistory[0].text}`,
+              },
+            ],
+          });
+          for (let i = 1; i < normalizedHistory.length; i += 1) {
+            const turn = normalizedHistory[i];
+            inputMessages.push({
+              type: turn.role === 'user' ? 'user_input' : 'model_output',
+              content: [{ type: 'text', text: turn.text }],
+            });
+          }
+          inputMessages.push({
+            type: 'user_input',
+            content: [{ type: 'text', text: question }],
+          });
+        }
+
+        const response = await callGeminiInteraction(
+          geminiKey,
+          {
+            model: 'gemini-helium',
+            system_instruction: systemInstruction,
+            input: inputMessages,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          },
+          35_000
+        );
+
+        const answer = extractGeminiOutputText(response);
+        if (!answer) {
+          return Response.json(
+            { error: 'The companion returned an empty response. Please try asking again.' },
+            { status: 502 }
+          );
+        }
+
+        return Response.json({ answer, mode });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unexpected companion error.';
+        const lower = msg.toLowerCase();
+        if (lower.includes('api_key') || lower.includes('permission_denied') || lower.includes('403')) {
+          return Response.json(
+            { error: 'Could not reach Gemini with the configured Cloudflare API key.' },
+            { status: 403 }
+          );
+        }
+        if (lower.includes('resource_exhausted') || lower.includes('429')) {
+          return Response.json(
+            { error: 'The AI companion is temporarily rate-limited. Please wait a moment and try again.' },
+            { status: 429 }
+          );
+        }
+        console.error('[book-companion] worker error:', msg);
+        return Response.json(
+          { error: 'Could not get an answer right now. Please try again.', detail: msg },
+          { status: 500 }
         );
       }
     }

@@ -7,8 +7,8 @@ export interface NeuralSpeechParams {
 
 const MAX_BLOB_CACHE_ENTRIES = 120;
 const MAX_BLOCK_CACHE_ENTRIES = 24;
-const REQUEST_TIMEOUT_MS = 12_000;
-const BLOCK_REQUEST_TIMEOUT_MS = 16_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+const BLOCK_REQUEST_TIMEOUT_MS = 26_000;
 const MAX_CONCURRENT_REQUESTS = 3;
 const MAX_CONCURRENT_PREFETCH = 2;
 const MAX_CONCURRENT_BLOCK_REQUESTS = 2;
@@ -1043,9 +1043,12 @@ async function fetchAndCompactSpeechBlock(
       if (!res.ok) {
         let msg = 'Could not load neural voice audio.';
         try {
-          const data = (await res.json()) as { error?: string };
+          const data = (await res.json()) as { error?: string; detail?: string };
           if (typeof data?.error === 'string' && data.error.trim()) {
             msg = data.error.trim();
+          }
+          if (typeof data?.detail === 'string' && data.detail.trim()) {
+            console.warn('[neuralTts] block synthesis detail:', data.detail.trim());
           }
         } catch {
           // Ignore JSON parse failure

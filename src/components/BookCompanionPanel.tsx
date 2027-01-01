@@ -366,17 +366,40 @@ export function BookCompanionPanel({
           : '';
 
       try {
-        void priorTurns;
-        const localAnswer = targetedExcerpts.trim()
-          ? `Here are the closest passages from "${book.title}"${
-              reqContext.chapterLabel ? ` (${reqContext.chapterLabel})` : ''
-            }:\n\n${targetedExcerpts.trim()}\n\n(AI companion chat requires a backend server, which is turned off in this standalone version.)`
-          : `AI companion chat requires a backend server, which is turned off in this standalone version. Try searching for a specific name, word, or phrase from "${book.title}" to pull matching passages locally.`;
+        const res = await fetch('/api/book-companion', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: trimmed,
+            mode: effectiveMode,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            chapterLabel: reqContext.chapterLabel,
+            spotPositionLabel: reqContext.spotPositionLabel,
+            lastSentenceText: reqContext.lastSentenceText,
+            hasTranscript: reqContext.hasTranscript,
+            hasDigest: Boolean(digest),
+            contextText: reqContext.contextText,
+            targetedExcerpts,
+            history: priorTurns,
+          }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          answer?: string;
+          error?: string;
+        };
+
+        if (!res.ok || !payload.answer) {
+          throw new Error(
+            payload.error || 'Could not get an answer from the companion right now.'
+          );
+        }
 
         const replyMsg: BookCompanionMessage = {
           id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'assistant',
-          text: localAnswer,
+          text: payload.answer.trim(),
           mode: effectiveMode,
           chapterLabel: reqContext.chapterLabel || undefined,
           createdAt: Date.now(),
@@ -404,7 +427,7 @@ export function BookCompanionPanel({
           const msg =
             err instanceof Error
               ? err.message
-              : 'Unable to search this book right now.';
+              : 'Could not reach the reading companion right now.';
           setError(msg);
         }
       } finally {

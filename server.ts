@@ -3162,6 +3162,92 @@ async function startServer() {
     });
   });
 
+  let cachedGeminiAudioClient: GoogleGenAI | null = null;
+  const getGeminiAudioClient = (): GoogleGenAI | null => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) return null;
+    if (!cachedGeminiAudioClient) {
+      cachedGeminiAudioClient = new GoogleGenAI({
+        apiKey,
+        apiVersion: 'v1beta',
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+    }
+    return cachedGeminiAudioClient;
+  };
+
+  const mapProfileToGeminiVoice = (profileId: string): { voice: string; language: string } => {
+    const id = (profileId || '').toLowerCase();
+    const language =
+      id.endsWith('-gb')
+        ? 'en-GB'
+        : id.endsWith('-au')
+        ? 'en-AU'
+        : id.endsWith('-ie')
+        ? 'en-IE'
+        : id.endsWith('-ca')
+        ? 'en-CA'
+        : 'en-US';
+    if (id.includes('andrew') || id.includes('brian') || id.includes('noah')) {
+      return { voice: 'Charon', language };
+    }
+    if (id.includes('marcus') || id.includes('roger') || id.includes('arthur')) {
+      return { voice: 'Fenrir', language };
+    }
+    if (id.includes('guy') || id.includes('eric') || id.includes('steffan') || id.includes('thomas') || id.includes('oliver') || id.includes('liam') || id.includes('william')) {
+      return { voice: 'Puck', language };
+    }
+    if (id.includes('emma') || id.includes('libby') || id.includes('hollie') || id.includes('chloe') || id.includes('aoife') || id.includes('emily') || id.includes('sienna')) {
+      return { voice: 'Zephyr', language };
+    }
+    return { voice: 'Kore', language };
+  };
+
+  const synthesizeGeminiTtsFallback = async (
+    text: string,
+    profileId: string,
+    clampedRate: number
+  ): Promise<{ dataBase64: string; mimeType: string }> => {
+    const audioAi = getGeminiAudioClient();
+    if (!audioAi) {
+      throw new Error('GEMINI_API_KEY is not configured.');
+    }
+    const { voice, language } = mapProfileToGeminiVoice(profileId);
+    const paceHint =
+      clampedRate >= 1.35
+        ? 'Brisk, fluent audiobook narrator, smooth steady flow with minimal pauses at full stops'
+        : clampedRate <= 0.85
+        ? 'Calm, unhurried audiobook narrator, smooth steady flow'
+        : 'Warm, fluent audiobook narrator, smooth steady flow with minimal pauses at full stops';
+
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: paceHint,
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [{ language, voice }],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      throw new Error('Gemini TTS returned no audio data.');
+    }
+    return { dataBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  };
+
   const handleFreeTtsSpeak = async (req: Request, res: Response) => {
     const source = req.method === 'POST' ? req.body ?? {} : req.query;
     const rawText = typeof source.text === 'string' ? source.text.trim() : '';
@@ -3175,14 +3261,24 @@ async function startServer() {
         : 'clara-us';
     const rate = Number(source.rate ?? 1.5);
     const pitch = Number(source.pitch ?? 1.0);
+    const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 1.5));
 
     try {
-      const audioBuf = await synthesizeFreeNeuralAudio(rawText, profileId, rate, pitch);
+      let audioBuf: Buffer;
+      let contentType = 'audio/mpeg';
+      try {
+        audioBuf = await synthesizeFreeNeuralAudio(rawText, profileId, rate, pitch);
+      } catch (edgeErr) {
+        if (!getGeminiAudioClient()) throw edgeErr;
+        const gemAudio = await synthesizeGeminiTtsFallback(rawText.slice(0, 1800), profileId, clampedRate);
+        audioBuf = Buffer.from(gemAudio.dataBase64, 'base64');
+        contentType = gemAudio.mimeType || 'audio/wav';
+      }
       if (res.headersSent || res.writableEnded || res.destroyed) return;
 
       const total = audioBuf.byteLength;
       const rangeHeader = req.headers.range;
-      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Type', contentType);
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader(
         'Cache-Control',
@@ -3209,10 +3305,12 @@ async function startServer() {
       res.setHeader('Content-Length', String(total));
       res.end(audioBuf);
     } catch (err) {
-      console.error('[free-tts] synthesis error:', err instanceof Error ? err.message : err);
+      const detail = err instanceof Error ? err.message : 'Unknown synthesis error.';
+      console.error('[free-tts] synthesis error:', detail);
       if (!res.headersSent) {
         res.status(502).json({
           error: 'Could not generate voice audio right now. Please try again.',
+          detail,
         });
       }
     }
@@ -3223,6 +3321,7 @@ async function startServer() {
 
   interface BlockSynthesisResult {
     audioBase64: string;
+    contentType?: string;
     boundaries: Array<[number, number]>;
   }
   const TTS_BLOCK_CACHE = new Map<string, BlockSynthesisResult>();
@@ -3350,7 +3449,7 @@ async function startServer() {
         TTS_BLOCK_CACHE.set(cacheKey, cached);
         res.json({
           audioBase64: cached.audioBase64,
-          contentType: 'audio/mpeg',
+          contentType: cached.contentType || 'audio/mpeg',
           boundaries: cached.boundaries,
         });
         return;
@@ -3369,11 +3468,30 @@ async function startServer() {
                 rateStr,
                 pitchStr
               );
-              storeTtsBlockCache(cacheKey, result);
-              return result;
+              const normalized: BlockSynthesisResult = {
+                audioBase64: result.audioBase64,
+                contentType: 'audio/mpeg',
+                boundaries: result.boundaries,
+              };
+              storeTtsBlockCache(cacheKey, normalized);
+              return normalized;
             } catch (err) {
               lastErr = err;
             }
+          }
+          if (getGeminiAudioClient()) {
+            const gemAudio = await synthesizeGeminiTtsFallback(
+              cleanText,
+              profileId,
+              clampedRate
+            );
+            const fallbackResult: BlockSynthesisResult = {
+              audioBase64: gemAudio.dataBase64,
+              contentType: gemAudio.mimeType || 'audio/wav',
+              boundaries: [],
+            };
+            storeTtsBlockCache(cacheKey, fallbackResult);
+            return fallbackResult;
           }
           throw lastErr instanceof Error ? lastErr : new Error('Neural voice synthesis failed.');
         })().finally(() => {
@@ -3387,14 +3505,16 @@ async function startServer() {
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.json({
         audioBase64: result.audioBase64,
-        contentType: 'audio/mpeg',
+        contentType: result.contentType || 'audio/mpeg',
         boundaries: result.boundaries,
       });
     } catch (err) {
-      console.error('[free-tts] block synthesis error:', err instanceof Error ? err.message : err);
+      const detail = err instanceof Error ? err.message : 'Unknown synthesis error.';
+      console.error('[free-tts] block synthesis error:', detail);
       if (!res.headersSent) {
         res.status(502).json({
           error: 'Could not generate voice audio right now. Please try again.',
+          detail,
         });
       }
     }

@@ -98,7 +98,9 @@ class BookLearnerService {
   }
 
   private isDigestFresh(digest: BookDigest | null): digest is BookDigest {
-    return Boolean(digest && digest.version === DIGEST_VERSION && digest.overview);
+    if (!digest || digest.version !== DIGEST_VERSION || !digest.overview) return false;
+    if (digest.overview.includes('is indexed locally in your browser')) return false;
+    return true;
   }
 
   /**
@@ -300,18 +302,27 @@ class BookLearnerService {
 
     const payload = buildLearnSourceText(book, chapters);
 
-    const chapterSummaries = chapters
-      .slice(0, 12)
-      .map((ch, idx) => ch.title?.trim() || `Chapter ${idx + 1}`);
+    const res = await fetch('/api/book-companion/learn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookTitle: book.title,
+        bookAuthor: book.author,
+        hasTranscript: payload.hasTranscript,
+        sourceText: payload.sourceText,
+      }),
+    });
 
-    const summaryText = payload.hasTranscript
-      ? `${book.title} by ${book.author} (${payload.chapterCount} ${
-          payload.chapterCount === 1 ? 'section' : 'sections'
-        }) is indexed locally in your browser. Chapter list: ${chapterSummaries.join(', ')}.`
-      : `${book.title} by ${book.author} (${payload.chapterCount} ${
-          payload.chapterCount === 1 ? 'section' : 'sections'
-        }).`;
+    const data = (await res.json().catch(() => ({}))) as {
+      digest?: Partial<BookDigest>;
+      error?: string;
+    };
 
+    if (!res.ok || !data.digest || !data.digest.overview) {
+      throw new Error(data.error || 'Could not learn this book right now.');
+    }
+
+    const remote = data.digest;
     const finalDigest: BookDigest = {
       bookId: book.id,
       bookTitle: book.title,
@@ -320,20 +331,14 @@ class BookLearnerService {
       learnedAt: Date.now(),
       chapterCount: payload.chapterCount,
       coverageNote: payload.coverageNote,
-      overview: summaryText,
-      setting: '',
-      spoilerFreeTeaser: `${book.title} by ${book.author}.`,
-      mainPlotArc: '',
-      themes: [],
-      characters: [],
-      chapterSummaries: chapters.slice(0, 24).map((ch, idx) => ({
-        number: ch.number ?? idx + 1,
-        title: ch.title?.trim() || `Chapter ${idx + 1}`,
-        summary: '',
-        keyEvents: [],
-        characters: [],
-      })),
-      keyTerms: [],
+      overview: remote.overview || `${book.title} by ${book.author}.`,
+      setting: remote.setting || '',
+      spoilerFreeTeaser: remote.spoilerFreeTeaser || `${book.title} by ${book.author}.`,
+      mainPlotArc: remote.mainPlotArc || '',
+      themes: Array.isArray(remote.themes) ? remote.themes : [],
+      characters: Array.isArray(remote.characters) ? remote.characters : [],
+      chapterSummaries: Array.isArray(remote.chapterSummaries) ? remote.chapterSummaries : [],
+      keyTerms: Array.isArray(remote.keyTerms) ? remote.keyTerms : [],
     };
 
     if (!this.booksById.has(book.id)) return;
