@@ -8,7 +8,7 @@ export interface NeuralSpeechParams {
 const MAX_BLOB_CACHE_ENTRIES = 120;
 const MAX_BLOCK_CACHE_ENTRIES = 24;
 const REQUEST_TIMEOUT_MS = 20_000;
-const BLOCK_REQUEST_TIMEOUT_MS = 26_000;
+const BLOCK_REQUEST_TIMEOUT_MS = 28_000;
 const MAX_CONCURRENT_REQUESTS = 3;
 const MAX_CONCURRENT_PREFETCH = 2;
 const MAX_CONCURRENT_BLOCK_REQUESTS = 2;
@@ -846,7 +846,11 @@ interface NormalizedBlockParams {
 }
 
 function normalizeBlockParams(params: NeuralSpeechBlockParams): NormalizedBlockParams {
-  const text = params.text.replace(/\s+/g, ' ').trim().slice(0, 1600);
+  const text = params.text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1600);
   const profileId = (params.profileId || 'clara-us').trim() || 'clara-us';
   const rate = Math.max(
     0.6,

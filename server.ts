@@ -3047,7 +3047,8 @@ async function startServer() {
 
   const escapeSsmlText = (raw: string): string =>
     raw
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFFE\uFFFF]/g, '')
+      .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -3345,8 +3346,8 @@ async function startServer() {
     pitchStr: string
   ): Promise<BlockSynthesisResult> => {
     const tts = new MsEdgeTTS({
-      connectionTimeoutMs: 6_000,
-      synthesisTimeoutMs: 14_000,
+      connectionTimeoutMs: 8_000,
+      synthesisTimeoutMs: 24_000,
     });
     try {
       return await Promise.race([
@@ -3405,7 +3406,7 @@ async function startServer() {
           };
         })(),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Neural voice block request timed out.')), 14_000)
+          setTimeout(() => reject(new Error('Neural voice block request timed out.')), 24_000)
         ),
       ]);
     } finally {
@@ -3480,18 +3481,24 @@ async function startServer() {
             }
           }
           if (getGeminiAudioClient()) {
-            const gemAudio = await synthesizeGeminiTtsFallback(
-              cleanText,
-              profileId,
-              clampedRate
-            );
-            const fallbackResult: BlockSynthesisResult = {
-              audioBase64: gemAudio.dataBase64,
-              contentType: gemAudio.mimeType || 'audio/wav',
-              boundaries: [],
-            };
-            storeTtsBlockCache(cacheKey, fallbackResult);
-            return fallbackResult;
+            try {
+              const gemAudio = await synthesizeGeminiTtsFallback(
+                cleanText,
+                profileId,
+                clampedRate
+              );
+              const fallbackResult: BlockSynthesisResult = {
+                audioBase64: gemAudio.dataBase64,
+                contentType: gemAudio.mimeType || 'audio/wav',
+                boundaries: [],
+              };
+              storeTtsBlockCache(cacheKey, fallbackResult);
+              return fallbackResult;
+            } catch (gemErr) {
+              const edgeMsg = lastErr instanceof Error ? lastErr.message : 'Edge TTS failed.';
+              const gemMsg = gemErr instanceof Error ? gemErr.message : 'Gemini TTS failed.';
+              throw new Error(`Edge: ${edgeMsg} | Gemini: ${gemMsg}`);
+            }
           }
           throw lastErr instanceof Error ? lastErr : new Error('Neural voice synthesis failed.');
         })().finally(() => {

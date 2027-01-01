@@ -425,7 +425,8 @@ async function generateSecMsGecToken(): Promise<string> {
 
 function escapeSsmlText(raw: string): string {
   return raw
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFFE\uFFFF]/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -535,25 +536,29 @@ async function synthesizeEdgeAudio(
   const decoder = new TextDecoder();
   const audioChunks: Uint8Array[] = [];
   const boundaries: Array<[number, number]> = [];
-  const timeoutMs = enableSentenceBoundaries ? 8_000 : 6_500;
+  const idleTimeoutMs = enableSentenceBoundaries ? 9_500 : 7_500;
+  const maxTotalTimeoutMs = enableSentenceBoundaries ? 24_000 : 14_000;
 
   return await new Promise<EdgeSynthOutput>((resolve, reject) => {
     let settled = false;
-    const timeoutId = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        ws.close();
-      } catch {
-        // Ignore
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearAllTimers = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
       }
-      reject(new Error('Edge TTS synthesis timed out.'));
-    }, timeoutMs);
+      if (totalTimer !== null) {
+        clearTimeout(totalTimer);
+        totalTimer = null;
+      }
+    };
 
     const finishError = (err: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeoutId);
+      clearAllTimers();
       try {
         ws.close();
       } catch {
@@ -562,10 +567,23 @@ async function synthesizeEdgeAudio(
       reject(err);
     };
 
+    const resetIdleTimer = () => {
+      if (settled) return;
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        finishError(new Error('Edge TTS synthesis stalled (idle timeout).'));
+      }, idleTimeoutMs);
+    };
+
+    totalTimer = setTimeout(() => {
+      finishError(new Error('Edge TTS synthesis timed out.'));
+    }, maxTotalTimeoutMs);
+    resetIdleTimer();
+
     const finishSuccess = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeoutId);
+      clearAllTimers();
       try {
         ws.close();
       } catch {
@@ -580,6 +598,7 @@ async function synthesizeEdgeAudio(
     };
 
     ws.addEventListener('message', (event: MessageEvent) => {
+      resetIdleTimer();
       if (typeof event.data === 'string') {
         if (event.data.includes('Path:turn.end')) {
           finishSuccess();
@@ -1044,19 +1063,25 @@ export default {
           }
           const geminiKey = env.GEMINI_API_KEY?.trim();
           if (geminiKey) {
-            const gemAudio = await synthesizeGeminiTtsFallback(
-              geminiKey,
-              cleanText,
-              profileId,
-              clampedRate
-            );
-            const payload: WorkerBlockResult = {
-              audioBase64: gemAudio.dataBase64,
-              contentType: gemAudio.mimeType || 'audio/wav',
-              boundaries: [],
-            };
-            storeWorkerBlockCache(memKey, payload);
-            return payload;
+            try {
+              const gemAudio = await synthesizeGeminiTtsFallback(
+                geminiKey,
+                cleanText,
+                profileId,
+                clampedRate
+              );
+              const payload: WorkerBlockResult = {
+                audioBase64: gemAudio.dataBase64,
+                contentType: gemAudio.mimeType || 'audio/wav',
+                boundaries: [],
+              };
+              storeWorkerBlockCache(memKey, payload);
+              return payload;
+            } catch (gemErr) {
+              const edgeMsg = lastErr instanceof Error ? lastErr.message : 'Edge TTS failed.';
+              const gemMsg = gemErr instanceof Error ? gemErr.message : 'Gemini TTS failed.';
+              throw new Error(`Edge: ${edgeMsg} | Gemini: ${gemMsg}`);
+            }
           }
           throw lastErr instanceof Error ? lastErr : new Error('Unknown synthesis error.');
         })().finally(() => {

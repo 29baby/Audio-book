@@ -66,8 +66,8 @@ interface SpeechBlockSpec {
   items: SpeechBlockItem[];
 }
 
-const MAX_BLOCK_CHARS = 1100;
-const MAX_BLOCK_SENTENCES = 18;
+const MAX_BLOCK_CHARS = 520;
+const MAX_BLOCK_SENTENCES = 8;
 const PARAGRAPH_SPLIT_THRESHOLD_MS = 260;
 
 function buildSpeechBlock(
@@ -1002,7 +1002,7 @@ export function useAudioEngine({
       const prefetchBlocksFrom = (startIdx: number) => {
         let cursor = startIdx;
         let queuedBlocks = 0;
-        while (cursor < spans.length && queuedBlocks < 2) {
+        while (cursor < spans.length && queuedBlocks < 3) {
           const blk = buildSpeechBlock(spans, cursor, splitOnLongParagraphPause);
           if (!blk) break;
           prefetchNeuralSpeechBlock({
@@ -1015,7 +1015,7 @@ export function useAudioEngine({
           cursor = blk.endIdx + 1;
           queuedBlocks++;
         }
-        if (queuedBlocks < 2 && targetChIdx + 1 < chapters.length) {
+        if (queuedBlocks < 3 && targetChIdx + 1 < chapters.length) {
           const nextChapter = chapters[targetChIdx + 1];
           if (nextChapter && nextChapter.paragraphs?.length) {
             const nextChapterSpans = buildChapterSentences(nextChapter);
@@ -1176,7 +1176,53 @@ export function useAudioEngine({
       prefetchBlocksFrom(activeBlock.endIdx + 1);
       void (async () => {
         try {
-          const blockResult = await currentBlockPromise;
+          let blockResult: NeuralSpeechBlockResult;
+          try {
+            blockResult = await currentBlockPromise;
+          } catch (firstErr) {
+            if (firstErr instanceof DOMException && firstErr.name === 'AbortError') throw firstErr;
+            if (
+              abortController.signal.aborted ||
+              sessionId !== speechSessionRef.current ||
+              !isPlayingRef.current ||
+              loadedBookIdRef.current !== targetBookId
+            ) {
+              return;
+            }
+            // Brief retry on transient network/synthesis hiccups before giving up
+            await new Promise((r) => window.setTimeout(r, 650));
+            if (
+              abortController.signal.aborted ||
+              sessionId !== speechSessionRef.current ||
+              !isPlayingRef.current ||
+              loadedBookIdRef.current !== targetBookId
+            ) {
+              return;
+            }
+            if (activeBlock.items.length > 2) {
+              const smallerItems = activeBlock.items.slice(0, 2);
+              const smallerText = smallerItems.map((it) => it.text).join(' ');
+              const smallerRes = await fetchNeuralSpeechBlock(
+                {
+                  text: smallerText,
+                  profileId,
+                  rate,
+                  pitch,
+                  sentencePauseMs: sentencePause,
+                },
+                abortController.signal
+              );
+              activeBlock.items = smallerItems;
+              activeBlock.endIdx = smallerItems[smallerItems.length - 1].sentIdx;
+              activeBlock.text = smallerText;
+              blockResult = smallerRes;
+            } else {
+              blockResult = await fetchNeuralSpeechBlock(
+                blockRequestParams,
+                abortController.signal
+              );
+            }
+          }
 
           if (
             abortController.signal.aborted ||
@@ -1975,7 +2021,7 @@ export function useAudioEngine({
       setIsBuffering(false);
       // Keep upcoming continuous speech blocks warmed so block transitions never stall
       const nowTick = Date.now();
-      if (nowTick - lastRollingPrefetchAtRef.current >= 2000) {
+      if (nowTick - lastRollingPrefetchAtRef.current >= 1200) {
         lastRollingPrefetchAtRef.current = nowTick;
         const chList = effectiveChaptersRef.current;
         const chObj = chList[active.chIdx];
@@ -1989,7 +2035,7 @@ export function useAudioEngine({
 
           let cursor = active.batchEndSentIdx + 1;
           let queuedBlocks = 0;
-          while (cursor < allSpans.length && queuedBlocks < 2) {
+          while (cursor < allSpans.length && queuedBlocks < 3) {
             const blk = buildSpeechBlock(allSpans, cursor, splitOnLongParagraphPause);
             if (!blk) break;
             prefetchNeuralSpeechBlock({
@@ -2002,7 +2048,7 @@ export function useAudioEngine({
             cursor = blk.endIdx + 1;
             queuedBlocks++;
           }
-          if (queuedBlocks < 2 && active.chIdx + 1 < chList.length) {
+          if (queuedBlocks < 3 && active.chIdx + 1 < chList.length) {
             const nextChObj = chList[active.chIdx + 1];
             if (nextChObj && nextChObj.paragraphs?.length) {
               const nextSpans = buildChapterSentences(nextChObj);
