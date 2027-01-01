@@ -3221,6 +3221,185 @@ async function startServer() {
   app.get('/api/free-tts/speak', handleFreeTtsSpeak);
   app.post('/api/free-tts/speak', handleFreeTtsSpeak);
 
+  interface BlockSynthesisResult {
+    audioBase64: string;
+    boundaries: Array<[number, number]>;
+  }
+  const TTS_BLOCK_CACHE = new Map<string, BlockSynthesisResult>();
+  const TTS_BLOCK_IN_FLIGHT = new Map<string, Promise<BlockSynthesisResult>>();
+  const MAX_TTS_BLOCK_CACHE_ITEMS = 40;
+
+  const storeTtsBlockCache = (key: string, val: BlockSynthesisResult) => {
+    if (TTS_BLOCK_CACHE.has(key)) TTS_BLOCK_CACHE.delete(key);
+    TTS_BLOCK_CACHE.set(key, val);
+    while (TTS_BLOCK_CACHE.size > MAX_TTS_BLOCK_CACHE_ITEMS) {
+      const oldest = TTS_BLOCK_CACHE.keys().next().value;
+      if (oldest === undefined) break;
+      TTS_BLOCK_CACHE.delete(oldest);
+    }
+  };
+
+  const synthesizeVoiceBlockAttempt = async (
+    escaped: string,
+    voiceName: string,
+    rateStr: string,
+    pitchStr: string
+  ): Promise<BlockSynthesisResult> => {
+    const tts = new MsEdgeTTS({
+      connectionTimeoutMs: 6_000,
+      synthesisTimeoutMs: 14_000,
+    });
+    try {
+      return await Promise.race([
+        (async () => {
+          await tts.setMetadata(
+            voiceName,
+            OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3,
+            {
+              sentenceBoundaryEnabled: true,
+              wordBoundaryEnabled: false,
+            }
+          );
+          const { audioStream, metadataStream } = tts.toStream(escaped, {
+            rate: rateStr,
+            pitch: pitchStr,
+          });
+          const chunks: Buffer[] = [];
+          const boundaries: Array<[number, number]> = [];
+          if (metadataStream) {
+            metadataStream.on('data', (metaChunk: Buffer | Uint8Array) => {
+              try {
+                const parsed = JSON.parse(metaChunk.toString()) as {
+                  Metadata?: Array<{
+                    Type?: string;
+                    Data?: { Offset?: number; Duration?: number };
+                  }>;
+                };
+                if (Array.isArray(parsed?.Metadata)) {
+                  for (const item of parsed.Metadata) {
+                    if (item?.Type === 'SentenceBoundary' && item.Data) {
+                      const offsetMs = Math.max(0, Math.round(Number(item.Data.Offset || 0) / 10000));
+                      const durMs = Math.max(0, Math.round(Number(item.Data.Duration || 0) / 10000));
+                      boundaries.push([offsetMs, durMs]);
+                    }
+                  }
+                }
+              } catch {
+                // Ignore malformed metadata frame
+              }
+            });
+          }
+          await new Promise<void>((resolve, reject) => {
+            audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
+            audioStream.on('end', () => resolve());
+            audioStream.on('error', (err: Error) => reject(err));
+          });
+          const buf = Buffer.concat(chunks);
+          if (buf.byteLength < 64) {
+            throw new Error('Free neural voice returned an empty audio stream.');
+          }
+          return {
+            audioBase64: buf.toString('base64'),
+            boundaries,
+          };
+        })(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Neural voice block request timed out.')), 14_000)
+        ),
+      ]);
+    } finally {
+      try {
+        tts.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  };
+
+  app.post('/api/free-tts/speak-block', async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!rawText) {
+      res.status(400).json({ error: 'Missing text for narration.' });
+      return;
+    }
+    const profileId =
+      typeof body.profileId === 'string' && body.profileId.trim()
+        ? body.profileId.trim()
+        : 'clara-us';
+    const rate = Number(body.rate ?? 1.5);
+    const pitch = Number(body.pitch ?? 1.0);
+
+    const entry = FREE_NEURAL_VOICE_MAP[profileId] ?? FREE_NEURAL_VOICE_MAP['clara-us'];
+    const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 1.5));
+    const clampedPitch = Math.max(0.7, Math.min(1.35, Number.isFinite(pitch) ? pitch : 1.0));
+    const ratePct = Math.round((clampedRate - 1) * 100);
+    const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
+    const pitchHz = (entry.basePitchHz ?? 0) + Math.round((clampedPitch - 1) * 60);
+    const clampedHz = Math.max(-45, Math.min(45, pitchHz));
+    const pitchStr = `${clampedHz >= 0 ? '+' : ''}${clampedHz}Hz`;
+    const cleanText = rawText.slice(0, 1600);
+    const cacheKey = `blk|${entry.voiceName}|${rateStr}|${pitchStr}|${cleanText}`;
+
+    try {
+      const cached = TTS_BLOCK_CACHE.get(cacheKey);
+      if (cached) {
+        TTS_BLOCK_CACHE.delete(cacheKey);
+        TTS_BLOCK_CACHE.set(cacheKey, cached);
+        res.json({
+          audioBase64: cached.audioBase64,
+          contentType: 'audio/mpeg',
+          boundaries: cached.boundaries,
+        });
+        return;
+      }
+
+      let pending = TTS_BLOCK_IN_FLIGHT.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          const escaped = escapeSsmlText(cleanText);
+          let lastErr: unknown = null;
+          for (const candidateVoice of [entry.voiceName, entry.fallbackVoice]) {
+            try {
+              const result = await synthesizeVoiceBlockAttempt(
+                escaped,
+                candidateVoice,
+                rateStr,
+                pitchStr
+              );
+              storeTtsBlockCache(cacheKey, result);
+              return result;
+            } catch (err) {
+              lastErr = err;
+            }
+          }
+          throw lastErr instanceof Error ? lastErr : new Error('Neural voice synthesis failed.');
+        })().finally(() => {
+          TTS_BLOCK_IN_FLIGHT.delete(cacheKey);
+        });
+        TTS_BLOCK_IN_FLIGHT.set(cacheKey, pending);
+      }
+
+      const result = await pending;
+      if (res.headersSent || res.writableEnded || res.destroyed) return;
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.json({
+        audioBase64: result.audioBase64,
+        contentType: 'audio/mpeg',
+        boundaries: result.boundaries,
+      });
+    } catch (err) {
+      console.error('[free-tts] block synthesis error:', err instanceof Error ? err.message : err);
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: 'Could not generate voice audio right now. Please try again.',
+        });
+      }
+    }
+  });
+
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {

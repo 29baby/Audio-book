@@ -31,11 +31,16 @@ import {
   type FavoriteGenre,
   type UserProfileRecord,
 } from '../services/userProfileService';
-import type { DailyListeningLog, VoiceEngine } from '../types/audiobook';
+import type {
+  Audiobook,
+  BookProgress,
+  DailyListeningLog,
+  VoiceEngine,
+} from '../types/audiobook';
 import { formatDuration } from '../utils/textAndTime';
 import { AuthPanel } from './AuthPanel';
 import { ListeningRhythmYearView } from './ListeningRhythmYearView';
-import { VinylCollectionCard } from './VinylCollectionCard';
+import { ReadingChallengeCard } from './ReadingChallengeCard';
 
 interface ProfileViewProps {
   authReady: boolean;
@@ -46,6 +51,10 @@ interface ProfileViewProps {
   cloudSyncError?: string | null;
   onRetrySync?: () => void;
   listeningEvents?: ListeningEventRecord[];
+  books?: Audiobook[];
+  progressByBookId?: Record<string, BookProgress>;
+  onOpenBook?: (book: Audiobook) => void;
+  onMarkBookFinished?: (bookId: string) => void;
   importedCount: number;
   bookmarkCount: number;
   minutesToday: number;
@@ -86,6 +95,10 @@ export function ProfileView({
   cloudSyncError = null,
   onRetrySync,
   listeningEvents = [],
+  books = [],
+  progressByBookId = {},
+  onOpenBook,
+  onMarkBookFinished,
   importedCount,
   bookmarkCount,
   minutesToday,
@@ -537,8 +550,15 @@ export function ProfileView({
         />
       </section>
 
-      {/* Vinyl Collection & Custom Uploads */}
-      <VinylCollectionCard onShowToast={onShowToast} />
+      {/* Unified Reading Challenge & Monthly Finished Cover Timeline */}
+      <ReadingChallengeCard
+        userId={user.uid}
+        books={books}
+        progressByBookId={progressByBookId}
+        onOpenBook={onOpenBook}
+        onMarkBookFinished={onMarkBookFinished}
+        onShowToast={onShowToast}
+      />
 
       {/* Saved Profile Form */}
       <form

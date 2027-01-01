@@ -12,13 +12,13 @@ import {
   subscribeVinylState,
 } from '../services/vinylDiscStore';
 import {
+  clearPendingBlockPrefetches,
   clearPendingNeuralPrefetches,
-  fetchNeuralSpeechBlob,
-  getCachedNeuralSpeechBlob,
-  getCachedNeuralSpeechPcm,
-  prefetchNeuralSpeech,
-  stitchNeuralSpeechSegments,
+  fetchNeuralSpeechBlock,
+  getCachedNeuralSpeechBlock,
+  prefetchNeuralSpeechBlock,
   stopNeuralPreview,
+  type NeuralSpeechBlockResult,
 } from '../services/neuralTts';
 import { fetchBookChaptersFromCloud } from '../services/accountSyncService';
 import { loadAudioBlob, loadBookChapters, saveBookChapters } from '../services/storage';
@@ -51,6 +51,114 @@ function stopGlobalVoicePreview() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('folio:stop-preview'));
   }
+}
+
+interface SpeechBlockItem {
+  sentIdx: number;
+  span: SentenceSpan;
+  text: string;
+}
+
+interface SpeechBlockSpec {
+  startIdx: number;
+  endIdx: number;
+  text: string;
+  items: SpeechBlockItem[];
+}
+
+const MAX_BLOCK_CHARS = 1100;
+const MAX_BLOCK_SENTENCES = 18;
+const PARAGRAPH_SPLIT_THRESHOLD_MS = 260;
+
+function buildSpeechBlock(
+  spans: SentenceSpan[],
+  startIdx: number,
+  splitOnLongParagraphPause: boolean
+): SpeechBlockSpec | null {
+  const items: SpeechBlockItem[] = [];
+  let textLen = 0;
+  let lastParaIdx: number | null = null;
+  let lastSentIdx = startIdx;
+
+  for (let idx = startIdx; idx < spans.length && items.length < MAX_BLOCK_SENTENCES; idx++) {
+    const s = spans[idx];
+    const clean = s.text.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+
+    if (items.length > 0) {
+      if (splitOnLongParagraphPause && lastParaIdx !== null && s.paragraphIndex !== lastParaIdx) {
+        break;
+      }
+      if (textLen + 1 + clean.length > MAX_BLOCK_CHARS) {
+        break;
+      }
+    }
+
+    items.push({ sentIdx: idx, span: s, text: clean });
+    textLen += (items.length > 1 ? 1 : 0) + clean.length;
+    lastParaIdx = s.paragraphIndex;
+    lastSentIdx = idx;
+  }
+
+  if (items.length === 0) return null;
+
+  return {
+    startIdx: items[0].sentIdx,
+    endIdx: lastSentIdx,
+    text: items.map((item) => item.text).join(' '),
+    items,
+  };
+}
+
+function alignBlockSegmentsToSpans(
+  items: SpeechBlockItem[],
+  result: NeuralSpeechBlockResult
+): Array<{
+  sentIdx: number;
+  span: SentenceSpan;
+  startSec: number;
+  endSec: number;
+}> {
+  if (items.length === 0) return [];
+  if (result.segments.length === items.length) {
+    return items.map((item, idx) => ({
+      sentIdx: item.sentIdx,
+      span: item.span,
+      startSec: result.segments[idx].startSec,
+      endSec: result.segments[idx].endSec,
+    }));
+  }
+
+  const totalDur =
+    result.durationSec > 0
+      ? result.durationSec
+      : result.segments.length > 0
+      ? result.segments[result.segments.length - 1].endSec
+      : items.reduce((acc, it) => acc + Math.max(0.2, it.span.estimatedDurationSec), 0);
+
+  const weights = items.map((it) => Math.max(1, it.text.length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  const aligned: Array<{
+    sentIdx: number;
+    span: SentenceSpan;
+    startSec: number;
+    endSec: number;
+  }> = [];
+
+  let cursor = 0;
+  for (let i = 0; i < items.length; i++) {
+    const share = (weights[i] / totalWeight) * totalDur;
+    const startSec = cursor;
+    const endSec = i === items.length - 1 ? totalDur : Math.min(totalDur, cursor + Math.max(0.05, share));
+    aligned.push({
+      sentIdx: items[i].sentIdx,
+      span: items[i].span,
+      startSec,
+      endSec: Math.max(startSec + 0.04, endSec),
+    });
+    cursor = endSec;
+  }
+  return aligned;
 }
 
 function configureBookAudioSessionPlayback(): void {
@@ -717,6 +825,7 @@ export function useAudioEngine({
       ttsAbortRef.current = null;
     }
     clearPendingNeuralPrefetches();
+    clearPendingBlockPrefetches();
     clearTimers();
     ttsActiveSpanRef.current = null;
     setIsBuffering(false);
@@ -874,24 +983,51 @@ export function useAudioEngine({
       }
       if (!preserveQueue) {
         clearPendingNeuralPrefetches();
+        clearPendingBlockPrefetches();
       }
-      const prefetchFrom = (startIdx: number) => {
-        let queued = 0;
-        for (let idx = startIdx; idx < spans.length && queued < 12; idx++) {
-          const s = spans[idx];
-          if (!s.text.trim()) continue;
-          prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
-          queued++;
+
+      const sentencePause = sentencePauseRef.current;
+      const splitOnLongParagraphPause = paragraphPauseRef.current > PARAGRAPH_SPLIT_THRESHOLD_MS;
+      const activeBlock = buildSpeechBlock(spans, clampedIdx, splitOnLongParagraphPause);
+      if (!activeBlock) {
+        if (targetChIdx + 1 < chapters.length) {
+          speakFrom(targetChIdx + 1, 0, preserveQueue);
+        } else {
+          persistProgress(book, targetChIdx, clampedIdx, span.estimatedStartSec, true);
+          stopAll();
         }
-        if (queued < 6 && targetChIdx + 1 < chapters.length) {
+        return;
+      }
+
+      const prefetchBlocksFrom = (startIdx: number) => {
+        let cursor = startIdx;
+        let queuedBlocks = 0;
+        while (cursor < spans.length && queuedBlocks < 2) {
+          const blk = buildSpeechBlock(spans, cursor, splitOnLongParagraphPause);
+          if (!blk) break;
+          prefetchNeuralSpeechBlock({
+            text: blk.text,
+            profileId,
+            rate,
+            pitch,
+            sentencePauseMs: sentencePause,
+          });
+          cursor = blk.endIdx + 1;
+          queuedBlocks++;
+        }
+        if (queuedBlocks < 2 && targetChIdx + 1 < chapters.length) {
           const nextChapter = chapters[targetChIdx + 1];
           if (nextChapter && nextChapter.paragraphs?.length) {
             const nextChapterSpans = buildChapterSentences(nextChapter);
-            for (let idx = 0; idx < nextChapterSpans.length && queued < 12; idx++) {
-              const s = nextChapterSpans[idx];
-              if (!s.text.trim()) continue;
-              prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
-              queued++;
+            const nextBlk = buildSpeechBlock(nextChapterSpans, 0, splitOnLongParagraphPause);
+            if (nextBlk) {
+              prefetchNeuralSpeechBlock({
+                text: nextBlk.text,
+                profileId,
+                rate,
+                pitch,
+                sentencePauseMs: sentencePause,
+              });
             }
           }
         }
@@ -904,29 +1040,44 @@ export function useAudioEngine({
         sessionId,
         bookId: targetBookId,
         chIdx: targetChIdx,
-        sentIdx: clampedIdx,
-        batchEndSentIdx: clampedIdx,
-        span,
-        nextSpan,
+        sentIdx: activeBlock.startIdx,
+        batchEndSentIdx: activeBlock.endIdx,
+        span: activeBlock.items[0].span,
+        nextSpan: spans[activeBlock.endIdx + 1],
         activeSegIdx: 0,
         isLastChapter: targetChIdx + 1 >= chapters.length,
       };
 
       audioModeRef.current = 'tts';
 
-      const playSpeechBlob = (blob: Blob): void => {
+      const playSpeechBlock = (blockResult: NeuralSpeechBlockResult): void => {
         const el = audioRef.current;
         if (!el) return;
 
-        const nextUrl = URL.createObjectURL(blob);
+        const nextUrl = URL.createObjectURL(blockResult.blob);
         if (
           abortController.signal.aborted ||
           sessionId !== speechSessionRef.current ||
-          !isPlayingRef.current
+          !isPlayingRef.current ||
+          loadedBookIdRef.current !== targetBookId
         ) {
           URL.revokeObjectURL(nextUrl);
           return;
         }
+
+        const alignedSegments = alignBlockSegmentsToSpans(activeBlock.items, blockResult);
+        ttsActiveSpanRef.current = {
+          sessionId,
+          bookId: targetBookId,
+          chIdx: targetChIdx,
+          sentIdx: activeBlock.startIdx,
+          batchEndSentIdx: activeBlock.endIdx,
+          span: activeBlock.items[0].span,
+          nextSpan: spans[activeBlock.endIdx + 1],
+          segments: alignedSegments,
+          activeSegIdx: 0,
+          isLastChapter: targetChIdx + 1 >= chapters.length,
+        };
 
         const prevTtsUrl = ttsObjectUrlRef.current;
         ttsObjectUrlRef.current = nextUrl;
@@ -999,114 +1150,33 @@ export function useAudioEngine({
         }
       };
 
-      // Assemble contiguous cached trimmed PCM sentences into one gapless WAV batch
-      const tryPlayStitchedBatch = (): boolean => {
-        const items: Array<{
-          sentIdx: number;
-          span: SentenceSpan;
-          samples: Float32Array;
-          sampleRate: number;
-        }> = [];
-        let totalChars = 0;
-        let totalSamples = 0;
-        let baseSampleRate = 0;
-
-        for (let idx = clampedIdx; idx < spans.length && items.length < 20; idx++) {
-          const s = spans[idx];
-          if (!s.text.trim()) break;
-          const pcm = getCachedNeuralSpeechPcm({ text: s.text, profileId, rate, pitch });
-          if (!pcm) break;
-          if (baseSampleRate === 0) baseSampleRate = pcm.sampleRate;
-          else if (pcm.sampleRate !== baseSampleRate) break;
-
-          if (items.length > 0 && (totalChars + s.text.length > 5500 || (totalSamples + pcm.samples.length) / baseSampleRate > 90)) {
-            break;
-          }
-          items.push({ sentIdx: idx, span: s, samples: pcm.samples, sampleRate: pcm.sampleRate });
-          totalChars += s.text.length;
-          totalSamples += pcm.samples.length;
-        }
-
-        if (items.length < 2) return false;
-
-        const stitchInputs = items.map((item, k) => {
-          const nextItem = items[k + 1];
-          let gapAfterMs = 0;
-          if (nextItem) {
-            const isParaBreak = nextItem.span.paragraphIndex !== item.span.paragraphIndex;
-            gapAfterMs = isParaBreak
-              ? Math.max(0, paragraphPauseRef.current)
-              : sentencePauseRef.current > 0
-              ? sentencePauseRef.current
-              : 14;
-          }
-          return {
-            samples: item.samples,
-            sampleRate: item.sampleRate,
-            gapAfterMs,
-          };
-        });
-
-        const stitched = stitchNeuralSpeechSegments(stitchInputs);
-        if (!stitched) return false;
-
-        const lastItem = items[items.length - 1];
-        ttsActiveSpanRef.current = {
-          sessionId,
-          bookId: targetBookId,
-          chIdx: targetChIdx,
-          sentIdx: clampedIdx,
-          batchEndSentIdx: lastItem.sentIdx,
-          span,
-          nextSpan: spans[lastItem.sentIdx + 1],
-          segments: items.map((item, idx) => ({
-            sentIdx: item.sentIdx,
-            span: item.span,
-            startSec: stitched.segments[idx].startSec,
-            endSec: stitched.segments[idx].endSec,
-          })),
-          activeSegIdx: 0,
-          isLastChapter: targetChIdx + 1 >= chapters.length,
-        };
-
-        prefetchFrom(lastItem.sentIdx + 1);
-        setIsBuffering(false);
-        playSpeechBlob(stitched.blob);
-        return true;
-      };
-
-      // Synchronous zero-gap handoff when the next sentence(s) are already prefetched & trimmed
-      const cachedBlob = getCachedNeuralSpeechBlob({
-        text: span.text,
+      const blockRequestParams = {
+        text: activeBlock.text,
         profileId,
         rate,
         pitch,
-      });
-      if (cachedBlob) {
-        if (tryPlayStitchedBatch()) {
-          return;
-        }
-        prefetchFrom(clampedIdx + 1);
+        sentencePauseMs: sentencePause,
+      };
+
+      // Instant zero-gap handoff when the next continuous block is already cached & compacted
+      const cachedBlock = getCachedNeuralSpeechBlock(blockRequestParams);
+      if (cachedBlock) {
+        prefetchBlocksFrom(activeBlock.endIdx + 1);
         setIsBuffering(false);
-        playSpeechBlob(cachedBlob);
+        playSpeechBlock(cachedBlock);
         return;
       }
 
-      // Launch the active sentence FIRST at high priority so it is never starved behind prefetches
+      // Fetch the active continuous block FIRST at high priority, then warm the next block(s)
       setIsBuffering(true);
-      const currentSpeechPromise = fetchNeuralSpeechBlob(
-        {
-          text: span.text,
-          profileId,
-          rate,
-          pitch,
-        },
+      const currentBlockPromise = fetchNeuralSpeechBlock(
+        blockRequestParams,
         abortController.signal
       );
-      prefetchFrom(clampedIdx + 1);
+      prefetchBlocksFrom(activeBlock.endIdx + 1);
       void (async () => {
         try {
-          const blob = await currentSpeechPromise;
+          const blockResult = await currentBlockPromise;
 
           if (
             abortController.signal.aborted ||
@@ -1117,10 +1187,7 @@ export function useAudioEngine({
             return;
           }
 
-          if (tryPlayStitchedBatch()) {
-            return;
-          }
-          playSpeechBlob(blob);
+          playSpeechBlock(blockResult);
         } catch (err) {
           if (ttsStallTimerRef.current !== null) {
             window.clearTimeout(ttsStallTimerRef.current);
@@ -1670,6 +1737,49 @@ export function useAudioEngine({
       sentenceIndexRef.current = clamped;
       persistProgress(book, chIdx, clamped, startSec, false);
 
+      // Fast instant seek inside the already-loaded continuous speech block
+      const activeBlockState = ttsActiveSpanRef.current;
+      const el = audioRef.current;
+      if (
+        audioModeRef.current === 'tts' &&
+        activeBlockState &&
+        activeBlockState.sessionId === speechSessionRef.current &&
+        activeBlockState.bookId === book.id &&
+        activeBlockState.chIdx === chIdx &&
+        activeBlockState.segments &&
+        el &&
+        el.src.startsWith('blob:') &&
+        !el.error &&
+        el.readyState >= 1
+      ) {
+        const segIdx = activeBlockState.segments.findIndex((seg) => seg.sentIdx === clamped);
+        if (segIdx >= 0) {
+          const seg = activeBlockState.segments[segIdx];
+          activeBlockState.activeSegIdx = segIdx;
+          activeBlockState.sentIdx = seg.sentIdx;
+          activeBlockState.span = seg.span;
+          try {
+            el.currentTime = Math.max(0, seg.startSec);
+          } catch {
+            // Fall through to full jump if element refuses seek
+            speakFrom(chIdx, clamped);
+            return;
+          }
+          if (autoStart && el.paused) {
+            unlockAudioElement();
+            stopGlobalVoicePreview();
+            setIsPlaying(true);
+            isPlayingRef.current = true;
+            ambientEngine.stopKeepAlive();
+            acquireWakeLock();
+            void el.play().catch(() => {
+              speakFrom(chIdx, clamped);
+            });
+          }
+          return;
+        }
+      }
+
       if (autoStart) {
         unlockAudioElement();
         stopGlobalVoicePreview();
@@ -1863,9 +1973,9 @@ export function useAudioEngine({
         ttsStallTimerRef.current = null;
       }
       setIsBuffering(false);
-      // Keep upcoming sentences warmed continuously so batch transitions never stall on Cloudflare
+      // Keep upcoming continuous speech blocks warmed so block transitions never stall
       const nowTick = Date.now();
-      if (nowTick - lastRollingPrefetchAtRef.current >= 1500) {
+      if (nowTick - lastRollingPrefetchAtRef.current >= 2000) {
         lastRollingPrefetchAtRef.current = nowTick;
         const chList = effectiveChaptersRef.current;
         const chObj = chList[active.chIdx];
@@ -1874,22 +1984,37 @@ export function useAudioEngine({
           const profileId = voiceProfileIdRef.current || 'clara-us';
           const rate = Math.max(0.6, Math.min(2.0, playbackRateRef.current || 1.5));
           const pitch = voicePitchRef.current;
-          let queued = 0;
-          for (let idx = active.batchEndSentIdx + 1; idx < allSpans.length && queued < 12; idx++) {
-            const s = allSpans[idx];
-            if (!s.text.trim()) continue;
-            prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
-            queued++;
+          const sentencePause = sentencePauseRef.current;
+          const splitOnLongParagraphPause = paragraphPauseRef.current > PARAGRAPH_SPLIT_THRESHOLD_MS;
+
+          let cursor = active.batchEndSentIdx + 1;
+          let queuedBlocks = 0;
+          while (cursor < allSpans.length && queuedBlocks < 2) {
+            const blk = buildSpeechBlock(allSpans, cursor, splitOnLongParagraphPause);
+            if (!blk) break;
+            prefetchNeuralSpeechBlock({
+              text: blk.text,
+              profileId,
+              rate,
+              pitch,
+              sentencePauseMs: sentencePause,
+            });
+            cursor = blk.endIdx + 1;
+            queuedBlocks++;
           }
-          if (queued < 6 && active.chIdx + 1 < chList.length) {
+          if (queuedBlocks < 2 && active.chIdx + 1 < chList.length) {
             const nextChObj = chList[active.chIdx + 1];
             if (nextChObj && nextChObj.paragraphs?.length) {
               const nextSpans = buildChapterSentences(nextChObj);
-              for (let idx = 0; idx < nextSpans.length && queued < 12; idx++) {
-                const s = nextSpans[idx];
-                if (!s.text.trim()) continue;
-                prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
-                queued++;
+              const nextBlk = buildSpeechBlock(nextSpans, 0, splitOnLongParagraphPause);
+              if (nextBlk) {
+                prefetchNeuralSpeechBlock({
+                  text: nextBlk.text,
+                  profileId,
+                  rate,
+                  pitch,
+                  sentencePauseMs: sentencePause,
+                });
               }
             }
           }
@@ -2035,7 +2160,9 @@ export function useAudioEngine({
       );
       const pauseMs = Math.max(
         0,
-        isParagraphBreak ? paragraphPauseRef.current : sentencePauseRef.current
+        isParagraphBreak && paragraphPauseRef.current > PARAGRAPH_SPLIT_THRESHOLD_MS
+          ? paragraphPauseRef.current
+          : sentencePauseRef.current
       );
 
       if (nextSpan) {

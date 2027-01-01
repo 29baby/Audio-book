@@ -6,19 +6,24 @@ export interface NeuralSpeechParams {
 }
 
 const MAX_BLOB_CACHE_ENTRIES = 120;
+const MAX_BLOCK_CACHE_ENTRIES = 24;
 const REQUEST_TIMEOUT_MS = 12_000;
+const BLOCK_REQUEST_TIMEOUT_MS = 16_000;
 const MAX_CONCURRENT_REQUESTS = 3;
 const MAX_CONCURRENT_PREFETCH = 2;
+const MAX_CONCURRENT_BLOCK_REQUESTS = 2;
+const MAX_CONCURRENT_BLOCK_PREFETCH = 1;
 const MAX_GET_URL_LENGTH = 1400;
 const RMS_WINDOW_MS = 4;
-const SILENCE_RMS_THRESHOLD = 0.019; // ~ -34 dBFS: trims Edge TTS end fade-out tails while keeping soft consonants
+const SILENCE_RMS_THRESHOLD = 0.022; // ~ -33 dBFS: cuts Edge TTS full-stop dead air while preserving soft consonants
 const LEAD_IN_MS = 4;
 const LEAD_OUT_MS = 6;
-const MAX_INTERNAL_SILENCE_MS = 100;
-const TARGET_INTERNAL_SILENCE_MS = 45;
+const MAX_INTERNAL_SILENCE_MS = 72;
+const TARGET_INTERNAL_SILENCE_MS = 22;
 const MIN_TRIM_SAVED_MS = 10;
 const MIN_REMAINING_MS = 80;
-const TAIL_FADE_MS = 4;
+const TAIL_FADE_MS = 5;
+const CROSSFADE_MS = 5;
 
 interface CachedPcmEntry {
   samples: Float32Array;
@@ -168,7 +173,22 @@ function encodeMonoWav16(samples: Float32Array, sampleRate: number): Blob {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Array | null {
+interface CompactionOptions {
+  maxInternalSilenceMs?: number;
+  targetInternalSilenceMs?: number;
+}
+
+interface CompactionWithMapResult {
+  samples: Float32Array;
+  durationSec: number;
+  remapMs: (rawMs: number) => number;
+}
+
+function compactSpeechSamplesWithMap(
+  mono: Float32Array,
+  sampleRate: number,
+  opts?: CompactionOptions
+): CompactionWithMapResult | null {
   const totalFrames = mono.length;
   const winSize = Math.max(16, Math.round((RMS_WINDOW_MS / 1000) * sampleRate));
   const numWins = Math.ceil(totalFrames / winSize);
@@ -201,8 +221,10 @@ function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Ar
   const startSample = Math.max(0, firstLoudWin * winSize - leadInSamples);
   const endSample = Math.min(totalFrames, (lastLoudWin + 1) * winSize + leadOutSamples);
 
-  const maxSilentWins = Math.max(1, Math.round(MAX_INTERNAL_SILENCE_MS / RMS_WINDOW_MS));
-  const keepSilentSamples = Math.max(0, Math.round((TARGET_INTERNAL_SILENCE_MS / 1000) * sampleRate));
+  const maxSilenceMs = opts?.maxInternalSilenceMs ?? MAX_INTERNAL_SILENCE_MS;
+  const targetSilenceMs = opts?.targetInternalSilenceMs ?? TARGET_INTERNAL_SILENCE_MS;
+  const maxSilentWins = Math.max(1, Math.round(maxSilenceMs / RMS_WINDOW_MS));
+  const keepSilentSamples = Math.max(0, Math.round((targetSilenceMs / 1000) * sampleRate));
   const keepHead = Math.floor(keepSilentSamples / 2);
   const keepTail = keepSilentSamples - keepHead;
 
@@ -231,8 +253,15 @@ function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Ar
   }
   if (endSample > cursor) ranges.push([cursor, endSample]);
 
+  if (ranges.length === 0) return null;
+
+  const outStarts: number[] = new Array(ranges.length);
   let outLen = 0;
-  for (const [s, e] of ranges) outLen += e - s;
+  for (let r = 0; r < ranges.length; r++) {
+    outStarts[r] = outLen;
+    outLen += ranges[r][1] - ranges[r][0];
+  }
+
   const savedMs = ((totalFrames - outLen) / sampleRate) * 1000;
   const remainingMs = (outLen / sampleRate) * 1000;
   if (savedMs < MIN_TRIM_SAVED_MS || remainingMs < MIN_REMAINING_MS) {
@@ -240,7 +269,7 @@ function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Ar
   }
 
   const out = new Float32Array(outLen);
-  const crossSamples = Math.min(Math.round(0.004 * sampleRate), 96);
+  const crossSamples = Math.min(Math.round((CROSSFADE_MS / 1000) * sampleRate), 120);
   let writePos = 0;
   for (let r = 0; r < ranges.length; r++) {
     const [s, e] = ranges[r];
@@ -260,7 +289,61 @@ function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Ar
     }
     writePos += len;
   }
-  return out;
+
+  const remapMs = (rawMs: number): number => {
+    const rawSample = Math.max(0, (rawMs / 1000) * sampleRate);
+    if (rawSample <= ranges[0][0]) return 0;
+    const lastIdx = ranges.length - 1;
+    if (rawSample >= ranges[lastIdx][1]) return outLen / sampleRate;
+    for (let r = 0; r < ranges.length; r++) {
+      const [s, e] = ranges[r];
+      if (rawSample <= e) {
+        if (rawSample < s) {
+          return outStarts[r] / sampleRate;
+        }
+        return (outStarts[r] + (rawSample - s)) / sampleRate;
+      }
+    }
+    return outLen / sampleRate;
+  };
+
+  return {
+    samples: out,
+    durationSec: outLen / sampleRate,
+    remapMs,
+  };
+}
+
+function compactSpeechSamples(mono: Float32Array, sampleRate: number): Float32Array | null {
+  return compactSpeechSamplesWithMap(mono, sampleRate)?.samples ?? null;
+}
+
+function decodeAudioBufferToMono(decoded: AudioBuffer): Float32Array {
+  if (decoded.numberOfChannels === 1) {
+    return new Float32Array(decoded.getChannelData(0));
+  }
+  const mono = new Float32Array(decoded.length);
+  for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+    const data = decoded.getChannelData(ch);
+    for (let i = 0; i < decoded.length; i++) {
+      mono[i] += data[i];
+    }
+  }
+  const inv = 1 / decoded.numberOfChannels;
+  for (let i = 0; i < decoded.length; i++) {
+    mono[i] *= inv;
+  }
+  return mono;
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
 }
 
 async function trimSpeechSilence(
@@ -274,23 +357,7 @@ async function trimSpeechSilence(
       return { blob: rawBlob, pcm: null };
     }
 
-    let mono: Float32Array;
-    if (decoded.numberOfChannels === 1) {
-      mono = new Float32Array(decoded.getChannelData(0));
-    } else {
-      mono = new Float32Array(decoded.length);
-      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
-        const data = decoded.getChannelData(ch);
-        for (let i = 0; i < decoded.length; i++) {
-          mono[i] += data[i];
-        }
-      }
-      const inv = 1 / decoded.numberOfChannels;
-      for (let i = 0; i < decoded.length; i++) {
-        mono[i] *= inv;
-      }
-    }
-
+    const mono = decodeAudioBufferToMono(decoded);
     const compacted = compactSpeechSamples(mono, decoded.sampleRate);
     if (!compacted) {
       return {
@@ -744,6 +811,418 @@ export function prefetchNeuralSpeech(params: NeuralSpeechParams): void {
     return;
   }
   void enqueueSpeechRequest(normalized, 'prefetch').catch(() => {
+    // Best-effort background warmup only
+  });
+}
+
+// =============================================================================
+// Continuous multi-sentence block synthesis (/api/free-tts/speak-block)
+// Synthesizes a multi-sentence block in one human prosodic stream, compacts
+// internal full-stop silences down to ~22ms, and remaps SentenceBoundary timings.
+// =============================================================================
+
+export interface NeuralSpeechBlockParams {
+  text: string;
+  profileId: string;
+  rate?: number;
+  pitch?: number;
+  sentencePauseMs?: number;
+}
+
+export interface NeuralSpeechBlockResult {
+  blob: Blob;
+  durationSec: number;
+  segments: Array<{ startSec: number; endSec: number }>;
+  boundaryCount: number;
+}
+
+interface NormalizedBlockParams {
+  text: string;
+  profileId: string;
+  rate: number;
+  pitch: number;
+  sentencePauseMs: number;
+  cacheKey: string;
+}
+
+function normalizeBlockParams(params: NeuralSpeechBlockParams): NormalizedBlockParams {
+  const text = params.text.replace(/\s+/g, ' ').trim().slice(0, 1600);
+  const profileId = (params.profileId || 'clara-us').trim() || 'clara-us';
+  const rate = Math.max(
+    0.6,
+    Math.min(2.0, Number.isFinite(params.rate) ? (params.rate as number) : 1.5)
+  );
+  const pitch = Math.max(
+    0.7,
+    Math.min(1.35, Number.isFinite(params.pitch) ? (params.pitch as number) : 1.0)
+  );
+  const sentencePauseMs = Math.max(
+    0,
+    Math.min(800, Number.isFinite(params.sentencePauseMs) ? Math.round(params.sentencePauseMs as number) : 0)
+  );
+  const cacheKey = `blk|${profileId}|${rate.toFixed(2)}|${pitch.toFixed(2)}|${sentencePauseMs}|${text}`;
+  return { text, profileId, rate, pitch, sentencePauseMs, cacheKey };
+}
+
+const blockCache = new Map<string, NeuralSpeechBlockResult>();
+const blockInFlight = new Map<string, Promise<NeuralSpeechBlockResult>>();
+
+interface QueuedBlockTask {
+  params: NormalizedBlockParams;
+  priority: QueuePriority;
+  promise: Promise<NeuralSpeechBlockResult>;
+  resolve: (result: NeuralSpeechBlockResult) => void;
+  reject: (err: unknown) => void;
+  cancelled: boolean;
+}
+
+const pendingBlockQueue: QueuedBlockTask[] = [];
+const queuedBlockByKey = new Map<string, QueuedBlockTask>();
+let activeTotalBlockRequests = 0;
+let activePrefetchBlockRequests = 0;
+
+function storeBlockCache(key: string, result: NeuralSpeechBlockResult): void {
+  if (blockCache.has(key)) blockCache.delete(key);
+  blockCache.set(key, result);
+  while (blockCache.size > MAX_BLOCK_CACHE_ENTRIES) {
+    const oldest = blockCache.keys().next().value;
+    if (oldest === undefined) break;
+    blockCache.delete(oldest);
+  }
+}
+
+export function getCachedNeuralSpeechBlock(
+  params: NeuralSpeechBlockParams
+): NeuralSpeechBlockResult | null {
+  const normalized = normalizeBlockParams(params);
+  if (!normalized.text) return null;
+  const cached = blockCache.get(normalized.cacheKey);
+  if (!cached) return null;
+  blockCache.delete(normalized.cacheKey);
+  blockCache.set(normalized.cacheKey, cached);
+  return cached;
+}
+
+function buildFallbackSegmentsFromBoundaries(
+  boundaries: Array<[number, number]>,
+  durationSec: number
+): Array<{ startSec: number; endSec: number }> {
+  if (boundaries.length === 0) return [];
+  const segs: Array<{ startSec: number; endSec: number }> = [];
+  for (let i = 0; i < boundaries.length; i++) {
+    const [offsetMs, durMs] = boundaries[i];
+    const startSec = Math.max(0, offsetMs / 1000);
+    const rawEnd = Math.max(startSec + 0.04, (offsetMs + Math.max(0, durMs)) / 1000);
+    const endSec = durationSec > 0 ? Math.min(durationSec, rawEnd) : rawEnd;
+    segs.push({ startSec, endSec });
+  }
+  return segs;
+}
+
+async function processBlockPayload(
+  audioBase64: string,
+  contentType: string,
+  rawBoundaries: unknown,
+  sentencePauseMs: number
+): Promise<NeuralSpeechBlockResult> {
+  const boundaries: Array<[number, number]> = [];
+  if (Array.isArray(rawBoundaries)) {
+    for (const item of rawBoundaries) {
+      if (
+        Array.isArray(item) &&
+        item.length >= 2 &&
+        Number.isFinite(Number(item[0])) &&
+        Number.isFinite(Number(item[1]))
+      ) {
+        boundaries.push([Math.max(0, Number(item[0])), Math.max(0, Number(item[1]))]);
+      }
+    }
+  }
+
+  const audioBuffer = base64ToArrayBuffer(audioBase64);
+  const rawBlob = new Blob([audioBuffer], { type: contentType || 'audio/mpeg' });
+  const rawEstimatedDurSec =
+    boundaries.length > 0
+      ? Math.max(
+          0.1,
+          (boundaries[boundaries.length - 1][0] + boundaries[boundaries.length - 1][1]) / 1000
+        )
+      : 0;
+
+  try {
+    const decoded = await decodeAudioBufferSafe(audioBuffer);
+    if (!decoded || decoded.length < 100 || decoded.sampleRate <= 0) {
+      return {
+        blob: rawBlob,
+        durationSec: rawEstimatedDurSec,
+        segments: buildFallbackSegmentsFromBoundaries(boundaries, rawEstimatedDurSec),
+        boundaryCount: boundaries.length,
+      };
+    }
+
+    const mono = decodeAudioBufferToMono(decoded);
+    const targetInternalSilenceMs =
+      sentencePauseMs > 0 ? Math.max(TARGET_INTERNAL_SILENCE_MS, sentencePauseMs) : TARGET_INTERNAL_SILENCE_MS;
+    const maxInternalSilenceMs =
+      sentencePauseMs > 0 ? Math.max(MAX_INTERNAL_SILENCE_MS, targetInternalSilenceMs + 40) : MAX_INTERNAL_SILENCE_MS;
+
+    const compacted = compactSpeechSamplesWithMap(mono, decoded.sampleRate, {
+      maxInternalSilenceMs,
+      targetInternalSilenceMs,
+    });
+
+    if (!compacted) {
+      const durationSec = decoded.length / decoded.sampleRate;
+      return {
+        blob: rawBlob,
+        durationSec,
+        segments: buildFallbackSegmentsFromBoundaries(boundaries, durationSec),
+        boundaryCount: boundaries.length,
+      };
+    }
+
+    const wavBlob = encodeMonoWav16(compacted.samples, decoded.sampleRate);
+    const segments: Array<{ startSec: number; endSec: number }> = [];
+    for (let i = 0; i < boundaries.length; i++) {
+      const [offsetMs, durMs] = boundaries[i];
+      const startSec = Math.max(0, Math.min(compacted.durationSec, compacted.remapMs(offsetMs)));
+      const nextOffsetMs = i + 1 < boundaries.length ? boundaries[i + 1][0] : offsetMs + durMs;
+      const mappedEnd = compacted.remapMs(Math.max(offsetMs + durMs, nextOffsetMs));
+      const endSec = Math.max(startSec + 0.04, Math.min(compacted.durationSec, mappedEnd));
+      segments.push({ startSec, endSec });
+    }
+
+    return {
+      blob: wavBlob,
+      durationSec: compacted.durationSec,
+      segments,
+      boundaryCount: boundaries.length,
+    };
+  } catch {
+    return {
+      blob: rawBlob,
+      durationSec: rawEstimatedDurSec,
+      segments: buildFallbackSegmentsFromBoundaries(boundaries, rawEstimatedDurSec),
+      boundaryCount: boundaries.length,
+    };
+  }
+}
+
+async function fetchAndCompactSpeechBlock(
+  params: NormalizedBlockParams
+): Promise<NeuralSpeechBlockResult> {
+  const maxAttempts = 2;
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (attempt > 1) {
+      await delay(280);
+    }
+
+    const controller = new AbortController();
+    const timeoutId =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), BLOCK_REQUEST_TIMEOUT_MS)
+        : setTimeout(() => controller.abort(), BLOCK_REQUEST_TIMEOUT_MS);
+
+    try {
+      const res = await fetch('/api/free-tts/speak-block', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          text: params.text,
+          profileId: params.profileId,
+          rate: params.rate,
+          pitch: params.pitch,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        let msg = 'Could not load neural voice audio.';
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (typeof data?.error === 'string' && data.error.trim()) {
+            msg = data.error.trim();
+          }
+        } catch {
+          // Ignore JSON parse failure
+        }
+        const err = new Error(msg);
+        if (attempt < maxAttempts && isTransientHttpStatus(res.status)) {
+          lastErr = err;
+          continue;
+        }
+        throw err;
+      }
+
+      const payload = (await res.json()) as {
+        audioBase64?: string;
+        contentType?: string;
+        boundaries?: unknown;
+      };
+
+      if (!payload || typeof payload.audioBase64 !== 'string' || payload.audioBase64.length < 64) {
+        const err = new Error('Voice audio returned empty data.');
+        if (attempt < maxAttempts) {
+          lastErr = err;
+          continue;
+        }
+        throw err;
+      }
+
+      const result = await processBlockPayload(
+        payload.audioBase64,
+        payload.contentType || 'audio/mpeg',
+        payload.boundaries,
+        params.sentencePauseMs
+      );
+      storeBlockCache(params.cacheKey, result);
+      return result;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw err;
+    } finally {
+      if (typeof window !== 'undefined') window.clearTimeout(timeoutId);
+      else clearTimeout(timeoutId);
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('Could not load neural voice audio.');
+}
+
+function drainBlockQueue(): void {
+  while (activeTotalBlockRequests < MAX_CONCURRENT_BLOCK_REQUESTS && pendingBlockQueue.length > 0) {
+    let nextIdx = pendingBlockQueue.findIndex((item) => item.priority === 'high');
+    if (nextIdx === -1) {
+      if (activePrefetchBlockRequests >= MAX_CONCURRENT_BLOCK_PREFETCH) break;
+      nextIdx = 0;
+    }
+
+    const task = pendingBlockQueue.splice(nextIdx, 1)[0];
+    queuedBlockByKey.delete(task.params.cacheKey);
+    if (task.cancelled) continue;
+
+    const cached = blockCache.get(task.params.cacheKey);
+    if (cached) {
+      blockCache.delete(task.params.cacheKey);
+      blockCache.set(task.params.cacheKey, cached);
+      task.resolve(cached);
+      continue;
+    }
+
+    const isPrefetch = task.priority === 'prefetch';
+    activeTotalBlockRequests += 1;
+    if (isPrefetch) activePrefetchBlockRequests += 1;
+
+    const execution = fetchAndCompactSpeechBlock(task.params).finally(() => {
+      activeTotalBlockRequests = Math.max(0, activeTotalBlockRequests - 1);
+      if (isPrefetch) activePrefetchBlockRequests = Math.max(0, activePrefetchBlockRequests - 1);
+      blockInFlight.delete(task.params.cacheKey);
+      drainBlockQueue();
+    });
+
+    blockInFlight.set(task.params.cacheKey, execution);
+    execution.then(task.resolve, task.reject);
+  }
+}
+
+function enqueueBlockRequest(
+  params: NormalizedBlockParams,
+  priority: QueuePriority
+): Promise<NeuralSpeechBlockResult> {
+  const cached = blockCache.get(params.cacheKey);
+  if (cached) {
+    blockCache.delete(params.cacheKey);
+    blockCache.set(params.cacheKey, cached);
+    return Promise.resolve(cached);
+  }
+
+  const existing = blockInFlight.get(params.cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const queued = queuedBlockByKey.get(params.cacheKey);
+  if (queued) {
+    if (priority === 'high' && queued.priority === 'prefetch') {
+      queued.priority = 'high';
+      const idx = pendingBlockQueue.indexOf(queued);
+      if (idx > 0) {
+        pendingBlockQueue.splice(idx, 1);
+        pendingBlockQueue.unshift(queued);
+      }
+      drainBlockQueue();
+    }
+    return queued.promise;
+  }
+
+  let resolveFn!: (result: NeuralSpeechBlockResult) => void;
+  let rejectFn!: (err: unknown) => void;
+  const promise = new Promise<NeuralSpeechBlockResult>((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+
+  const entry: QueuedBlockTask = {
+    params,
+    priority,
+    promise,
+    resolve: resolveFn,
+    reject: rejectFn,
+    cancelled: false,
+  };
+
+  queuedBlockByKey.set(params.cacheKey, entry);
+  if (priority === 'high') {
+    pendingBlockQueue.unshift(entry);
+  } else {
+    pendingBlockQueue.push(entry);
+  }
+
+  drainBlockQueue();
+  return promise;
+}
+
+export function clearPendingBlockPrefetches(): void {
+  for (let i = pendingBlockQueue.length - 1; i >= 0; i--) {
+    const task = pendingBlockQueue[i];
+    if (task.priority === 'prefetch') {
+      task.cancelled = true;
+      queuedBlockByKey.delete(task.params.cacheKey);
+      pendingBlockQueue.splice(i, 1);
+      task.reject(createAbortError());
+    }
+  }
+}
+
+export async function fetchNeuralSpeechBlock(
+  params: NeuralSpeechBlockParams,
+  signal?: AbortSignal
+): Promise<NeuralSpeechBlockResult> {
+  const normalized = normalizeBlockParams(params);
+  if (!normalized.text) {
+    throw new Error('No text provided to speak.');
+  }
+  return raceWithAbort(enqueueBlockRequest(normalized, 'high'), signal);
+}
+
+export function prefetchNeuralSpeechBlock(params: NeuralSpeechBlockParams): void {
+  const normalized = normalizeBlockParams(params);
+  if (!normalized.text) return;
+  if (
+    blockCache.has(normalized.cacheKey) ||
+    blockInFlight.has(normalized.cacheKey) ||
+    queuedBlockByKey.has(normalized.cacheKey)
+  ) {
+    return;
+  }
+  void enqueueBlockRequest(normalized, 'prefetch').catch(() => {
     // Best-effort background warmup only
   });
 }

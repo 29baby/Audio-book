@@ -19,9 +19,38 @@ interface EdgeCacheLike {
 }
 
 const MAX_TTS_CACHE_ITEMS = 64;
-const MAX_CACHEABLE_BYTES = 512 * 1024;
+const MAX_CACHEABLE_BYTES = 1024 * 1024;
 const TTS_BUFFER_CACHE = new Map<string, Uint8Array>();
 const TTS_IN_FLIGHT = new Map<string, Promise<Uint8Array>>();
+
+interface WorkerBlockResult {
+  audioBase64: string;
+  boundaries: Array<[number, number]>;
+}
+const MAX_BLOCK_CACHE_ITEMS = 28;
+const TTS_BLOCK_CACHE = new Map<string, WorkerBlockResult>();
+const TTS_BLOCK_IN_FLIGHT = new Map<string, Promise<WorkerBlockResult>>();
+
+function storeWorkerBlockCache(key: string, val: WorkerBlockResult): void {
+  if (val.audioBase64.length > 1_400_000) return;
+  if (TTS_BLOCK_CACHE.has(key)) TTS_BLOCK_CACHE.delete(key);
+  TTS_BLOCK_CACHE.set(key, val);
+  while (TTS_BLOCK_CACHE.size > MAX_BLOCK_CACHE_ITEMS) {
+    const oldest = TTS_BLOCK_CACHE.keys().next().value;
+    if (oldest === undefined) break;
+    TTS_BLOCK_CACHE.delete(oldest);
+  }
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(bytes.byteLength, i + chunkSize));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
 
 const NO_CACHE_ASSET_PATHS = new Set([
   '/',
@@ -222,13 +251,19 @@ function concatUint8Arrays(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-async function synthesizeEdgeAudioBytes(
+interface EdgeSynthOutput {
+  bytes: Uint8Array;
+  boundaries: Array<[number, number]>;
+}
+
+async function synthesizeEdgeAudio(
   text: string,
   voiceName: string,
   rateStr: string,
   pitchStr: string,
+  enableSentenceBoundaries = false,
   retryClock = true
-): Promise<Uint8Array> {
+): Promise<EdgeSynthOutput> {
   const gec = await generateSecMsGecToken();
   const connId = generateUuidV4();
   const reqId = randomHex(16);
@@ -254,7 +289,14 @@ async function synthesizeEdgeAudioBytes(
     const serverTime = serverDateHeader ? Date.parse(serverDateHeader) : NaN;
     if (Number.isFinite(serverTime)) {
       clockOffsetMs = serverTime - Date.now();
-      return synthesizeEdgeAudioBytes(text, voiceName, rateStr, pitchStr, false);
+      return synthesizeEdgeAudio(
+        text,
+        voiceName,
+        rateStr,
+        pitchStr,
+        enableSentenceBoundaries,
+        false
+      );
     }
   }
 
@@ -274,7 +316,7 @@ async function synthesizeEdgeAudioBytes(
         synthesis: {
           audio: {
             metadataoptions: {
-              sentenceBoundaryEnabled: 'false',
+              sentenceBoundaryEnabled: enableSentenceBoundaries ? 'true' : 'false',
               wordBoundaryEnabled: 'false',
             },
             outputFormat: OUTPUT_FORMAT,
@@ -298,8 +340,10 @@ async function synthesizeEdgeAudioBytes(
 
   const decoder = new TextDecoder();
   const audioChunks: Uint8Array[] = [];
+  const boundaries: Array<[number, number]> = [];
+  const timeoutMs = enableSentenceBoundaries ? 14_000 : 10_000;
 
-  return await new Promise<Uint8Array>((resolve, reject) => {
+  return await new Promise<EdgeSynthOutput>((resolve, reject) => {
     let settled = false;
     const timeoutId = setTimeout(() => {
       if (settled) return;
@@ -310,7 +354,7 @@ async function synthesizeEdgeAudioBytes(
         // Ignore
       }
       reject(new Error('Edge TTS synthesis timed out.'));
-    }, 10_000);
+    }, timeoutMs);
 
     const finishError = (err: Error) => {
       if (settled) return;
@@ -338,13 +382,42 @@ async function synthesizeEdgeAudioBytes(
         reject(new Error('Empty audio stream returned by Edge TTS.'));
         return;
       }
-      resolve(combined);
+      resolve({ bytes: combined, boundaries });
     };
 
     ws.addEventListener('message', (event: MessageEvent) => {
       if (typeof event.data === 'string') {
         if (event.data.includes('Path:turn.end')) {
           finishSuccess();
+        } else if (enableSentenceBoundaries && event.data.includes('Path:audio.metadata')) {
+          const splitIdx = event.data.indexOf('\r\n\r\n');
+          if (splitIdx !== -1) {
+            try {
+              const parsed = JSON.parse(event.data.slice(splitIdx + 4)) as {
+                Metadata?: Array<{
+                  Type?: string;
+                  Data?: { Offset?: number; Duration?: number };
+                }>;
+              };
+              if (Array.isArray(parsed?.Metadata)) {
+                for (const item of parsed.Metadata) {
+                  if (item?.Type === 'SentenceBoundary' && item.Data) {
+                    const offsetMs = Math.max(
+                      0,
+                      Math.round(Number(item.Data.Offset || 0) / 10000)
+                    );
+                    const durMs = Math.max(
+                      0,
+                      Math.round(Number(item.Data.Duration || 0) / 10000)
+                    );
+                    boundaries.push([offsetMs, durMs]);
+                  }
+                }
+              }
+            } catch {
+              // Ignore malformed metadata frame
+            }
+          }
         }
         return;
       }
@@ -395,6 +468,16 @@ async function synthesizeEdgeAudioBytes(
       finishError(err instanceof Error ? err : new Error('Failed to send Edge TTS SSML.'));
     }
   });
+}
+
+async function synthesizeEdgeAudioBytes(
+  text: string,
+  voiceName: string,
+  rateStr: string,
+  pitchStr: string
+): Promise<Uint8Array> {
+  const out = await synthesizeEdgeAudio(text, voiceName, rateStr, pitchStr, false, true);
+  return out.bytes;
 }
 
 function buildAudioResponse(
@@ -583,6 +666,178 @@ export default {
       try {
         const bytes = await synthesisPromise;
         return buildAudioResponse(bytes, request, 'MISS');
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Unknown synthesis error.';
+        return Response.json(
+          {
+            error: 'Could not generate voice audio right now. Please try again.',
+            detail,
+          },
+          { status: 502 }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/free-tts/speak-block') {
+      if (request.method !== 'POST') {
+        return Response.json({ error: 'Use POST for block narration.' }, { status: 405 });
+      }
+      let text = '';
+      let profileId = 'clara-us';
+      let rate = 1.5;
+      let pitch = 1.0;
+
+      try {
+        const body = (await request.json()) as Record<string, unknown>;
+        text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (typeof body.profileId === 'string' && body.profileId.trim()) {
+          profileId = body.profileId.trim();
+        }
+        if (body.rate !== undefined) rate = Number(body.rate);
+        if (body.pitch !== undefined) pitch = Number(body.pitch);
+      } catch {
+        return Response.json({ error: 'Invalid JSON request.' }, { status: 400 });
+      }
+
+      if (!text) {
+        return Response.json({ error: 'Missing text for narration.' }, { status: 400 });
+      }
+
+      const entry = FREE_NEURAL_VOICE_MAP[profileId] ?? FREE_NEURAL_VOICE_MAP['clara-us'];
+      const clampedRate = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 1.5));
+      const clampedPitch = Math.max(0.7, Math.min(1.35, Number.isFinite(pitch) ? pitch : 1.0));
+      const ratePct = Math.round((clampedRate - 1) * 100);
+      const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
+      const pitchHz = (entry.basePitchHz ?? 0) + Math.round((clampedPitch - 1) * 60);
+      const clampedHz = Math.max(-45, Math.min(45, pitchHz));
+      const pitchStr = `${clampedHz >= 0 ? '+' : ''}${clampedHz}Hz`;
+      const cleanText = text.slice(0, 1600);
+      const memKey = `blk|${entry.voiceName}|${rateStr}|${pitchStr}|${cleanText}`;
+
+      const memCached = TTS_BLOCK_CACHE.get(memKey);
+      if (memCached) {
+        TTS_BLOCK_CACHE.delete(memKey);
+        TTS_BLOCK_CACHE.set(memKey, memCached);
+        return Response.json(
+          {
+            audioBase64: memCached.audioBase64,
+            contentType: 'audio/mpeg',
+            boundaries: memCached.boundaries,
+          },
+          {
+            headers: {
+              'Cache-Control': 'private, max-age=3600',
+              'Access-Control-Allow-Origin': '*',
+              'X-TTS-Cache': 'HIT',
+            },
+          }
+        );
+      }
+
+      const edgeCache = getEdgeCache();
+      let edgeCacheReq: Request | null = null;
+      if (edgeCache) {
+        try {
+          const digest = await hashCacheKey(memKey);
+          edgeCacheReq = new Request(`https://folio-tts-cache.internal/v1/blk-${digest}.json`);
+          const hit = await edgeCache.match(edgeCacheReq);
+          if (hit) {
+            const payload = (await hit.json()) as WorkerBlockResult;
+            if (payload && typeof payload.audioBase64 === 'string' && payload.audioBase64.length > 64) {
+              storeWorkerBlockCache(memKey, payload);
+              return Response.json(
+                {
+                  audioBase64: payload.audioBase64,
+                  contentType: 'audio/mpeg',
+                  boundaries: Array.isArray(payload.boundaries) ? payload.boundaries : [],
+                },
+                {
+                  headers: {
+                    'Cache-Control': 'private, max-age=3600',
+                    'Access-Control-Allow-Origin': '*',
+                    'X-TTS-Cache': 'EDGE',
+                  },
+                }
+              );
+            }
+          }
+        } catch {
+          edgeCacheReq = null;
+        }
+      }
+
+      let synthesisPromise = TTS_BLOCK_IN_FLIGHT.get(memKey);
+      if (!synthesisPromise) {
+        synthesisPromise = (async () => {
+          const attempts: Array<{ voice: string; backoffMs: number }> = [
+            { voice: entry.voiceName, backoffMs: 0 },
+            { voice: entry.voiceName, backoffMs: 180 },
+            { voice: entry.fallbackVoice, backoffMs: 120 },
+          ];
+          let lastErr: unknown = null;
+          for (const attempt of attempts) {
+            if (attempt.backoffMs > 0) await delayMs(attempt.backoffMs);
+            try {
+              const out = await synthesizeEdgeAudio(
+                cleanText,
+                attempt.voice,
+                rateStr,
+                pitchStr,
+                true,
+                true
+              );
+              const payload: WorkerBlockResult = {
+                audioBase64: uint8ArrayToBase64(out.bytes),
+                boundaries: out.boundaries,
+              };
+              storeWorkerBlockCache(memKey, payload);
+              if (edgeCache && edgeCacheReq) {
+                const putPromise = edgeCache
+                  .put(
+                    edgeCacheReq,
+                    new Response(JSON.stringify(payload), {
+                      status: 200,
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'Cache-Control': 'public, max-age=86400',
+                      },
+                    })
+                  )
+                  .catch(() => {});
+                if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+              }
+              return payload;
+            } catch (err) {
+              lastErr = err;
+              console.error(
+                `[free-tts] worker block synthesis error (${attempt.voice}):`,
+                err instanceof Error ? err.message : err
+              );
+            }
+          }
+          throw lastErr instanceof Error ? lastErr : new Error('Unknown synthesis error.');
+        })().finally(() => {
+          TTS_BLOCK_IN_FLIGHT.delete(memKey);
+        });
+        TTS_BLOCK_IN_FLIGHT.set(memKey, synthesisPromise);
+      }
+
+      try {
+        const result = await synthesisPromise;
+        return Response.json(
+          {
+            audioBase64: result.audioBase64,
+            contentType: 'audio/mpeg',
+            boundaries: result.boundaries,
+          },
+          {
+            headers: {
+              'Cache-Control': 'private, max-age=3600',
+              'Access-Control-Allow-Origin': '*',
+              'X-TTS-Cache': 'MISS',
+            },
+          }
+        );
       } catch (err) {
         const detail = err instanceof Error ? err.message : 'Unknown synthesis error.';
         return Response.json(

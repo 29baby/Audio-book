@@ -1555,6 +1555,10 @@ function AuthenticatedFolio({
             cloudSyncError={cloudSyncError}
             onRetrySync={() => setSyncAttempt((n) => n + 1)}
             listeningEvents={listeningEvents}
+            books={books}
+            progressByBookId={state.progressByBookId}
+            onOpenBook={handlePlayBook}
+            onMarkBookFinished={handleMarkBookCompleted}
             importedCount={books.length}
             bookmarkCount={state.bookmarks.length}
             minutesToday={minutesToday}
