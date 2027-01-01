@@ -12,6 +12,7 @@ import {
   subscribeVinylState,
 } from '../services/vinylDiscStore';
 import {
+  clearPendingNeuralPrefetches,
   fetchNeuralSpeechBlob,
   getCachedNeuralSpeechBlob,
   getCachedNeuralSpeechPcm,
@@ -354,6 +355,7 @@ export function useAudioEngine({
   const ttsProgressTimerRef = useRef<number | null>(null);
   const ttsStallTimerRef = useRef<number | null>(null);
   const lastLogTickRef = useRef<number | null>(null);
+  const lastRollingPrefetchAtRef = useRef<number>(0);
 
   const pendingPlayAudioRef = useRef<string | null>(null);
   const pendingSeekAudioRef = useRef<{ bookId: string; seconds: number } | null>(null);
@@ -714,6 +716,7 @@ export function useAudioEngine({
       }
       ttsAbortRef.current = null;
     }
+    clearPendingNeuralPrefetches();
     clearTimers();
     ttsActiveSpanRef.current = null;
     setIsBuffering(false);
@@ -783,7 +786,7 @@ export function useAudioEngine({
   }, [cancelSpeech, markProgrammaticAudioChange, releaseWakeLock]);
 
   const speakFrom = useCallback(
-    (targetChIdx: number, targetSentIdx: number) => {
+    (targetChIdx: number, targetSentIdx: number, preserveQueue = false) => {
       const book = activeBookRef.current;
       if (!book || book.sourceType !== 'tts') return;
       const targetBookId = book.id;
@@ -869,19 +872,22 @@ export function useAudioEngine({
           // Ignore
         }
       }
+      if (!preserveQueue) {
+        clearPendingNeuralPrefetches();
+      }
       const prefetchFrom = (startIdx: number) => {
         let queued = 0;
-        for (let idx = startIdx; idx < spans.length && queued < 8; idx++) {
+        for (let idx = startIdx; idx < spans.length && queued < 12; idx++) {
           const s = spans[idx];
           if (!s.text.trim()) continue;
           prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
           queued++;
         }
-        if (queued < 4 && targetChIdx + 1 < chapters.length) {
+        if (queued < 6 && targetChIdx + 1 < chapters.length) {
           const nextChapter = chapters[targetChIdx + 1];
           if (nextChapter && nextChapter.paragraphs?.length) {
             const nextChapterSpans = buildChapterSentences(nextChapter);
-            for (let idx = 0; idx < nextChapterSpans.length && queued < 8; idx++) {
+            for (let idx = 0; idx < nextChapterSpans.length && queued < 12; idx++) {
               const s = nextChapterSpans[idx];
               if (!s.text.trim()) continue;
               prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
@@ -1005,7 +1011,7 @@ export function useAudioEngine({
         let totalSamples = 0;
         let baseSampleRate = 0;
 
-        for (let idx = clampedIdx; idx < spans.length && items.length < 8; idx++) {
+        for (let idx = clampedIdx; idx < spans.length && items.length < 20; idx++) {
           const s = spans[idx];
           if (!s.text.trim()) break;
           const pcm = getCachedNeuralSpeechPcm({ text: s.text, profileId, rate, pitch });
@@ -1013,7 +1019,7 @@ export function useAudioEngine({
           if (baseSampleRate === 0) baseSampleRate = pcm.sampleRate;
           else if (pcm.sampleRate !== baseSampleRate) break;
 
-          if (items.length > 0 && (totalChars + s.text.length > 2400 || (totalSamples + pcm.samples.length) / baseSampleRate > 36)) {
+          if (items.length > 0 && (totalChars + s.text.length > 5500 || (totalSamples + pcm.samples.length) / baseSampleRate > 90)) {
             break;
           }
           items.push({ sentIdx: idx, span: s, samples: pcm.samples, sampleRate: pcm.sampleRate });
@@ -1086,20 +1092,21 @@ export function useAudioEngine({
         return;
       }
 
-      // Prefetch upcoming sentences immediately in parallel so subsequent periods stitch gaplessly
-      prefetchFrom(clampedIdx + 1);
+      // Launch the active sentence FIRST at high priority so it is never starved behind prefetches
       setIsBuffering(true);
+      const currentSpeechPromise = fetchNeuralSpeechBlob(
+        {
+          text: span.text,
+          profileId,
+          rate,
+          pitch,
+        },
+        abortController.signal
+      );
+      prefetchFrom(clampedIdx + 1);
       void (async () => {
         try {
-          const blob = await fetchNeuralSpeechBlob(
-            {
-              text: span.text,
-              profileId,
-              rate,
-              pitch,
-            },
-            abortController.signal
-          );
+          const blob = await currentSpeechPromise;
 
           if (
             abortController.signal.aborted ||
@@ -1856,6 +1863,38 @@ export function useAudioEngine({
         ttsStallTimerRef.current = null;
       }
       setIsBuffering(false);
+      // Keep upcoming sentences warmed continuously so batch transitions never stall on Cloudflare
+      const nowTick = Date.now();
+      if (nowTick - lastRollingPrefetchAtRef.current >= 1500) {
+        lastRollingPrefetchAtRef.current = nowTick;
+        const chList = effectiveChaptersRef.current;
+        const chObj = chList[active.chIdx];
+        if (chObj && chObj.paragraphs?.length) {
+          const allSpans = buildChapterSentences(chObj);
+          const profileId = voiceProfileIdRef.current || 'clara-us';
+          const rate = Math.max(0.6, Math.min(2.0, playbackRateRef.current || 1.5));
+          const pitch = voicePitchRef.current;
+          let queued = 0;
+          for (let idx = active.batchEndSentIdx + 1; idx < allSpans.length && queued < 12; idx++) {
+            const s = allSpans[idx];
+            if (!s.text.trim()) continue;
+            prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
+            queued++;
+          }
+          if (queued < 6 && active.chIdx + 1 < chList.length) {
+            const nextChObj = chList[active.chIdx + 1];
+            if (nextChObj && nextChObj.paragraphs?.length) {
+              const nextSpans = buildChapterSentences(nextChObj);
+              for (let idx = 0; idx < nextSpans.length && queued < 12; idx++) {
+                const s = nextSpans[idx];
+                if (!s.text.trim()) continue;
+                prefetchNeuralSpeech({ text: s.text, profileId, rate, pitch });
+                queued++;
+              }
+            }
+          }
+        }
+      }
       if (active.segments && active.segments.length > 0) {
         const t = el.currentTime;
         let segIdx = active.activeSegIdx;
@@ -2002,14 +2041,14 @@ export function useAudioEngine({
       if (nextSpan) {
         if (pauseMs <= 0) {
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-            speakFrom(chIdx, batchEndSentIdx + 1);
+            speakFrom(chIdx, batchEndSentIdx + 1, true);
           }
           return;
         }
         sentenceTimerRef.current = window.setTimeout(() => {
           sentenceTimerRef.current = null;
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-            speakFrom(chIdx, batchEndSentIdx + 1);
+            speakFrom(chIdx, batchEndSentIdx + 1, true);
           }
         }, pauseMs);
         return;
@@ -2025,7 +2064,7 @@ export function useAudioEngine({
         sentenceTimerRef.current = window.setTimeout(() => {
           sentenceTimerRef.current = null;
           if (sessionId === speechSessionRef.current && isPlayingRef.current) {
-            speakFrom(chIdx + 1, 0);
+            speakFrom(chIdx + 1, 0, true);
           }
         }, chapterPauseMs);
         return;

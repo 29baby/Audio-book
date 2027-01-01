@@ -3184,7 +3184,10 @@ async function startServer() {
       const rangeHeader = req.headers.range;
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader(
+        'Cache-Control',
+        req.method === 'GET' ? 'public, max-age=86400, s-maxage=86400' : 'private, max-age=3600'
+      );
 
       if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
         const match = rangeHeader.replace('bytes=', '').split('-');

@@ -9,6 +9,58 @@ interface WorkerEnv {
   ASSETS?: AssetsBinding;
 }
 
+interface WorkerExecutionContext {
+  waitUntil?(promise: Promise<unknown>): void;
+}
+
+interface EdgeCacheLike {
+  match(request: Request | string): Promise<Response | undefined>;
+  put(request: Request | string, response: Response): Promise<void>;
+}
+
+const MAX_TTS_CACHE_ITEMS = 64;
+const MAX_CACHEABLE_BYTES = 512 * 1024;
+const TTS_BUFFER_CACHE = new Map<string, Uint8Array>();
+const TTS_IN_FLIGHT = new Map<string, Promise<Uint8Array>>();
+
+const NO_CACHE_ASSET_PATHS = new Set([
+  '/',
+  '/index.html',
+  '/sw.js',
+  '/registerSW.js',
+  '/manifest.webmanifest',
+]);
+
+function getEdgeCache(): EdgeCacheLike | null {
+  try {
+    const cacheStorage = globalThis.caches as (CacheStorage & { default?: EdgeCacheLike }) | undefined;
+    return cacheStorage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function storeWorkerTtsCache(key: string, bytes: Uint8Array): void {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_CACHEABLE_BYTES) return;
+  if (TTS_BUFFER_CACHE.has(key)) TTS_BUFFER_CACHE.delete(key);
+  TTS_BUFFER_CACHE.set(key, bytes);
+  while (TTS_BUFFER_CACHE.size > MAX_TTS_CACHE_ITEMS) {
+    const oldest = TTS_BUFFER_CACHE.keys().next().value;
+    if (oldest === undefined) break;
+    TTS_BUFFER_CACHE.delete(oldest);
+  }
+}
+
+async function hashCacheKey(rawKey: string): Promise<string> {
+  const bytes = new TextEncoder().encode(rawKey);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const WIN_EPOCH_SECS = 11644473600n;
 const SEC_MS_GEC_VERSION = '2-143.0.3650.96';
@@ -297,26 +349,32 @@ async function synthesizeEdgeAudioBytes(
         return;
       }
 
-      let rawBytes: Uint8Array | null = null;
-      if (event.data instanceof ArrayBuffer) {
-        rawBytes = new Uint8Array(event.data);
-      } else if (ArrayBuffer.isView(event.data)) {
-        rawBytes = new Uint8Array(
-          event.data.buffer,
-          event.data.byteOffset,
-          event.data.byteLength
-        );
-      }
-      if (!rawBytes || rawBytes.byteLength < 2) return;
+      const handleBinary = (rawBytes: Uint8Array) => {
+        if (rawBytes.byteLength < 2) return;
+        const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+        const headerLen = view.getUint16(0, false);
+        const headerEnd = 2 + headerLen;
+        if (headerEnd > rawBytes.byteLength) return;
+        const headerText = decoder.decode(rawBytes.subarray(2, headerEnd));
+        if (headerText.includes('Path:audio')) {
+          // Slice a detached copy because Cloudflare Workers may reuse the underlying buffer
+          audioChunks.push(rawBytes.slice(headerEnd));
+        }
+      };
 
-      const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
-      const headerLen = view.getUint16(0, false);
-      const headerEnd = 2 + headerLen;
-      if (headerEnd > rawBytes.byteLength) return;
-      const headerText = decoder.decode(rawBytes.subarray(2, headerEnd));
-      if (headerText.includes('Path:audio')) {
-        // Slice a detached copy because Cloudflare Workers may reuse the underlying buffer
-        audioChunks.push(rawBytes.slice(headerEnd));
+      if (event.data instanceof ArrayBuffer) {
+        handleBinary(new Uint8Array(event.data));
+      } else if (ArrayBuffer.isView(event.data)) {
+        handleBinary(
+          new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength)
+        );
+      } else if (typeof Blob !== 'undefined' && event.data instanceof Blob) {
+        void event.data
+          .arrayBuffer()
+          .then((buf) => {
+            if (!settled) handleBinary(new Uint8Array(buf));
+          })
+          .catch(() => {});
       }
     });
 
@@ -339,13 +397,21 @@ async function synthesizeEdgeAudioBytes(
   });
 }
 
-function buildAudioResponse(bytes: Uint8Array, request: Request): Response {
+function buildAudioResponse(
+  bytes: Uint8Array,
+  request: Request,
+  cacheStatus: 'HIT' | 'EDGE' | 'MISS' = 'MISS'
+): Response {
   const total = bytes.byteLength;
+  const isGet = request.method === 'GET';
   const headers = new Headers({
     'Content-Type': 'audio/mpeg',
     'Accept-Ranges': 'bytes',
-    'Cache-Control': 'private, max-age=3600',
+    'Cache-Control': isGet
+      ? 'public, max-age=86400, s-maxage=86400'
+      : 'private, max-age=3600',
     'Access-Control-Allow-Origin': '*',
+    'X-TTS-Cache': cacheStatus,
   });
 
   const rangeHeader = request.headers.get('Range');
@@ -368,7 +434,11 @@ function buildAudioResponse(bytes: Uint8Array, request: Request): Response {
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext
+  ): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/free-tts/')) {
@@ -429,33 +499,120 @@ export default {
       const clampedHz = Math.max(-45, Math.min(45, pitchHz));
       const pitchStr = `${clampedHz >= 0 ? '+' : ''}${clampedHz}Hz`;
       const cleanText = text.slice(0, 1800);
+      const memKey = `${entry.voiceName}|${rateStr}|${pitchStr}|${cleanText}`;
 
-      let lastErr: unknown = null;
-      for (const candidateVoice of [entry.voiceName, entry.fallbackVoice]) {
+      const memCached = TTS_BUFFER_CACHE.get(memKey);
+      if (memCached) {
+        TTS_BUFFER_CACHE.delete(memKey);
+        TTS_BUFFER_CACHE.set(memKey, memCached);
+        return buildAudioResponse(memCached, request, 'HIT');
+      }
+
+      const edgeCache = getEdgeCache();
+      let edgeCacheReq: Request | null = null;
+      if (edgeCache && cleanText.length <= 1200) {
         try {
-          const bytes = await synthesizeEdgeAudioBytes(cleanText, candidateVoice, rateStr, pitchStr);
-          return buildAudioResponse(bytes, request);
-        } catch (err) {
-          lastErr = err;
-          console.error(
-            `[free-tts] worker synthesis error (${candidateVoice}):`,
-            err instanceof Error ? err.message : err
-          );
+          const digest = await hashCacheKey(memKey);
+          edgeCacheReq = new Request(`https://folio-tts-cache.internal/v1/${digest}.mp3`);
+          const hit = await edgeCache.match(edgeCacheReq);
+          if (hit) {
+            const buf = new Uint8Array(await hit.arrayBuffer());
+            if (buf.byteLength >= 64) {
+              storeWorkerTtsCache(memKey, buf);
+              return buildAudioResponse(buf, request, 'EDGE');
+            }
+          }
+        } catch {
+          edgeCacheReq = null;
         }
       }
 
-      const detail = lastErr instanceof Error ? lastErr.message : 'Unknown synthesis error.';
-      return Response.json(
-        {
-          error: 'Could not generate voice audio right now. Please try again.',
-          detail,
-        },
-        { status: 502 }
-      );
+      let synthesisPromise = TTS_IN_FLIGHT.get(memKey);
+      if (!synthesisPromise) {
+        synthesisPromise = (async () => {
+          const attempts: Array<{ voice: string; backoffMs: number }> = [
+            { voice: entry.voiceName, backoffMs: 0 },
+            { voice: entry.voiceName, backoffMs: 180 },
+            { voice: entry.fallbackVoice, backoffMs: 120 },
+          ];
+          let lastErr: unknown = null;
+          for (const attempt of attempts) {
+            if (attempt.backoffMs > 0) await delayMs(attempt.backoffMs);
+            try {
+              const bytes = await synthesizeEdgeAudioBytes(
+                cleanText,
+                attempt.voice,
+                rateStr,
+                pitchStr
+              );
+              if (cleanText.length <= 1200) {
+                storeWorkerTtsCache(memKey, bytes);
+              }
+              if (edgeCache && edgeCacheReq && bytes.byteLength <= MAX_CACHEABLE_BYTES) {
+                const putPromise = edgeCache
+                  .put(
+                    edgeCacheReq,
+                    new Response(bytes.slice().buffer, {
+                      status: 200,
+                      headers: {
+                        'Content-Type': 'audio/mpeg',
+                        'Cache-Control': 'public, max-age=86400',
+                        'Content-Length': String(bytes.byteLength),
+                      },
+                    })
+                  )
+                  .catch(() => {});
+                if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+              }
+              return bytes;
+            } catch (err) {
+              lastErr = err;
+              console.error(
+                `[free-tts] worker synthesis error (${attempt.voice}):`,
+                err instanceof Error ? err.message : err
+              );
+            }
+          }
+          throw lastErr instanceof Error ? lastErr : new Error('Unknown synthesis error.');
+        })().finally(() => {
+          TTS_IN_FLIGHT.delete(memKey);
+        });
+        TTS_IN_FLIGHT.set(memKey, synthesisPromise);
+      }
+
+      try {
+        const bytes = await synthesisPromise;
+        return buildAudioResponse(bytes, request, 'MISS');
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Unknown synthesis error.';
+        return Response.json(
+          {
+            error: 'Could not generate voice audio right now. Please try again.',
+            detail,
+          },
+          { status: 502 }
+        );
+      }
     }
 
     if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      const assetRes = await env.ASSETS.fetch(request);
+      if (
+        NO_CACHE_ASSET_PATHS.has(url.pathname) ||
+        /^\/workbox-[^/]+\.js$/.test(url.pathname)
+      ) {
+        const headers = new Headers(assetRes.headers);
+        headers.set(
+          'Cache-Control',
+          'no-store, no-cache, must-revalidate, proxy-revalidate'
+        );
+        return new Response(assetRes.body, {
+          status: assetRes.status,
+          statusText: assetRes.statusText,
+          headers,
+        });
+      }
+      return assetRes;
     }
 
     return new Response('Not Found', { status: 404 });

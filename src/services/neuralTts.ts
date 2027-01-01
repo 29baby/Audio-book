@@ -5,8 +5,11 @@ export interface NeuralSpeechParams {
   pitch?: number;
 }
 
-const MAX_BLOB_CACHE_ENTRIES = 64;
+const MAX_BLOB_CACHE_ENTRIES = 120;
 const REQUEST_TIMEOUT_MS = 12_000;
+const MAX_CONCURRENT_REQUESTS = 3;
+const MAX_CONCURRENT_PREFETCH = 2;
+const MAX_GET_URL_LENGTH = 1400;
 const RMS_WINDOW_MS = 4;
 const SILENCE_RMS_THRESHOLD = 0.019; // ~ -34 dBFS: trims Edge TTS end fade-out tails while keeping soft consonants
 const LEAD_IN_MS = 4;
@@ -55,8 +58,27 @@ function getDecodeContext(): OfflineAudioContext | null {
   return cachedDecodeCtx;
 }
 
+let cachedAudioDecodeCtx: AudioContext | null = null;
+
+function getFallbackAudioDecodeContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (cachedAudioDecodeCtx && cachedAudioDecodeCtx.state !== 'closed') {
+    return cachedAudioDecodeCtx;
+  }
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return null;
+  try {
+    cachedAudioDecodeCtx = new Ctor();
+    return cachedAudioDecodeCtx;
+  } catch {
+    return null;
+  }
+}
+
 function decodeWithContext(
-  ctx: OfflineAudioContext,
+  ctx: BaseAudioContext,
   arrayBuffer: ArrayBuffer
 ): Promise<AudioBuffer> {
   return new Promise<AudioBuffer>((resolve, reject) => {
@@ -85,11 +107,19 @@ async function decodeAudioBufferSafe(arrayBuffer: ArrayBuffer): Promise<AudioBuf
     }
   }
   const fresh = createFreshDecodeContext();
-  if (!fresh) return null;
+  if (fresh) {
+    try {
+      const buf = await decodeWithContext(fresh, arrayBuffer.slice(0));
+      cachedDecodeCtx = fresh;
+      return buf;
+    } catch {
+      // Fall through to AudioContext fallback (handles picky mobile Safari/WebKit builds)
+    }
+  }
+  const fallbackCtx = getFallbackAudioDecodeContext();
+  if (!fallbackCtx) return null;
   try {
-    const buf = await decodeWithContext(fresh, arrayBuffer.slice(0));
-    cachedDecodeCtx = fresh;
-    return buf;
+    return await decodeWithContext(fallbackCtx, arrayBuffer.slice(0));
   } catch {
     return null;
   }
@@ -456,42 +486,46 @@ function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T>
   });
 }
 
-async function requestNeuralSpeechBlob(
-  params: ReturnType<typeof normalizeSpeechParams>,
-  signal?: AbortSignal
-): Promise<Blob> {
-  const cached = blobCache.get(params.cacheKey);
-  if (cached) {
-    // Refresh LRU position
-    blobCache.delete(params.cacheKey);
-    blobCache.set(params.cacheKey, cached);
-    return cached;
+type NormalizedSpeechParams = ReturnType<typeof normalizeSpeechParams>;
+type QueuePriority = 'high' | 'prefetch';
+
+interface QueuedSpeechTask {
+  params: NormalizedSpeechParams;
+  priority: QueuePriority;
+  promise: Promise<Blob>;
+  resolve: (blob: Blob) => void;
+  reject: (err: unknown) => void;
+  cancelled: boolean;
+}
+
+const pendingQueue: QueuedSpeechTask[] = [];
+const queuedByKey = new Map<string, QueuedSpeechTask>();
+let activeTotalRequests = 0;
+let activePrefetchRequests = 0;
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504 || status === 520 || status === 522 || status === 524;
+}
+
+function buildSpeakRequest(
+  params: NormalizedSpeechParams
+): { url: string; init: RequestInit } {
+  const qs = new URLSearchParams({
+    text: params.text,
+    profileId: params.profileId,
+    rate: String(params.rate),
+    pitch: String(params.pitch),
+  }).toString();
+  const getUrl = `/api/free-tts/speak?${qs}`;
+  if (getUrl.length <= MAX_GET_URL_LENGTH) {
+    return {
+      url: getUrl,
+      init: { method: 'GET' },
+    };
   }
-
-  const existing = inFlightRequests.get(params.cacheKey);
-  if (existing) {
-    return raceWithAbort(existing, signal);
-  }
-
-  const controller = new AbortController();
-  const timeoutId =
-    typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-      : setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-
-  let forwardAbort: (() => void) | null = null;
-  if (signal) {
-    if (signal.aborted) {
-      if (typeof window !== 'undefined') window.clearTimeout(timeoutId);
-      else clearTimeout(timeoutId);
-      throw createAbortError();
-    }
-    forwardAbort = () => controller.abort();
-    signal.addEventListener('abort', forwardAbort, { once: true });
-  }
-
-  const task = (async () => {
-    const res = await fetch('/api/free-tts/speak', {
+  return {
+    url: '/api/free-tts/speak',
+    init: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -502,42 +536,190 @@ async function requestNeuralSpeechBlob(
         rate: params.rate,
         pitch: params.pitch,
       }),
-      signal: controller.signal,
+    },
+  };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window !== 'undefined') window.setTimeout(resolve, ms);
+    else setTimeout(resolve, ms);
+  });
+}
+
+async function fetchAndTrimNeuralSpeech(params: NormalizedSpeechParams): Promise<Blob> {
+  const maxAttempts = 2;
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (attempt > 1) {
+      await delay(250);
+    }
+
+    const controller = new AbortController();
+    const timeoutId =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+        : setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      const { url, init } = buildSpeakRequest(params);
+      const res = await fetch(url, {
+        ...init,
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        let msg = 'Could not load neural voice audio.';
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (typeof data?.error === 'string' && data.error.trim()) {
+            msg = data.error.trim();
+          }
+        } catch {
+          // Ignore JSON parse failure
+        }
+        const err = new Error(msg);
+        if (attempt < maxAttempts && isTransientHttpStatus(res.status)) {
+          lastErr = err;
+          continue;
+        }
+        throw err;
+      }
+
+      const rawBlob = await res.blob();
+      if (!rawBlob || rawBlob.size < 64) {
+        const err = new Error('Voice audio returned empty data.');
+        if (attempt < maxAttempts) {
+          lastErr = err;
+          continue;
+        }
+        throw err;
+      }
+
+      // Trim hidden Edge TTS leading/trailing silence so sentences flow straight through
+      const { blob, pcm } = await trimSpeechSilence(rawBlob);
+      storeBlobCache(params.cacheKey, blob, pcm);
+      return blob;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw err;
+    } finally {
+      if (typeof window !== 'undefined') window.clearTimeout(timeoutId);
+      else clearTimeout(timeoutId);
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('Could not load neural voice audio.');
+}
+
+function drainSpeechQueue(): void {
+  while (activeTotalRequests < MAX_CONCURRENT_REQUESTS && pendingQueue.length > 0) {
+    // Always prioritize foreground requests over background prefetches
+    let nextIdx = pendingQueue.findIndex((item) => item.priority === 'high');
+    if (nextIdx === -1) {
+      if (activePrefetchRequests >= MAX_CONCURRENT_PREFETCH) break;
+      nextIdx = 0;
+    }
+
+    const task = pendingQueue.splice(nextIdx, 1)[0];
+    queuedByKey.delete(task.params.cacheKey);
+    if (task.cancelled) continue;
+
+    const cached = blobCache.get(task.params.cacheKey);
+    if (cached) {
+      blobCache.delete(task.params.cacheKey);
+      blobCache.set(task.params.cacheKey, cached);
+      task.resolve(cached);
+      continue;
+    }
+
+    const isPrefetch = task.priority === 'prefetch';
+    activeTotalRequests += 1;
+    if (isPrefetch) activePrefetchRequests += 1;
+
+    const execution = fetchAndTrimNeuralSpeech(task.params).finally(() => {
+      activeTotalRequests = Math.max(0, activeTotalRequests - 1);
+      if (isPrefetch) activePrefetchRequests = Math.max(0, activePrefetchRequests - 1);
+      inFlightRequests.delete(task.params.cacheKey);
+      drainSpeechQueue();
     });
 
-    if (!res.ok) {
-      let msg = 'Could not load neural voice audio.';
-      try {
-        const data = (await res.json()) as { error?: string };
-        if (typeof data?.error === 'string' && data.error.trim()) {
-          msg = data.error.trim();
-        }
-      } catch {
-        // Ignore JSON parse failure
+    inFlightRequests.set(task.params.cacheKey, execution);
+    execution.then(task.resolve, task.reject);
+  }
+}
+
+function enqueueSpeechRequest(
+  params: NormalizedSpeechParams,
+  priority: QueuePriority
+): Promise<Blob> {
+  const cached = blobCache.get(params.cacheKey);
+  if (cached) {
+    blobCache.delete(params.cacheKey);
+    blobCache.set(params.cacheKey, cached);
+    return Promise.resolve(cached);
+  }
+
+  const existing = inFlightRequests.get(params.cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const queued = queuedByKey.get(params.cacheKey);
+  if (queued) {
+    if (priority === 'high' && queued.priority === 'prefetch') {
+      queued.priority = 'high';
+      const idx = pendingQueue.indexOf(queued);
+      if (idx > 0) {
+        pendingQueue.splice(idx, 1);
+        pendingQueue.unshift(queued);
       }
-      throw new Error(msg);
+      drainSpeechQueue();
     }
+    return queued.promise;
+  }
 
-    const rawBlob = await res.blob();
-    if (!rawBlob || rawBlob.size < 64) {
-      throw new Error('Voice audio returned empty data.');
-    }
-
-    // Trim hidden Edge TTS leading/trailing silence so sentences flow straight through
-    const { blob, pcm } = await trimSpeechSilence(rawBlob);
-    storeBlobCache(params.cacheKey, blob, pcm);
-    return blob;
-  })().finally(() => {
-    if (typeof window !== 'undefined') window.clearTimeout(timeoutId);
-    else clearTimeout(timeoutId);
-    if (signal && forwardAbort) {
-      signal.removeEventListener('abort', forwardAbort);
-    }
-    inFlightRequests.delete(params.cacheKey);
+  let resolveFn!: (blob: Blob) => void;
+  let rejectFn!: (err: unknown) => void;
+  const promise = new Promise<Blob>((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
   });
 
-  inFlightRequests.set(params.cacheKey, task);
-  return task;
+  const entry: QueuedSpeechTask = {
+    params,
+    priority,
+    promise,
+    resolve: resolveFn,
+    reject: rejectFn,
+    cancelled: false,
+  };
+
+  queuedByKey.set(params.cacheKey, entry);
+  if (priority === 'high') {
+    pendingQueue.unshift(entry);
+  } else {
+    pendingQueue.push(entry);
+  }
+
+  drainSpeechQueue();
+  return promise;
+}
+
+export function clearPendingNeuralPrefetches(): void {
+  for (let i = pendingQueue.length - 1; i >= 0; i--) {
+    const task = pendingQueue[i];
+    if (task.priority === 'prefetch') {
+      task.cancelled = true;
+      queuedByKey.delete(task.params.cacheKey);
+      pendingQueue.splice(i, 1);
+      task.reject(createAbortError());
+    }
+  }
 }
 
 export async function fetchNeuralSpeechBlob(
@@ -548,16 +730,20 @@ export async function fetchNeuralSpeechBlob(
   if (!normalized.text) {
     throw new Error('No text provided to speak.');
   }
-  return requestNeuralSpeechBlob(normalized, signal);
+  return raceWithAbort(enqueueSpeechRequest(normalized, 'high'), signal);
 }
 
 export function prefetchNeuralSpeech(params: NeuralSpeechParams): void {
   const normalized = normalizeSpeechParams(params);
   if (!normalized.text) return;
-  if (blobCache.has(normalized.cacheKey) || inFlightRequests.has(normalized.cacheKey)) {
+  if (
+    blobCache.has(normalized.cacheKey) ||
+    inFlightRequests.has(normalized.cacheKey) ||
+    queuedByKey.has(normalized.cacheKey)
+  ) {
     return;
   }
-  void requestNeuralSpeechBlob(normalized).catch(() => {
+  void enqueueSpeechRequest(normalized, 'prefetch').catch(() => {
     // Best-effort background warmup only
   });
 }
@@ -718,7 +904,7 @@ export async function playNeuralPreview(opts: NeuralPreviewOptions): Promise<voi
   };
 
   try {
-    const blob = await requestNeuralSpeechBlob(normalized, abortController.signal);
+    const blob = await raceWithAbort(enqueueSpeechRequest(normalized, 'high'), abortController.signal);
     if (finished || abortController.signal.aborted || activePreviewAudio !== audio) {
       return;
     }
